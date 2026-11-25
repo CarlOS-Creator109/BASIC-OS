@@ -680,7 +680,7 @@ static tls_conn tlsc;
 static u8 rootbuf[262144]; static int rootlen;
 static void load_roots(void)
 {
-    static const char *const where[] = { "HD0.1:/ROOTS.DER", "HD1.1:/ROOTS.DER", "USB0.1:/ROOTS.DER", "HD0:/ROOTS.DER", 0 };
+    static const char *const where[] = { "HD0.1:/ROOTS.DER", "HD1.1:/ROOTS.DER", "HD2.1:/ROOTS.DER", "HD3.1:/ROOTS.DER", "USB0.1:/ROOTS.DER", "HD0:/ROOTS.DER", 0 };
     unsigned total; int i, n;
     rootlen = 0;
     for (i = 0; where[i]; i++) { total = 0; n = K->read(where[i], (char *)rootbuf, (int)sizeof rootbuf, &total); if (n > 100) { rootlen = n; return; } }

@@ -1069,7 +1069,7 @@ static void scan_cb(const char *nm, unsigned size, int isdir)
 
 static void scan_apps(void)
 {
-    static const char *const dirs[] = { "HD0.1:/APPS", "HD1.1:/APPS", "HD2.1:/APPS", "HD0:/APPS", "USB0.1:/APPS", 0 };
+    static const char *const dirs[] = { "HD0.1:/APPS", "HD1.1:/APPS", "HD2.1:/APPS", "HD3.1:/APPS", "HD0:/APPS", "USB0.1:/APPS", 0 };
     static char buf[BICN_OFF + sizeof(struct bin_icon)];
     int d, i, old = nx;
     nx = 0;

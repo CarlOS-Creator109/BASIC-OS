@@ -172,7 +172,7 @@ static char hubkey[64];
 static void load_cfg(void)
 {
     static const char *const where[] = {
-        "HD0.1:HUB.CFG", "HD1.1:HUB.CFG", "HD2.1:HUB.CFG", "HD0:HUB.CFG", "FD1:HUB.CFG", "USB0.1:HUB.CFG", 0
+        "HD0.1:HUB.CFG", "HD1.1:HUB.CFG", "HD2.1:HUB.CFG", "HD3.1:HUB.CFG", "HD0:HUB.CFG", "FD1:HUB.CFG", "USB0.1:HUB.CFG", 0
     };
     char buf[200];
     unsigned total = 0;
@@ -874,7 +874,7 @@ int mod_main(const struct kapi *k)
     if (!loaded)
         napps = 0;
     merge_disk();
-    if (fw.ok) { pr("Disco de programas: "); pr(fw.dev); pr(".1:/APPS/\n"); }
+    if (fw.ok) { char pn[2]; pn[0] = fw.pn; pn[1] = 0; pr("Disco de programas: "); pr(fw.dev); pr("."); pr(pn); pr(":/APPS/\n"); }
     else pr("(el disco de arranque no es FAT16 de la BIOS: los programas viven solo en RAM; usa INSTALL)\n");
     for (;;) {
         int n, i, v = 0, force = 0, del = 0;

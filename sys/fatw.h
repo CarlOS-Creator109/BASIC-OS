@@ -83,14 +83,31 @@ static void fw_init(void)
     FBUF  = (u8 *)(unsigned long)FW_BUF;
     FSCR  = (u8 *)(unsigned long)FW_SCR;
     fw.ok = 0;
-    for (ndev = 0; ndev < 16; ndev++) {
-        char line[64];
-        int k = 0;
-        if (!K->drive_line((int)ndev, line))
-            continue;
-        while (line[k] && line[k] != ' ' && k < 7) { name[k] = line[k]; k++; }
-        name[k] = 0;
-        if ((K->blk(name, 3, 0, 0, 0) & 3) == 3) { nd = 1; break; }
+    /* Que disco usar: no basta la marca de arranque de la BIOS (en una PC con disco SATA propio, la USB
+     * puede salir como HD1, o sin la marca). Se busca por contenido, en este orden:
+     *   1) el de arranque que ademas tenga una particion BFS
+     *   2) cualquier disco escribible con una particion BFS (el de BASIC-OS, este donde este)
+     *   3) el de arranque aunque no tenga BFS (la ruta de siempre: FAT16 de la BIOS) */
+    {
+        int pass;
+        for (pass = 1; pass <= 3 && !nd; pass++)
+            for (ndev = 0; ndev < 16 && !nd; ndev++) {
+                char line[64];
+                int k = 0, fl;
+                if (!K->drive_line((int)ndev, line))
+                    continue;
+                while (line[k] && line[k] != ' ' && k < 7) { name[k] = line[k]; k++; }
+                name[k] = 0;
+                fl = K->blk(name, 3, 0, 0, 0);
+                if (fl < 0 || !(fl & 2))
+                    continue;                               /* solo discos que se pueden escribir */
+                if (pass == 3) { if ((fl & 3) == 3) nd = 1; continue; }
+                if (pass == 1 && !(fl & 1))
+                    continue;
+                if (!K->blk(name, 0, 0, 1, s0) && s0[510] == 0x55 && s0[511] == 0xAA)
+                    for (i = 0; i < 4; i++)
+                        if (s0[0x1BE + 16 * i + 4] == 0xB0) { nd = 1; break; }
+            }
     }
     if (!nd)
         return;
@@ -142,7 +159,7 @@ static void fw_spec(char *out, const char *file)      /* "HD0.1:/APPS/NOMBRE" */
 {
     int k = 0, j;
     for (j = 0; fw.dev[j]; j++) out[k++] = fw.dev[j];
-    out[k++] = '.'; out[k++] = '1'; out[k++] = ':'; out[k++] = '/';
+    out[k++] = '.'; out[k++] = fw.pn ? fw.pn : '1'; out[k++] = ':'; out[k++] = '/';
     out[k++] = 'A'; out[k++] = 'P'; out[k++] = 'P'; out[k++] = 'S'; out[k++] = '/';
     for (j = 0; file && file[j] && k < 60; j++) out[k++] = file[j];
     out[k] = 0;
