@@ -43,6 +43,7 @@ unsigned long strlen(const char *s);
 /* Memoria PRIVADA de PKG (escritor FAT + tablas): un banco de 32 MB que pedimos al asignador del
  * sistema (K->ram) en vez de hardcodear direcciones. g_priv es su base; todo lo privado son offsets. */
 static unsigned long g_priv;
+static int g_priv_own;                    /* 1 = g_priv es un banco del asignador (hay que devolverlo) */
 #define FW_FAT     (g_priv + 0x00000u)  /* escritor FAT16: FAT (128 KB), raiz (16 KB), cluster/directorio (64 KB), relectura (64 KB) */
 #define FW_ROOT    (g_priv + 0x20000u)
 #define FW_BUF     (g_priv + 0x30000u)
@@ -852,12 +853,16 @@ int mod_main(const struct kapi *k)
             return 1;
         } }
     /* memoria privada de PKG: un banco del asignador del sistema (no una direccion fija) */
-    if (K->ver >= 7 && K->ram) {
+    /* Solo pedimos banco si sobran: el programa que PKG va a ejecutar tambien puede necesitar uno
+     * (malloc de la libc, descriptores...). Con poca RAM (256 MB = 3 bancos) usamos el hueco de
+     * siempre en la zona NET/PKG del banco SISTEMA (0xB200000-0xB300000), que ya esta reservada. */
+    g_priv = 0; g_priv_own = 0;
+    if (K->ver >= 7 && K->ram && K->ram(RAM_INFO, 0, 1, 0) >= 2) {
         g_priv = (unsigned long)K->ram(RAM_ALLOC, 0, 1, "PKG");
-        if (!g_priv) { pr("PKG: no hay un banco de RAM libre para la tienda.\n"); return 1; }
-    } else {
-        g_priv = 0xB200000u;                        /* kernel viejo sin K->ram: la zona fija de siempre */
+        g_priv_own = g_priv != 0;
     }
+    if (!g_priv)
+        g_priv = 0xB200000u;
     load_cfg();
     if (!hub[0]) {
         pr("\nNo hay HUB.CFG en el disco: escribe la direccion de tu hub.\n");
@@ -949,10 +954,10 @@ int mod_main(const struct kapi *k)
         if (bas_loaded)
             break;
         if (win_opened) {
-            if (K->ver >= 7 && K->ram) K->ram(RAM_FREE, g_priv, 0, 0);
+            if (g_priv_own) K->ram(RAM_FREE, g_priv, 0, 0);
             return MOD_WINAPP;
         }
     }
-    if (K->ver >= 7 && K->ram) K->ram(RAM_FREE, g_priv, 0, 0);
+    if (g_priv_own) K->ram(RAM_FREE, g_priv, 0, 0);
     return 0;
 }

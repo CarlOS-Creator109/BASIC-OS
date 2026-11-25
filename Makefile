@@ -208,7 +208,25 @@ store/$(shell echo $(1) | tr a-z A-Z).BIN: apps/$(1).c kapi.h mod_head.h sys/ui.
 	objcopy -O binary apps/$(1).elf $$@
 endef
 $(foreach a,$(STOREAPPS),$(eval $(call STOREAPP,$(a))))
-store: $(foreach a,$(STOREAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN
+
+# ---- libc de BASIC-OS (libc/): C estandar (stdio, stdlib, string...) para programas y para portar codigo ajeno
+#      como las bibliotecas de NetSurf. -nostdinc: nada de cabeceras de Linux, solo las freestanding de GCC + las nuestras.
+LIBC_INC := -nostdinc -isystem $(shell $(CC) -print-file-name=include) -I libc/include
+libc/libc.o: libc/libc.c kapi.h $(wildcard libc/include/*.h libc/include/sys/*.h)
+	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -I. $(LIBC_INC) -c $< -o $@
+libc: libc/libc.o
+
+# programas de la tienda en C estandar, con main() de verdad (ver libc/include/bos.h): apps/NOMBRE.c -> store/NOMBRE.BIN
+STORECAPPS := holac
+define STORECAPP
+store/$(shell echo $(1) | tr a-z A-Z).BIN: apps/$(1).c libc/libc.o kapi.h mod_head.h $(LIBO) mod.ld
+	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -w -I. $(LIBC_INC) -c apps/$(1).c -o apps/$(1).o
+	$(MODLD) --defsym=MODBASE=0x9000000 apps/$(1).o libc/libc.o $(LIBO) -o apps/$(1).elf
+	objcopy -O binary apps/$(1).elf $$@
+endef
+$(foreach a,$(STORECAPPS),$(eval $(call STORECAPP,$(a))))
+
+store: $(foreach a,$(STOREAPPS) $(STORECAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN
 
 # BCC (BASIC-OS COMPILER C): compilador de C que escribe .BIN de la tienda. tools/bcc/bcc es la version de Linux
 #   (bcc hola.c -o HOLA.BIN), tools/bcc/bccrun corre un .BIN en Linux para probar y store/BCC.BIN es el que va

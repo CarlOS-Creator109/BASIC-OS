@@ -176,6 +176,30 @@ Errores: `FDERR_BADF` (-1), `FDERR_NOENT` (-2), `FDERR_MANY` (-3), `FDERR_NOMEM`
 
 ---
 
+## La libc de verdad (`libc/`)
+
+Además de los helpers de `sys/libc.h`, ahora hay una **libc con nombres estándar**: `malloc`, `printf`,
+`fopen`, `strtol`, `qsort`... en `libc/include/` (`stdio.h`, `stdlib.h`, `string.h`, `strings.h`, `ctype.h`,
+`errno.h`, `assert.h`, `inttypes.h`, `limits.h`, `time.h`, `sys/types.h`) y `libc/libc.o`. Sirve para portar
+código C ajeno **sin editarlo**: la `libwapcaplet` de NetSurf compila y da los mismos resultados que con glibc.
+
+Un programa de la tienda con `main()` de verdad (ver `apps/holac.c`):
+
+```c
+#include <stdio.h>
+#include <bos.h>
+#include "mod_head.h"
+int main(int argc, char **argv) { printf("hola, %d argumentos\n", argc); return 0; }
+BOS_MAIN(main)
+```
+
+Se agrega a `STORECAPPS` en el Makefile y sale con `make store`. `exit()` funciona desde cualquier
+profundidad, `atexit` también, y al terminar se cierran los `FILE` y se devuelve la memoria.
+El heap usa primero lo que sobra del banco TIENDA tras el programa (como BCC), así que un programa normal
+no gasta otro banco. Sin coma flotante (`%f` no se formatea): los módulos van con `-mgeneral-regs-only`.
+
+---
+
 ## La mini-libc (`sys/libc.h`)
 
 Una cabecera que te deja escribir programas como en Unix en vez de llamar a `K->algo` a mano:
