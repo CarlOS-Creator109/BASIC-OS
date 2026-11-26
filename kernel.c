@@ -576,6 +576,15 @@ static void lag_hex(unsigned long v)
         vga_putc("0123456789ABCDEF"[(v >> i) & 15]);
 }
 
+/* STALL n: se queda n segundos SIN ceder el turno (ni teclado, ni escritorio, ni audio): sirve para probar que el audio
+ * aguanta una traba larga porque lo mezcla el reloj. */
+void plat_stall(int sec)
+{
+    u64 end = irq_ticks + (u64)sec * 1000;
+    while ((long long)(irq_ticks - end) < 0)
+        __asm__ volatile("hlt");
+}
+
 void plat_lag(void)
 {
     unsigned mx, n50, n200, calls;

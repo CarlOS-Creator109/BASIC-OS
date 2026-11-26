@@ -39,6 +39,7 @@ int          plat_bmg(int op, int a, int b, int c, const char *s);  /* BMG (bmg.
 int          plat_keydown(int code);
 int          plat_copy(const char *from, const char *to);     /* CP: copia un archivo (destino BFS); FS_* */                         /* 1 si la tecla esta apretada (KEYDOWN) */
 int          plat_keyb(const char *arg);                     /* KEYB [ES|LA|US]; <0 = no existe */
+void         plat_stall(int sec);
 void         plat_lag(void);                                 /* LAG: medidor de trabas */
 int          plat_font(const char *arg);                     /* LETRA [0-4]; <0 = argumento malo */
 int          plat_exec(const char *name);                     /* ejecuta un modulo de /SYS; <0 = error */

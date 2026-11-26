@@ -29,6 +29,7 @@ int  audio_open(void);                  /* 1 = hay tarjeta (HDA o AC'97) */
 const char *audio_info(void);
 /* Lanza una voz y vuelve de inmediato. Para OFF corta todo. 0 = no hay tarjeta. */
 int  audio_sound(int kind, int hz, int arg, int ms);
+void audio_irq(void);                   /* desde el reloj: rellena el anillo si ya suena */
 void audio_service(void);               /* llenar el anillo: llamar seguido */
 int  audio_busy(void);                  /* 1 = suena algo */
 void audio_stop(void);

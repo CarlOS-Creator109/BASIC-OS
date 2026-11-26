@@ -18,6 +18,23 @@
 
 u64 g_tsc_hz;
 
+/* el reloj (audio_irq) puede mezclar en cualquier momento: quien cambia voces/PCM/flujo lo hace con interrupciones cortadas */
+static inline unsigned long irq_save(void)
+{
+    unsigned long f;
+#ifdef __x86_64__
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) : : "memory");
+#else
+    __asm__ volatile("pushfl; pop %0; cli" : "=r"(f) : : "memory");
+#endif
+    return f;
+}
+static inline void irq_restore(unsigned long f)
+{
+    if (f & 0x200)
+        __asm__ volatile("sti" : : : "memory");
+}
+
 static s16 ring[RING_BYTES / 2] __attribute__((aligned(4096)));
 
 /* ---- seno ---- */
@@ -95,7 +112,7 @@ static u32 hz_step(int hz256)           /* paso de fase para f (en 1/256 Hz) a 4
     return (u32)(((u64)(unsigned int)hz256 * 22906492u) >> 16);   /* 2^32 / 48000 / 256 en Q16 */
 }
 
-static void voice_start(int kind, int hz, int arg, int ms)
+static void voice_start_raw(int kind, int hz, int arg, int ms)
 {
     struct voice *v = voice_alloc(kind != SND_DRUMKIT);
     u32 frames;
@@ -139,6 +156,13 @@ static void voice_start(int kind, int hz, int arg, int ms)
         ms = 3600000;
     frames = (u32)ms * (RATE / 1000);
     v->left = frames;
+}
+
+static void voice_start(int kind, int hz, int arg, int ms)
+{
+    unsigned long fl = irq_save();
+    voice_start_raw(kind, hz, arg, ms);
+    irq_restore(fl);
 }
 
 /* patrones de 16 pasos: bombo, caja, charles ('o' = charles abierto) y tempo (BPM) */
@@ -357,6 +381,8 @@ int audio_pcm_play(const void *adpcm, u32 samples, u32 rate)
 {
     if (!audio_open())
         return 0;
+    unsigned long fl = irq_save();
+    pcm_on = 0;
     pcm_d = (const u8 *)adpcm;
     pcm_n = samples;
     pcm_rate = rate;
@@ -365,6 +391,7 @@ int audio_pcm_play(const void *adpcm, u32 samples, u32 rate)
     pcm_cur = pcm_decode();
     pcm_next = pcm_decode();
     pcm_on = 1;
+    irq_restore(fl);
     audio_service();
     return 1;
 }
@@ -443,12 +470,15 @@ int audio_stream_ctl(int op, const void *data, u32 n)
     case 0:
         if (!audio_open())
             return 0;
-        st_head = st_tail = 0;
-        st_rate = ST_RATE;
-        st_gain = 6;
-        st_frac = 0;
-        st_l0 = st_r0 = st_l1 = st_r1 = 0;
-        st_on = 1;
+        {   unsigned long fl = irq_save();
+            st_on = 0;
+            st_head = st_tail = 0;
+            st_rate = ST_RATE;
+            st_gain = 6;
+            st_frac = 0;
+            st_l0 = st_r0 = st_l1 = st_r1 = 0;
+            st_on = 1;
+            irq_restore(fl); }
         audio_service();                        /* arranca el flujo si estaba parado */
         return 1;
     case 1: {
@@ -465,10 +495,13 @@ int audio_stream_ctl(int op, const void *data, u32 n)
         }
         return (int)n;
     }
-    case 2:
+    case 2: {
+        unsigned long fl = irq_save();
         st_on = 0;
         st_head = st_tail = 0;
+        irq_restore(fl);
         return 0;
+    }
     case 3:
         audio_service();                        /* "sigo vivo": que el anillo no se quede sin relleno (silencio, no bucle) */
         return (int)(st_head - st_tail);
@@ -543,6 +576,20 @@ static void ring_start(void)
     silent_chunks = 0;
 }
 
+static int from_irq;
+
+/* Llamada desde el reloj (cada 2 ms): el anillo se rellena aunque el programa este ocupado largo rato en otra cosa
+ * (copiando, descargando, calculando). Solo rellena un anillo que ya corre y sin leer CD (eso toca el disco). Arrancar y
+ * parar la tarjeta se deja al bucle normal: pueden esperar con delay_ms, y eso no se hace dentro de una interrupcion. */
+void audio_irq(void)
+{
+    if (!running || cd_on || in_service || be < 0)
+        return;
+    from_irq = 1;
+    audio_service();
+    from_irq = 0;
+}
+
 void audio_service(void)
 {
     u32 pos, ahead;
@@ -583,7 +630,7 @@ void audio_service(void)
         ahead += CHUNK;
         silent_chunks = idle ? silent_chunks + 1 : 0;
     }
-    if (silent_chunks > (int)(RING_BYTES / CHUNK) + 2) {    /* todo el anillo en silencio: parar */
+    if (silent_chunks > (int)(RING_BYTES / CHUNK) + 2 && !from_irq) {    /* todo el anillo en silencio: parar (solo fuera de la IRQ: parar la tarjeta puede esperar) */
         if (be == 1)
             hda_stop();
         else
@@ -609,11 +656,13 @@ int audio_sound(int kind, int hz, int arg, int ms)
 void audio_stop(void)
 {
     int i;
+    unsigned long fl = irq_save();
     for (i = 0; i < NVOICE; i++)
         vox[i].on = 0;
     cd_on = 0;
     pcm_on = 0;
     st_on = 0;
+    irq_restore(fl);
 }
 
 /* milisegundos de PCM que ya sonaron (descuenta lo que sigue en el anillo) */
