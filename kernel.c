@@ -1,4 +1,5 @@
 /* kernel.c - kmain() y la capa de plataforma que usa el interprete */
+#include "version.h"
 #include "kernel.h"
 #include "basic.h"
 #include "store.h"
@@ -242,6 +243,12 @@ static const struct wapp *api_wm_take(void)      { const struct wapp *a = pub_ap
 
 extern char net_args[];                   /* basic.c: argumento de NET */
 
+static void api_con_size(int *c, int *r)          /* kapi 12 */
+{
+    if (c) *c = vga_cols();
+    if (r) *r = vga_rows();
+}
+
 const struct kapi kernel_api = {
     KAPI_VER, api_scr_w, api_scr_h, api_poll, api_mouse, api_ms, api_sleep, api_sound, blk_line,
     api_dir, api_read, api_exec, api_load_basic, kbd_esc, api_seed,
@@ -256,7 +263,7 @@ const struct kapi kernel_api = {
     api_saved,
     basic_do, basic_eval, vga_col,
     fb_overlay, ram_api, task_api, api_fsop,
-    fd_open, fd_read, fd_write, fd_seek, fd_close
+    fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again
 };
 
 static int is_gui(const char *n)
@@ -360,6 +367,9 @@ void plat_reboot(void)
 #define KEYB_LBA 514
 static const char keyb_magic[8] = "PCBKEY1";
 
+/* el sector de ajustes guarda: [8] teclado, [9] tamano de letra (0 = automatico, 1..4) */
+static int cfg_font;
+
 static int keyb_load(void)
 {
     u8 sec[512];
@@ -369,6 +379,7 @@ static int keyb_load(void)
     for (i = 0; i < 8; i++)
         if (sec[i] != (u8)keyb_magic[i])
             return -1;
+    cfg_font = sec[9] <= 4 ? sec[9] : 0;
     return sec[8] < KB_COUNT ? sec[8] : -1;
 }
 
@@ -381,6 +392,7 @@ static int keyb_save(int l)
     for (i = 0; i < 8; i++)
         sec[i] = (u8)keyb_magic[i];
     sec[8] = (u8)l;
+    sec[9] = (u8)cfg_font;
     return plat_disk_write(KEYB_LBA, sec);
 }
 
@@ -477,6 +489,10 @@ static void keyb_boot(void)
     int saved = keyb_load(), r;
     if (saved >= 0)
         kbd_set_layout(saved);
+    if (cfg_font && vga_set_scale(cfg_font) > 0) {      /* letra guardada con LETRA: se repinta lo de arriba */
+        vga_puts("\nPC BASIC " PCB_VERSION " (" BITS_STR ")\n\n");
+        sysinfo_print();
+    }
     r = keyb_menu(kbd_get_layout(), 8);
     if (r < 0)
         r = kbd_get_layout();
@@ -505,6 +521,36 @@ int plat_keyb(const char *arg)
     return -1;
 }
 
+/* comando LETRA de BASIC: LETRA (ver el tamano), LETRA 1..4, LETRA 0 = automatico. Se guarda en el disco. */
+int plat_font(const char *arg)
+{
+    int n, r;
+    while (*arg == ' ') arg++;
+    if (!*arg) {
+        vga_puts("LETRA: ");
+        vga_putc((char)('0' + cfg_font));
+        vga_puts(cfg_font ? "" : " (AUTOMATICA)");
+        vga_puts("   USA LETRA 1, 2, 3, 4 O LETRA 0 = AUTOMATICA\n");
+        return 0;
+    }
+    if (arg[0] < '0' || arg[0] > '4' || (arg[1] && arg[1] != ' '))
+        return -1;
+    n = arg[0] - '0';
+    r = vga_set_scale(n);
+    if (r < 0) {
+        vga_puts("LETRA: SOLO EN LA CONSOLA CON VIDEO GRAFICO (NO DENTRO DEL ESCRITORIO)\n");
+        return 0;
+    }
+    cfg_font = n;
+    vga_puts("LETRA ");
+    vga_putc((char)('0' + r));
+    if (n && r != n) vga_puts(" (LA MAS GRANDE QUE CABE)");
+    if (keyb_save(kbd_get_layout()))
+        vga_puts("  (NO SE PUDO GUARDAR EN EL DISCO)");
+    vga_putc('\n');
+    return 0;
+}
+
 /* ---- kernel ---- */
 
 void kmain(void)
@@ -519,7 +565,7 @@ void kmain(void)
     vga_splash(0, "INICIANDO...");
     mouse_init();
     vga_splash(15, "DETECTANDO HARDWARE");
-    vga_puts("\nPC BASIC V1.2 (" BITS_STR ")\n\n");
+    vga_puts("\nPC BASIC " PCB_VERSION " (" BITS_STR ")\n\n");
     sysinfo_print();
     vga_splash(45, "CARGANDO BASIC");
     basic_init();

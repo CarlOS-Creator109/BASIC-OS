@@ -262,6 +262,16 @@ void kbd_poll(void)
                 push(157);
             else if (sc == 0x4D)
                 push(29);
+            else if (sc == 0x47)
+                push(130);              /* Inicio  (KEY_HOME, ver kapi.h) */
+            else if (sc == 0x4F)
+                push(131);              /* Fin     (KEY_END) */
+            else if (sc == 0x49)
+                push(132);              /* Re Pag  (KEY_PGUP) */
+            else if (sc == 0x51)
+                push(133);              /* Av Pag  (KEY_PGDN) */
+            else if (sc == 0x53)
+                push(134);              /* Supr    (KEY_DEL) */
             continue;
         }
         if (sc & 0x80) {                /* soltar tecla */

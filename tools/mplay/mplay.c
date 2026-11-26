@@ -412,7 +412,7 @@ static unsigned last_click;
 
 static int is_media(const char *n)
 {
-    static const char *const ext[] = { "MP4", "M4V", "MKV", "WEBM", "WEB", "AVI", "MOV", "OGG", "OGV", "FLV", "TS", "MPG", "MPEG",
+    static const char *const ext[] = { "MP4", "M4V", "MKV", "WEBM", "WEB", "AVI", "MOV", "OGG", "OGV", "FLV", "TS", "MPG", "MPEG", "MPE",
                                        "MP3", "WAV", "FLAC", "FLA", "M4A", "AAC", "OPUS", "OPU", "WMV", 0 };
     const char *d = strrchr(n, '.');
     int i;

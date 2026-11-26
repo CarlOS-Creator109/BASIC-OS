@@ -1770,7 +1770,7 @@ static void st_help(void)
     puts_("SOUND KICK|SNARE,HZ,MS  HIHAT,MS  OFF\n");
     puts_("SOUND DRUMKIT,HZ,KIT(0-3),MS  SNDWAIT\n");
     puts_("CDTOC CDPLAY [N] CDSTOP CDEJECT CDSTAT\n");
-    puts_("DESKTOP  YAAI  BASHTERM  TINYCORE  NET  BN  BNM  PKG  FORO  KEYB  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  LOAD \"\" = PONG\n");
+    puts_("DESKTOP  YAAI  BASHTERM  TINYCORE  NET  BN  BNM  PKG  FORO  KEYB  LETRA  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  LOAD \"\" = PONG\n");
     puts_("LOCATE COL,ROW  (TEXT CURSOR)\n");
     puts_("UNIX = LS CAT RM CLEAR MAN... (ATAJOS PARA LINUX)\n");
     puts_("PCI = LIST PCI DEVICES\n");
@@ -2108,6 +2108,17 @@ static void exec_statement(void)
         int r = plat_exec("INSTALL.APP");
         if (r < 0)
             exec_fail(r);
+    } else if (kw("LETRA") || kw("FONT")) {
+        char a[8];
+        int n = 0;
+        skip_ws();
+        while (*tp && *tp != ':' && n < 7)
+            a[n++] = *tp++;
+        while (*tp && *tp != ':')
+            tp++;
+        a[n] = 0;
+        if (plat_font(a) < 0)
+            fail("USE LETRA 1, 2, 3, 4 O LETRA 0 (AUTOMATICA)");
     } else if (kw("KEYB")) {
         char a[8];
         int n = 0;

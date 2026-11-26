@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 11
+#define KAPI_VER 12
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -87,6 +87,12 @@
 #define KEY_DOWN  17
 #define KEY_LEFT  157
 #define KEY_RIGHT 29
+/* (kapi 12) teclas de edicion. 128-159 la consola no las pinta y INPUT las ignora */
+#define KEY_HOME  130
+#define KEY_END   131
+#define KEY_PGUP  132
+#define KEY_PGDN  133
+#define KEY_DEL   134
 
 typedef void (*kapi_dircb)(const char *name, unsigned int size, int isdir);
 
@@ -205,6 +211,10 @@ struct kapi {
     int (*f_write)(int fd, const void *buf, int n);     /* bytes escritos */
     int (*f_seek)(int fd, int off, int whence);         /* SEEK_SET/CUR/END -> posicion nueva */
     int (*f_close)(int fd);                             /* vuelca al disco si hubo cambios */
+    /* v12: tamano de la consola de texto actual (columnas y filas), para programas de pantalla completa */
+    void (*con_size)(int *cols, int *rows);
+    /* v12: pide un BREAK como si se pulsara ESC (el escritorio lo usa al cerrar con la X una ventana que corre BASIC) */
+    void (*esc_raise)(void);
 };
 
 /* codigos de retorno de mod_main */

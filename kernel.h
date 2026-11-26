@@ -81,6 +81,7 @@ int  vga_get_border(void);
 int  vga_col(void);
 int  vga_cols(void);
 int  vga_rows(void);
+int  vga_set_scale(int s);                 /* LETRA: 0 automatico, 1..4 */
 int  vga_is_gfx(void);
 int  vga_width(void);
 int  vga_height(void);

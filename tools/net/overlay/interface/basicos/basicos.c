@@ -160,10 +160,17 @@ PROVIDE_IOMAP_INLINE ( pages, io_to_bus );
 PROVIDE_IOMAP ( pages, ioremap, bos_ioremap );
 PROVIDE_IOMAP ( pages, iounmap, bos_iounmap );
 
-/* ---- user memory: address-ordered blocks in [UPOOL_BASE, top of RAM) ---- */
+/* ---- user memory: address-ordered blocks in [UPOOL_BASE, UPOOL_TOP_MAX) ---- */
 
-#define UPOOL_BASE 0x4000000UL
-#define UPOOL_TOP_MAX 0x3C000000UL
+/* La memoria de las descargas (imgfetch) va SOLO en el hueco libre entre BN.APP y COSMOS:
+ *   0x4000000  BN.BIN (~400 KB; sigue vivo cuando BNM llama a iPXE de reserva)
+ *   0x7000000  COSMOS.BIN (llama a iPXE para bajar paginas)
+ *   0x9000000  bancos de RAM (programas, PKG, EDITOR, libc...)   0xB300000 tablas de paginas del kernel
+ * Antes llegaba hasta el final de la RAM: un archivo de mas de ~48 MB (un OGG largo de Wikimedia) pisaba COSMOS,
+ * los bancos y las tablas de paginas, y la maquina se reiniciaba. Ahora una descarga que no cabe da "sin memoria". */
+#define UPOOL_BASE 0x4100000UL
+#define UPOOL_TOP_MAX 0x7000000UL
+#define RAM_TOP_MAX 0x3C000000UL
 #define UALIGN 64UL
 
 struct ublock {
@@ -193,14 +200,16 @@ static unsigned long find_ram_top ( void ) {
 			break;
 		}
 	}
-	if ( top > UPOOL_TOP_MAX )
-		top = UPOOL_TOP_MAX;
+	if ( top > RAM_TOP_MAX )
+		top = RAM_TOP_MAX;
 	return top;
 }
 
 static void upool_init ( void ) {
 	struct ublock *b = ( struct ublock * ) UPOOL_BASE;
 	upool_top = find_ram_top();
+	if ( upool_top > UPOOL_TOP_MAX )
+		upool_top = UPOOL_TOP_MAX;
 	if ( upool_top < UPOOL_BASE + 0x100000 )
 		upool_top = UPOOL_BASE + 0x100000;
 	b->size = upool_top - UPOOL_BASE;

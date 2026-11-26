@@ -12,6 +12,7 @@
  * La pantalla se guarda en `cells` (RAM) y solo se redibujan las celdas que cambian:
  * leer el framebuffer es muy lento, escribirlo (write-combining) es rapido.
  */
+#include "version.h"
 #include "kernel.h"
 
 #define FONT     ((const u8 *)0x6800)
@@ -387,8 +388,8 @@ void vga_splash(int pct, const char *msg)
         py = H * 28 / 100;
         sp_text(px + u * 2, py + u * 2, "BOS. BASIC OS", ts, 246, 240, 214);
         sp_text(px, py, "BOS. BASIC OS", ts, 74, 58, 36);
-        n = sp_len("PC BASIC V1.2 (" BITS_STR ")");
-        sp_text((W - n * 8 * u) / 2, py + 16 * ts + 6 * u, "PC BASIC V1.2 (" BITS_STR ")", u, 110, 96, 64);
+        n = sp_len("PC BASIC " PCB_VERSION " (" BITS_STR ")");
+        sp_text((W - n * 8 * u) / 2, py + 16 * ts + 6 * u, "PC BASIC " PCB_VERSION " (" BITS_STR ")", u, 110, 96, 64);
 
         sp_plate(bx - 16 * u, by - 8 * u, bw + 32 * u, bh + 16 * u, u);      /* marco de la barra */
         sp_screw(bx - 8 * u, by + bh / 2, 3 * u, 1);
@@ -518,6 +519,37 @@ void vga_init(void)
     my = rows * 8;
     paint_border();
     vga_clear();
+}
+
+/* LETRA: tamano de la letra de la consola principal. s = 1..4 (pixeles por pixel de la fuente), 0 = automatico
+ * (2 desde 1600 de ancho, 3 desde 2880). Si con ese tamano no caben 40x20 letras, se usa el mas grande que si.
+ * Solo con video grafico y sin el escritorio abierto. Devuelve la escala que quedo, o -1 si no se puede. */
+int vga_set_scale(int s)
+{
+    int sc, i;
+    if (!gfx || gui || C != &con_all[0])
+        return -1;
+    sc = s > 0 ? (s > 4 ? 4 : s) : (scr_w >= 2880 ? 3 : (scr_w >= 1600 ? 2 : 1));
+    while (sc > 1 && ((int)(scr_w - 2 * BORDER * sc) / (8 * sc) < 40 || (int)(scr_h - 2 * BORDER * sc) / (16 * sc) < 20))
+        sc--;
+    scale = sc;
+    cols = (int)(scr_w - 2 * BORDER * scale) / (8 * scale);
+    rows = (int)(scr_h - 2 * BORDER * scale) / (16 * scale);
+    if (cols > MAXC) cols = MAXC;
+    if (rows > MAXR) rows = MAXR;
+    x0 = (((int)scr_w - cols * 8 * scale) / 2) & ~1;
+    y0 = ((int)scr_h - rows * 16 * scale) / 2;
+    for (i = 0; i < MAXR * MAXC; i++)
+        shown[i] = 0xFFFF;
+    mshow = 0;
+    hl_lo = -1;
+    sel_on = 0;
+    mx = cols * 4;
+    my = rows * 8;
+    fill_rect(0, 0, scr_w, scr_h, pal[border_c]);    /* lo de afuera de la cuadricula nueva */
+    paint_border();
+    vga_clear();
+    return scale;
 }
 
 int vga_cols(void)  { return cols; }

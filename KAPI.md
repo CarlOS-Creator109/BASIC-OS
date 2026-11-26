@@ -18,7 +18,7 @@ El kernel carga el módulo (PCBM plano o ELF, ver `ELF-LOADER.md`), y llama a `m
 Dentro no hay libc: nada de `printf`, `malloc`, `memcpy`… solo `K`. Si necesitas memoria, pídela con
 `K->ram`. Si necesitas copiar bytes, escribe tu propio bucle.
 
-**Versión actual: `KAPI_VER 11`** (campo `K->ver`). Los campos se agregan al final entre versiones;
+**Versión actual: `KAPI_VER 12`** (campo `K->ver`). Los campos se agregan al final entre versiones;
 los viejos no se mueven, así que un módulo viejo sigue cargando. Comprueba `K->ver >= N` antes de usar
 algo de una versión nueva.
 
@@ -54,9 +54,10 @@ VGA en `FONT_ADDR` (16 bytes por carácter, 256 caracteres).
 
 | Función | Qué hace |
 | --- | --- |
-| `int poll(void)` | Tecla pendiente o `0`. De paso atiende el ratón y el audio. Devuelve ASCII/CP437, o `KEY_UP/DOWN/LEFT/RIGHT`. |
+| `int poll(void)` | Tecla pendiente o `0`. De paso atiende el ratón y el audio. Devuelve ASCII/CP437, o `KEY_UP/DOWN/LEFT/RIGHT`. *(v12)* También `KEY_HOME`, `KEY_END`, `KEY_PGUP`, `KEY_PGDN` y `KEY_DEL` (códigos 130–134: la consola no los pinta e `INPUT` los ignora). Ctrl+letra llega como 1–26. |
 | `void mouse(int *x,int *y,int *btn)` | Posición y botones del ratón (`BTN_LEFT/RIGHT/MIDDLE`). |
 | `int esc(void)` | `1` si se pulsó ESC desde la última vez. |
+| `void esc_raise(void)` *(v12)* | Pide un BREAK como si se pulsara ESC. El escritorio lo usa cuando cierras con la X una ventana que está corriendo BASIC (por ejemplo COMETAS). |
 | `int rawin(int op,int *a,int *b)` | Entrada cruda para juegos a pantalla completa (scancodes set 1 y ratón sin pasar por el escritorio). `op 0`=activar, `1`=desactivar, `2`=siguiente scancode (make/break con prefijos E0/E1) o `-1`, `3`=ratón (`*a`=dx, `*b`=dy acumulados; devuelve botones). |
 
 ---
@@ -124,6 +125,7 @@ Cada consola tiene su plano de texto y su plano de `PLOT`.
 | `void con_putc(int id,int ch)` | Escribe un carácter. |
 | `void con_select(int id)` | A qué consola va la salida de BASIC. |
 | `void con_cursor(int id,int on)` | Cursor de esa consola. |
+| `void con_size(int *cols,int *rows)` *(v12)* | Columnas y filas de la consola de texto actual. Para programas de pantalla completa (EDITOR); cambia con `LETRA`. |
 
 ---
 
@@ -276,7 +278,7 @@ escritorio: `damage(c,x,y,w,h)` (repintar), `close(c)`, `title(c,t)`, `launch(ap
 - **Tareas:** `TASK_NEW`, `TASK_YIELD`, `TASK_SLEEP`, `TASK_EXIT`, `TASK_KILL`, `TASK_KILLRANGE`, `TASK_SELF`, `TASK_COUNT`
 - **FS:** `FSOP_WRITE`, `FSOP_MKDIR`, `FSOP_REMOVE`, `FSOP_RENAME`, `FSOP_SPACE`, `FSOP_KIND`, `FSOP_FORMAT`
 - **Ratón:** `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`
-- **Teclas:** `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT`
+- **Teclas:** `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT`, *(v12)* `KEY_HOME`, `KEY_END`, `KEY_PGUP`, `KEY_PGDN`, `KEY_DEL`
 - **Otros:** `FONT_ADDR` (fuente 8×16), `KAPI_VER`
 
 ---

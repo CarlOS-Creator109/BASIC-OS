@@ -11,6 +11,7 @@
  * animados; barra de tareas con reloj. El kernel llama a wm_hook() ~60 veces por segundo desde
  * cualquier espera, asi las ventanas siguen vivas aunque un programa BASIC este corriendo.
  */
+#include "version.h"
 #include "ui.h"
 #include "mod_head.h"
 #include "binwin.h"
@@ -876,7 +877,7 @@ static int win_new(int term, const struct wapp *app, const char *appname)
         }
         K->con_putc(id, 147);
         {
-            const char *b = "PC BASIC V1.2  -  TERMINAL EN VENTANA\n\nREADY.\n";
+            const char *b = "PC BASIC " PCB_VERSION "  -  TERMINAL EN VENTANA\n\nREADY.\n";
             while (*b)
                 K->con_putc(id, *b++);
         }
@@ -1265,16 +1266,26 @@ static void wm_mouse(void)
 
     if (pressed) {
         int i = win_at(mx, my);
-        if (nested && i >= 0 && i == cb_win)
-            return;                      /* la ventana ocupada no se toca hasta que termine */
+        if (nested && i >= 0 && i == cb_win) {
+            /* la ventana ocupada no se toca hasta que termine... salvo su X: le manda un BREAK (como ESC) al
+             * programa que corre ahi (un juego de bas2bin como COMETAS no termina solo) y se cierra al terminar */
+            if (hit_part(&wins[i], mx, my) == P_CLOSE) {
+                wins[i].closing = 1;
+                if (K->ver >= 12 && K->esc_raise) K->esc_raise();
+            }
+            mode = M_NONE;
+            return;
+        }
         if (nested && i < 0)
             return;                      /* ni se abren programas mientras otra ventana trabaja */
         if (i >= 0) {
             int part = hit_part(&wins[i], mx, my);
             set_focus(i);
             if (part == P_CLOSE) {
-                if (wins[i].busy || nested)
+                if (wins[i].busy || nested) {
                     wins[i].closing = 1;
+                    if (wins[i].busy && K->ver >= 12 && K->esc_raise) K->esc_raise();   /* BREAK al programa */
+                }
                 else
                     win_close(i);
                 mode = M_NONE;

@@ -777,7 +777,8 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
         if (hr == -2) { pr("BN: el certificado del servidor NO es de fiar; cancelo. (Puedes usar NET/iPXE de reserva.)\n"); tcp_close(); return 1; }
         if (hr) { pr("BN: fallo el handshake TLS\n"); tcp_close(); return 1; }
         if (tlsc.verified) pr("TLS 1.3: certificado verificado (AES-128-GCM, X25519).\n");
-        else pr("TLS 1.3 listo (cifrado) pero SIN raices de confianza: no verificado. Pon ROOTS.DER o usa NET.\n");
+        else if (!rootlen) pr("TLS 1.3 listo (cifrado) pero SIN raices de confianza: no verificado. Pon ROOTS.DER o usa NET.\n");
+        else pr("TLS 1.3 listo (cifrado). Raices OK, pero la cadena del servidor usa un algoritmo que BN aun no verifica (P-384): conexion cifrada, identidad sin confirmar.\n");
     }
 
     { const char *s = method; while (*s) req[rl++] = *s++; }

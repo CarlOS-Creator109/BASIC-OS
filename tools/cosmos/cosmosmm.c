@@ -967,18 +967,63 @@ static int is_media(const char *u)
 
 int cm_save(const struct kapi *k, const char *dir11, const char *name, const void *data, unsigned size, char *where);
 
-/* baja el archivo y lo deja en HDn.1:/VIDEOS/ (ahi lo busca MPLAY). El nombre es el de la URL (tiene que ser 8.3) */
+/* extension por el contenido (para URLs sin extension o con una rara) */
+static const char *sniff_ext(const unsigned char *v, long n)
+{
+    if (n >= 3 && v[0] == 'I' && v[1] == 'D' && v[2] == '3') return "MP3";
+    if (n >= 2 && v[0] == 0xFF && (v[1] & 0xE0) == 0xE0 && (v[1] & 0x06)) return "MP3";
+    if (n >= 4 && !memcmp(v, "OggS", 4)) return "OGG";
+    if (n >= 4 && !memcmp(v, "fLaC", 4)) return "FLA";
+    if (n >= 12 && !memcmp(v, "RIFF", 4) && !memcmp(v + 8, "WAVE", 4)) return "WAV";
+    if (n >= 12 && !memcmp(v, "RIFF", 4) && !memcmp(v + 8, "AVI ", 4)) return "AVI";
+    if (n >= 8 && !memcmp(v + 4, "ftyp", 4)) return (n >= 11 && !memcmp(v + 8, "M4A", 3)) ? "M4A" : "MP4";
+    if (n >= 4 && v[0] == 0x1A && v[1] == 0x45 && v[2] == 0xDF && v[3] == 0xA3) return "MKV";
+    if (n >= 3 && !memcmp(v, "FLV", 3)) return "FLV";
+    if (n >= 2 && v[0] == 0xFF && (v[1] & 0xF6) == 0xF0) return "AAC";
+    return "MP4";
+}
+
+static int media_ext(const char *e)
+{
+    static const char *const ok[] = { "MP4", "M4V", "MKV", "WEBM", "WEB", "AVI", "MOV", "OGG", "OGV", "FLV", "TS", "MPG", "MPEG",
+                                      "MP3", "WAV", "FLAC", "FLA", "M4A", "AAC", "OPUS", "OPU", "WMV", 0 };
+    int i;
+    for (i = 0; ok[i]; i++) if (!strcasecmp(e, ok[i])) return 1;
+    return 0;
+}
+
+/* deja en 'o' solo letras, numeros, - y _ (en mayusculas), maximo max letras. %XX de la URL cuenta como '_' */
+static void clean_part(const char *s, int len, char *o, int max)
+{
+    int i, k = 0;
+    for (i = 0; i < len && k < max; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '%' && i + 2 < len) { i += 2; c = '_'; }
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) c = '_';
+        if (c == '_' && k && o[k - 1] == '_') continue;
+        o[k++] = (char)c;
+    }
+    while (k > 1 && o[k - 1] == '_') k--;
+    if (!k) { o[0] = 'M'; o[1] = 'E'; o[2] = 'D'; o[3] = 'I'; o[4] = 'A'; k = 5; }
+    o[k] = 0;
+}
+
+/* baja el archivo y lo deja en HDn.1:/VIDEOS/ (ahi lo busca MPLAY). El nombre sale de la URL, pero la extension
+ * SIEMPRE se queda (MPLAY filtra por extension): primero prueba el nombre largo (disco BFS) y si el disco es FAT
+ * lo recorta a 8.3. Si la URL no trae extension de video/audio, la adivina por los primeros bytes. */
 static void save_media(const char *u)
 {
-    char name[16], where[48];
-    size_t n = strcspn(u, "?#"), a = n;
+    char lname[48], sname[16], stem[40], ext[8], where[80];
+    const char *name = lname;
+    size_t n = strcspn(u, "?#"), a = n, dot;
     long got;
-    int r, k = 0;
+    int r;
     while (a > 0 && u[a - 1] != '/' && u[a - 1] != ':')
         a--;
-    while (a < n && k < 15)
-        name[k++] = u[a++];
-    name[k] = 0;
+    dot = n;
+    while (dot > a && u[dot - 1] != '.') dot--;
+    if (dot > a) dot--; else dot = n;        /* dot = posicion del ultimo '.', o n si no hay */
     scopy(status, "Bajando el video para MPLAY...", sizeof status);
     redraw_status();
     got = net_fetch(u);
@@ -987,9 +1032,20 @@ static void save_media(const char *u)
         redraw_status();
         return;
     }
-    scopy(status, "Guardando en el disco...", sizeof status);
+    clean_part(u + a, (int)(dot - a), stem, 32);
+    clean_part(u + dot + 1, dot < n ? (int)(n - dot - 1) : 0, ext, 4);
+    if (dot >= n || !media_ext(ext))
+        strcpy(ext, sniff_ext((const unsigned char *)(unsigned long)STASH, got));
+    snprintf(lname, sizeof lname, "%s.%s", stem, ext);
+    snprintf(sname, sizeof sname, "%.8s.%.3s", stem, ext);
+    snprintf(status, sizeof status, "Guardando %s (%ld KB) en el disco...", lname, got / 1024);
     redraw_status();
-    r = cm_save(K, "VIDEOS     ", name, (const void *)(unsigned long)STASH, (unsigned)got, where);
+    r = cm_save(K, "VIDEOS     ", lname, (const void *)(unsigned long)STASH, (unsigned)got, where);
+    if (r == 1) {                            /* disco FAT: nombre corto 8.3, con la extension intacta */
+        sse_on();
+        name = sname;
+        r = cm_save(K, "VIDEOS     ", sname, (const void *)(unsigned long)STASH, (unsigned)got, where);
+    }
     sse_on();
     if (r == 100)
         scopy(status, "Error: no hay disco FAT de la BIOS donde guardarlo", sizeof status);
