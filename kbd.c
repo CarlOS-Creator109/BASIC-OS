@@ -218,8 +218,54 @@ int kbd_held(int code)
     return 0;
 }
 
+/* LAG: mide cuanto tiempo pasa el kernel sin llamar a kbd_poll (= sin atender escritorio, raton y audio) */
+static unsigned lag_max, lag_n50, lag_n200, lag_calls;
+static u64 lag_prev;
+static unsigned long lag_ra, lag_ra_a, lag_ra_b;
+
+static u64 lag_now_us(void)
+{
+    if (irq_active())
+        return irq_ticks * 1000ull;
+    return g_tsc_hz ? rdtsc() / (g_tsc_hz / 1000000ull) : 0;
+}
+
+static void lag_note(unsigned long ra)
+{
+    u64 t = lag_now_us();
+    if (lag_prev && t > lag_prev) {
+        unsigned ms = (unsigned)((t - lag_prev) / 1000);
+        if (ms > lag_max) { lag_max = ms; lag_ra_a = lag_ra; lag_ra_b = ra; }
+        if (ms >= 50) lag_n50++;
+        if (ms >= 200) lag_n200++;
+    }
+    lag_prev = t;
+    lag_ra = ra;
+    lag_calls++;
+}
+
+unsigned long kbd_lag_ra(int which) { return which ? lag_ra_b : lag_ra_a; }
+
+void kbd_lag_get(unsigned *mx, unsigned *n50, unsigned *n200, unsigned *calls, int reset)
+{
+    *mx = lag_max; *n50 = lag_n50; *n200 = lag_n200; *calls = lag_calls;
+    if (reset) { lag_max = lag_n50 = lag_n200 = lag_calls = 0; lag_prev = 0; }
+}
+
+/* Cede el turno desde bucles largos de disco. Si los llamo un programa (K->blk / K->fsop) es legal atender todo
+ * (escritorio, tareas: el programa ya espera K->poll en otros sitios); si no, solo el audio, que no toca el disco */
+int g_io_prog;
+void io_pump(void)
+{
+    if (g_io_prog)
+        kbd_poll();
+    else
+        audio_service();
+}
+
 void kbd_poll(void)
 {
+    lag_note((unsigned long)__builtin_return_address(0));
     audio_service();                    /* el sonido sigue mientras BASIC espera o calcula */
     gui_tick();                         /* el escritorio sigue vivo mientras BASIC corre */
     task_yield();                       /* y las tareas de fondo reciben su turno (task.c) */

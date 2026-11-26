@@ -24,6 +24,7 @@ static int kb_io(int write, u64 lba, u32 n, u8 *p)
 {
     while (n) {
         u32 c = n > 32 ? 32 : n;
+        io_pump();
         if (write ? blk_write(dev, (u64)part_lba + lba, (int)c, p) : blk_read(dev, (u64)part_lba + lba, (int)c, p))
             return 1;
         p += c * 512;
@@ -98,6 +99,7 @@ static int rd(u32 lba, int n, void *buf)
     u8 *p = buf;
     while (n > 0) {
         chunk = n > 32 ? 32 : n;
+        io_pump();
         if (blk_read(dev, (u64)part_lba + lba, chunk, p))
             return 1;
         p += (size_t)chunk * dev->bps;
@@ -114,6 +116,7 @@ static int wr(u32 lba, int n, const void *buf)
     const u8 *p = buf;
     while (n > 0) {
         int c = n > 32 ? 32 : n;
+        io_pump();
         if (blk_write(dev, (u64)part_lba + lba, c, p))
             return 1;
         p += (size_t)c * 512;

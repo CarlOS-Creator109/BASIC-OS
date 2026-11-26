@@ -242,10 +242,12 @@ int blk_api(const char *name, int op, u64 lba, unsigned n, void *buf)
     struct blk *b = blk_get(blk_find(name, (int)strlen(name)));
     if (!b)
         return -1;
-    if (op == 0)
-        return blk_read(b, lba, (int)n, buf);
-    if (op == 1)
-        return blk_write(b, lba, (int)n, buf);
+    if (op == 0 || op == 1) {
+        g_io_prog++;
+        io_pump();
+        g_io_prog--;
+        return op == 0 ? blk_read(b, lba, (int)n, buf) : blk_write(b, lba, (int)n, buf);
+    }
     if (op == 2)
         return b->sectors > 0x7FFFFFFFull ? 0x7FFFFFFF : (int)b->sectors;
     return (b->boot ? 1 : 0) | (!b->rd && !b->scsi && b->bps == 512 ? 2 : 0);

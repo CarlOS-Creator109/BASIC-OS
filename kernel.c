@@ -179,7 +179,7 @@ static void api_mouse(int *x, int *y, int *b)
 static void api_sleep(int ms)             { delay_ms(ms); }
 static void api_sound(int k, int hz, int arg, int ms) { audio_sound(k, hz, arg, ms); }
 static int  api_dir(const char *spec, kapi_dircb cb)  { return fs_dir(spec, cb); }
-static int api_fsop(int op, const char *spec, const void *data, unsigned long long size, const char *spec2)
+static int api_fsop_raw(int op, const char *spec, const void *data, unsigned long long size, const char *spec2)
 {
     switch (op) {
     case FSOP_WRITE:  return size > 0xFFFFFFFFull ? FS_E2BIG : fs_write(spec, data, (unsigned int)size);
@@ -201,6 +201,14 @@ static int api_fsop(int op, const char *spec, const void *data, unsigned long lo
     }
     }
     return FS_ENOENT;
+}
+static int api_fsop(int op, const char *spec, const void *data, unsigned long long size, const char *spec2)
+{
+    int r;
+    g_io_prog++;                              /* un programa espera: los bucles de disco pueden atender el escritorio */
+    r = api_fsop_raw(op, spec, data, size, spec2);
+    g_io_prog--;
+    return r;
 }
 static int  api_read(const char *spec, char *buf, int max, unsigned int *total)
 {
@@ -549,6 +557,44 @@ int plat_font(const char *arg)
         vga_puts("  (NO SE PUDO GUARDAR EN EL DISCO)");
     vga_putc('\n');
     return 0;
+}
+
+/* LAG: ver (y poner en cero) lo mas que el kernel estuvo sin atender escritorio/raton/audio */
+static void lag_num(unsigned v)
+{
+    char t[12];
+    int n = 0;
+    if (!v) t[n++] = '0';
+    while (v) { t[n++] = (char)('0' + v % 10); v /= 10; }
+    while (n) vga_putc(t[--n]);
+}
+
+static void lag_hex(unsigned long v)
+{
+    int i;
+    for (i = 28; i >= 0; i -= 4)
+        vga_putc("0123456789ABCDEF"[(v >> i) & 15]);
+}
+
+void plat_lag(void)
+{
+    unsigned mx, n50, n200, calls;
+    unsigned long ra = kbd_lag_ra(0), rb = kbd_lag_ra(1);
+    kbd_lag_get(&mx, &n50, &n200, &calls, 1);
+    vga_puts("LAG: MAXIMO ");
+    lag_num(mx);
+    vga_puts(" MS   >=50MS: ");
+    lag_num(n50);
+    vga_puts("   >=200MS: ");
+    lag_num(n200);
+    vga_puts("   TURNOS: ");
+    lag_num(calls);
+    vga_putc('\n');
+    vga_puts("ENTRE ");
+    lag_hex(ra);
+    vga_puts(" Y ");
+    lag_hex(rb);
+    vga_putc('\n');
 }
 
 /* ---- kernel ---- */

@@ -2108,6 +2108,8 @@ static void exec_statement(void)
         int r = plat_exec("INSTALL.APP");
         if (r < 0)
             exec_fail(r);
+    } else if (kw("LAG")) {
+        plat_lag();
     } else if (kw("LETRA") || kw("FONT")) {
         char a[8];
         int n = 0;

@@ -81,6 +81,10 @@ int  vga_get_border(void);
 int  vga_col(void);
 int  vga_cols(void);
 int  vga_rows(void);
+extern int g_io_prog;
+void io_pump(void);
+unsigned long kbd_lag_ra(int which);
+void kbd_lag_get(unsigned *mx, unsigned *n50, unsigned *n200, unsigned *calls, int reset);
 int  vga_set_scale(int s);                 /* LETRA: 0 automatico, 1..4 */
 int  vga_is_gfx(void);
 int  vga_width(void);
