@@ -63,6 +63,8 @@ enum { P_NONE, P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_RR, P_RB, P_RC };
 
 static int bgmode = 6;                  /* 0 = liso, 1 = azul... 6 = cubo (siempre opacos) */
 static unsigned bg_t, bg_last;
+static unsigned bg_cost;                  /* ms que costo (suavizado) el ultimo cuadro animado completo: fija el ritmo del fondo */
+static int bg_ticked;
 static int hover_icon = -1;
 static int quit;
 static char pend[128];
@@ -1440,9 +1442,13 @@ static void service(void)
             if (wins[i].used && wins[i].closing && !wins[i].busy)
                 win_close(i);
 
-    if (bgmode == 6 && now - bg_last >= 33u) {       /* cubo: ~30 cuadros/s, solo se repinta donde estaba y donde esta */
+    /* El fondo animado no puede comerse mas de ~1/4 del tiempo (equipos lentos), ni competir con una ventana que trabaja
+     * (descarga, copia...: service anidado): en esos casos baja su ritmo. */
+    bg_ticked = 0;
+    if (bgmode == 6 && now - bg_last >= (33u + 2u * bg_cost) * (was ? 2u : 1u)) {       /* cubo: ~30 cuadros/s, solo se repinta donde estaba y donde esta */
         int ox0 = cb_x0, oy0 = cb_y0, ox1 = cb_x1, oy1 = cb_y1, had = cb_ready;
         bg_last = now;
+        bg_ticked = 1;
         cube_step();
         if (had) {
             desk_dirty(ox0 < cb_x0 ? ox0 : cb_x0, oy0 < cb_y0 ? oy0 : cb_y0,
@@ -1450,8 +1456,9 @@ static void service(void)
                        (oy1 > cb_y1 ? oy1 : cb_y1) - (oy0 < cb_y0 ? oy0 : cb_y0));
         } else
             desk_dirty(0, 0, SW, SH);
-    } else if (bgmode >= 2 && bgmode != 6 && now - bg_last >= 38u) {   /* fondo animado: ~25 cuadros por segundo */
+    } else if (bgmode >= 2 && bgmode != 6 && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {   /* ~25 cuadros/s si hay tiempo */
         bg_last = now;
+        bg_ticked = 1;
         bg_t += 3;
         bg_step();
         desk_dirty(0, 0, SW, SH);
@@ -1466,6 +1473,10 @@ static void service(void)
         compose(x, y, w, h);
     }
     K->flush();
+    if (bg_ticked) {
+        unsigned c = K->ms() - now;
+        bg_cost = (bg_cost * 3 + (c > 200u ? 200u : c)) / 4;
+    }
     if (was)
         nested = 0;
     else

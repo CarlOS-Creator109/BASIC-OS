@@ -7,6 +7,16 @@
 #include "bfs.h"
 #include "ext4.h"
 
+/* Puertas del sistema de archivos con candado: ver io_pump() en kbd.c */
+static int fs_dir_raw(const char *spec, fs_cb cb);
+static int fs_read_raw(const char *spec, char *buf, int max, unsigned int *total);
+static int fs_write_raw(const char *spec, const void *data, unsigned int size);
+static int fs_mkdir_raw(const char *spec);
+static int fs_remove_raw(const char *spec);
+static int fs_rename_raw(const char *spec, const char *to);
+static int fs_space_raw(const char *spec, unsigned long long *free_bytes, unsigned long long *total_bytes);
+static int fs_format_raw(const char *spec, const char *label);
+
 #define SECBUF 4096
 
 static struct blk *dev;
@@ -563,7 +573,7 @@ static void sys_list_cb(const char *name, unsigned int size)
     sys_user_cb(name, size, 0);
 }
 
-int fs_dir(const char *spec, fs_cb cb)
+static int fs_dir_raw(const char *spec, fs_cb cb)
 {
     const char *rest;
     struct ent e;
@@ -602,7 +612,7 @@ int fs_dir(const char *spec, fs_cb cb)
     return walk_dir(e.clus, e.size, list_cb, NULL);
 }
 
-int fs_read(const char *spec, char *buf, int max, unsigned int *total)
+static int fs_read_raw(const char *spec, char *buf, int max, unsigned int *total)
 {
     const char *rest;
     struct ent e;
@@ -1306,7 +1316,7 @@ static int wmount(const char *spec, const char **rest)
     return FS_OK;
 }
 
-int fs_write(const char *spec, const void *data, unsigned int size)
+static int fs_write_raw(const char *spec, const void *data, unsigned int size)
 {
     const char *rest;
     int r = wmount(spec, &rest);
@@ -1314,7 +1324,7 @@ int fs_write(const char *spec, const void *data, unsigned int size)
     return is_bfs ? bfs_err(bfs_write(&kbfs, rest, data, size)) : fat_wfile(rest, data, size);
 }
 
-int fs_mkdir(const char *spec)
+static int fs_mkdir_raw(const char *spec)
 {
     const char *rest;
     int r = wmount(spec, &rest);
@@ -1322,7 +1332,7 @@ int fs_mkdir(const char *spec)
     return is_bfs ? bfs_err(bfs_mkdir(&kbfs, rest)) : fat_wmkdir(rest);
 }
 
-int fs_remove(const char *spec)
+static int fs_remove_raw(const char *spec)
 {
     const char *rest;
     int r = wmount(spec, &rest);
@@ -1330,7 +1340,7 @@ int fs_remove(const char *spec)
     return is_bfs ? bfs_err(bfs_remove(&kbfs, rest)) : fat_wremove(rest);
 }
 
-int fs_rename(const char *spec, const char *to)
+static int fs_rename_raw(const char *spec, const char *to)
 {
     const char *rest;
     int r = wmount(spec, &rest), i;
@@ -1344,7 +1354,7 @@ int fs_rename(const char *spec, const char *to)
     return is_bfs ? bfs_err(bfs_rename(&kbfs, rest, to)) : fat_wrename(rest, to);
 }
 
-int fs_space(const char *spec, unsigned long long *free_bytes, unsigned long long *total_bytes)
+static int fs_space_raw(const char *spec, unsigned long long *free_bytes, unsigned long long *total_bytes)
 {
     const char *rest;
     int r = mount_spec(spec, &rest);
@@ -1375,7 +1385,7 @@ const char *fs_kind(void)
 }
 
 /* da formato BFS a la particion N del disco (su tipo en el MBR tiene que ser 0xB0): "HD1.1:" */
-int fs_format(const char *spec, const char *label)
+static int fs_format_raw(const char *spec, const char *label)
 {
     int n = 0, len, part = 0, di, i;
     u8 mbr[512];
@@ -1417,4 +1427,60 @@ int fs_format(const char *spec, const char *label)
     if (i)
         return bfs_err(i);
     return bfs_err(bfs_mount(&kbfs));
+}
+
+int fs_dir(const char *spec, fs_cb cb)
+{
+    if (io_in_pump)
+        return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
+    return fs_dir_raw(spec, cb);
+}
+
+int fs_read(const char *spec, char *buf, int max, unsigned int *total)
+{
+    if (io_in_pump)
+        return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
+    return fs_read_raw(spec, buf, max, total);
+}
+
+int fs_write(const char *spec, const void *data, unsigned int size)
+{
+    if (io_in_pump)
+        return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
+    return fs_write_raw(spec, data, size);
+}
+
+int fs_mkdir(const char *spec)
+{
+    if (io_in_pump)
+        return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
+    return fs_mkdir_raw(spec);
+}
+
+int fs_remove(const char *spec)
+{
+    if (io_in_pump)
+        return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
+    return fs_remove_raw(spec);
+}
+
+int fs_rename(const char *spec, const char *to)
+{
+    if (io_in_pump)
+        return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
+    return fs_rename_raw(spec, to);
+}
+
+int fs_space(const char *spec, unsigned long long *free_bytes, unsigned long long *total_bytes)
+{
+    if (io_in_pump)
+        return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
+    return fs_space_raw(spec, free_bytes, total_bytes);
+}
+
+int fs_format(const char *spec, const char *label)
+{
+    if (io_in_pump)
+        return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
+    return fs_format_raw(spec, label);
 }

@@ -599,6 +599,18 @@ void plat_lag(void)
     vga_puts("   TURNOS: ");
     lag_num(calls);
     vga_putc('\n');
+    {   unsigned gn, ga, gm, gs;
+        kbd_gui_get(&gn, &ga, &gm, &gs);
+        vga_puts("ESCRITORIO: DIBUJOS ");
+        lag_num(gn);
+        vga_puts("  MEDIO ");
+        lag_num(ga / 10); vga_putc('.'); lag_num(ga % 10);
+        vga_puts(" MS  MAXIMO ");
+        lag_num(gm);
+        vga_puts(" MS  >=40MS: ");
+        lag_num(gs);
+        vga_putc('\n');
+    }
     vga_puts("ENTRE ");
     lag_hex(ra);
     vga_puts(" Y ");

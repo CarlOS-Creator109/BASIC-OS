@@ -157,6 +157,10 @@ void audio_service(void);
 extern void (*g_gui_tick)(void);        /* kernel.c: gancho del escritorio */
 extern u64 g_tsc_hz;
 
+static u64 lag_now_us(void);
+static unsigned gt_n, gt_max, gt_slow;           /* LAG: cuantos dibujos del escritorio, el peor (ms) y cuantos pasaron de 40 ms */
+static u64 gt_sum;
+
 static void gui_tick(void)
 {
     static u64 next, next_ms;
@@ -175,7 +179,16 @@ static void gui_tick(void)
         next = t + (g_tsc_hz ? g_tsc_hz : 2000000000ull) / 60;
     }
     busy = 1;
-    g_gui_tick();
+    {   u64 t0 = lag_now_us(), t1;
+        g_gui_tick();
+        t1 = lag_now_us();
+        if (t1 >= t0) {
+            unsigned ms = (unsigned)((t1 - t0) / 1000);
+            gt_n++; gt_sum += ms;
+            if (ms > gt_max) gt_max = ms;
+            if (ms >= 40) gt_slow++;
+        }
+    }
     busy = 0;
 }
 
@@ -246,21 +259,33 @@ static void lag_note(unsigned long ra)
 
 unsigned long kbd_lag_ra(int which) { return which ? lag_ra_b : lag_ra_a; }
 
+void kbd_gui_get(unsigned *n, unsigned *avg10, unsigned *mx, unsigned *slow)
+{
+    *n = gt_n; *avg10 = gt_n ? (unsigned)(gt_sum * 10 / gt_n) : 0; *mx = gt_max; *slow = gt_slow;
+    gt_n = gt_max = gt_slow = 0; gt_sum = 0;
+}
+
 void kbd_lag_get(unsigned *mx, unsigned *n50, unsigned *n200, unsigned *calls, int reset)
 {
     *mx = lag_max; *n50 = lag_n50; *n200 = lag_n200; *calls = lag_calls;
     if (reset) { lag_max = lag_n50 = lag_n200 = lag_calls = 0; lag_prev = 0; }
 }
 
-/* Cede el turno desde bucles largos de disco. Si los llamo un programa (K->blk / K->fsop) es legal atender todo
- * (escritorio, tareas: el programa ya espera K->poll en otros sitios); si no, solo el audio, que no toca el disco */
+/* Cede el turno desde bucles largos de disco: atiende todo (escritorio, raton, tareas, audio). Mientras tanto
+ * io_in_pump=1 y las puertas del sistema de archivos (fs.c) contestan "ocupado" a quien intente usarlas, para que una
+ * ventana (Archivos, COSMOS...) no pise la operacion en curso. */
 int g_io_prog;
+int io_in_pump;
 void io_pump(void)
 {
-    if (g_io_prog)
-        kbd_poll();
-    else
-        audio_service();
+    static unsigned long long last;
+    unsigned long long t = lag_now_us();
+    if (t - last < 4000 && t >= last)           /* a lo mas cada ~4 ms: no gastar el tiempo en ceder */
+        return;
+    last = t;
+    io_in_pump++;
+    kbd_poll();
+    io_in_pump--;
 }
 
 void kbd_poll(void)
