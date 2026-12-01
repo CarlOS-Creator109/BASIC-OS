@@ -320,6 +320,34 @@ int plat_exec(const char *name)
     return r;
 }
 
+/* RUNBIN "HD0.1:/X.BIN": corre un programa de la tienda (modulo PCBM enlazado a 0x9000000) desde el disco, sin PKG ni red.
+ * Los argumentos (RUNBIN "X.BIN","a b c") llegan en K->args, y con la libc en argv. Usa el banco TIENDA, que es el
+ * mismo del escritorio: por eso solo desde la consola. */
+#define RB_BASE 0x9000000u
+#define RB_MAX  0x2000000u
+int plat_runbin(const char *spec)
+{
+    const struct { u32 magic, end, entry, base; } *h = (const void *)(unsigned long)RB_BASE;
+    unsigned total = 0;
+    int n, r;
+    int (*entry)(const struct kapi *);
+    if (vga_gui_active())
+        return MODERR_BUSY;
+    n = fs_read(spec, (char *)(unsigned long)RB_BASE, (int)RB_MAX, &total);
+    if (n < 0)
+        return MODERR_NOFILE;
+    if (total > RB_MAX)
+        return MODERR_TOOBIG;
+    if (n < 16 || h->magic != 0x4D424350u || h->base != RB_BASE || h->end < RB_BASE + (unsigned)n ||
+        h->end > RB_BASE + RB_MAX || h->entry < RB_BASE || h->entry >= RB_BASE + (unsigned)n)
+        return MODERR_BADHDR;
+    memset((char *)(unsigned long)(RB_BASE + (unsigned)n), 0, h->end - (RB_BASE + (unsigned)n));
+    entry = (int (*)(const struct kapi *))(unsigned long)h->entry;
+    r = entry(&kernel_api);
+    task_api(TASK_KILLRANGE, (void (*)(void *))(unsigned long)RB_BASE, (void *)0xB000000ul, 0);
+    return r == MOD_WINAPP ? MODERR_BADHDR : 0;
+}
+
 /* Direcciones "magicas" del C64: borde, fondo y color de texto */
 #define C64_BORDER 53280
 #define C64_BG     53281

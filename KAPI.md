@@ -200,6 +200,17 @@ profundidad, `atexit` también, y al terminar se cierran los `FILE` y se devuelv
 El heap usa primero lo que sobra del banco TIENDA tras el programa (como BCC), así que un programa normal
 no gasta otro banco. Sin coma flotante (`%f` no se formatea): los módulos van con `-mgeneral-regs-only`.
 
+**POSIX mínimo** (para portar código de Unix): `unistd.h` (`read`, `write`, `lseek`, `close`, `pread`, `pwrite`,
+`unlink`, `access`, `sleep`, `usleep`...), `fcntl.h` (`open` con `O_CREAT`, `O_TRUNC`, `O_APPEND`, `O_EXCL`),
+`sys/time.h` (`gettimeofday`), y en `time.h` `clock_gettime` y `nanosleep`. Los descriptores 0, 1 y 2 son la
+entrada (vacía) y la consola; del 3 en adelante son los descriptores del kernel. Los relojes cuentan desde el arranque.
+
+Con esto compilan **sin editar** las bibliotecas de NetSurf: wapcaplet, parserutils, hubbub, libcss, libdom (HTML),
+nsutils, nsgif y nsbmp (`make netsurf`, ver `tools/netsurf/build.sh`). Sus ejemplos dan lo mismo que con glibc.
+
+**Correr un programa de la tienda desde el disco:** `RUNBIN "HD0.1:/X.BIN"` o `RUNBIN "HD0.1:/X.BIN","arg1 arg2"`
+(los argumentos llegan a `argv`). Solo desde la consola: usa el mismo banco de RAM que el escritorio.
+
 ---
 
 ## La mini-libc (`sys/libc.h`)

@@ -56,4 +56,6 @@ int    vsnprintf(char *s, size_t n, const char *fmt, va_list ap);
 int    remove(const char *path);
 int    rename(const char *from, const char *to);
 
+void perror(const char *s);
+
 #endif

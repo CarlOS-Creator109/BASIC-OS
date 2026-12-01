@@ -17,4 +17,14 @@ struct tm *gmtime(const time_t *t);
 struct tm *localtime(const time_t *t);
 time_t  mktime(struct tm *tm);
 
+/* relojes POSIX: los dos cuentan desde el arranque (todavia no hay reloj de calendario) */
+struct timespec { time_t tv_sec; long tv_nsec; };
+typedef int clockid_t;
+#define CLOCK_REALTIME  0
+#define CLOCK_MONOTONIC 1
+#define _POSIX_TIMERS 1
+#define _POSIX_MONOTONIC_CLOCK 1
+int clock_gettime(clockid_t id, struct timespec *ts);
+int nanosleep(const struct timespec *req, struct timespec *rem);
+
 #endif

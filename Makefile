@@ -251,6 +251,11 @@ bcc-test: $(BCCDIR)/bcc $(BCCDIR)/bccrun
 
 # MPLAY.BIN: reproductor de video con FFmpeg (paquete opcional de la tienda). La primera vez baja y compila FFmpeg (~5 min).
 # Necesita musl-gcc (Arch: pacman -S musl), nasm y git. Ver tools/mplay/.
+# NetSurf, paso 1: sus bibliotecas (HTML, DOM, CSS, GIF, BMP) compiladas con nuestra libc + dos programas de prueba.
+# Necesita gperf y perl. Ver tools/netsurf/build.sh.
+netsurf:
+	tools/netsurf/build.sh
+.PHONY: netsurf
 mplay:
 	tools/mplay/build.sh
 # MPLAYAV1.BIN: plugin AV1 de MPLAY (dav1d). Necesita ademas meson y ninja.

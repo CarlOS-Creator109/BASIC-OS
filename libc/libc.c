@@ -18,6 +18,9 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <time.h>
+#include <sys/time.h>
+#include <sys/types.h>
 #include <errno.h>
 #include <time.h>
 #include <bos.h>
@@ -760,6 +763,144 @@ int rename(const char *from, const char *to)
 {
     if (!K || K->ver < 9 || !K->fsop) { errno = ENOSYS; return -1; }
     return K->fsop(FSOP_RENAME, from, 0, 0, to) ? (errno = ENOENT, -1) : 0;
+}
+
+/* ======================================================================== POSIX minimo (unistd.h, fcntl.h)
+ * Descriptores POSIX: 0 = entrada (vacia), 1 y 2 = consola, 3 en adelante = descriptor del kernel + 3. */
+
+#define PX_CREAT  0100
+#define PX_EXCL   0200
+#define PX_TRUNC  01000
+#define PX_APPEND 02000
+
+static int kfd(int fd) { return fd >= 3 ? fd - 3 : -1; }
+
+int open(const char *path, int flags, ...)
+{
+    int acc = flags & 3, m, fd;
+    if (!K || K->ver < 11 || !K->f_open) { errno = ENOSYS; return -1; }
+    m = acc == 0 ? O_RD : acc == 1 ? O_WR : O_RDWR;
+    if (flags & PX_APPEND) m |= O_APP;
+    if (flags & PX_TRUNC) m |= O_NEW;
+    fd = K->f_open(path, m);
+    if (fd >= 0 && (flags & PX_EXCL) && (flags & PX_CREAT)) { K->f_close(fd); errno = EEXIST; return -1; }
+    if (fd == FDERR_NOENT && (flags & PX_CREAT))
+        fd = K->f_open(path, m | O_NEW);
+    if (fd < 0) { errno = fd_errno(fd); return -1; }
+    return fd + 3;
+}
+
+int creat(const char *path, unsigned mode) { (void)mode; return open(path, 1 | PX_CREAT | PX_TRUNC); }
+
+ssize_t read(int fd, void *buf, size_t n)
+{
+    int r;
+    if (fd == 0) return 0;
+    if (kfd(fd) < 0 || !K) { errno = EBADF; return -1; }
+    r = K->f_read(kfd(fd), buf, n > INT_MAX ? INT_MAX : (int)n);
+    if (r < 0) { errno = fd_errno(r); return -1; }
+    return r;
+}
+
+ssize_t write(int fd, const void *buf, size_t n)
+{
+    int r;
+    if (fd == 1 || fd == 2) { con_write((const char *)buf, n); return (ssize_t)n; }
+    if (kfd(fd) < 0 || !K) { errno = EBADF; return -1; }
+    r = K->f_write(kfd(fd), buf, n > INT_MAX ? INT_MAX : (int)n);
+    if (r < 0) { errno = fd_errno(r); return -1; }
+    return r;
+}
+
+off_t lseek(int fd, off_t off, int whence)
+{
+    int r;
+    if (kfd(fd) < 0 || !K) { errno = fd < 3 && fd >= 0 ? ESPIPE : EBADF; return -1; }
+    r = K->f_seek(kfd(fd), (int)off, whence);
+    if (r < 0) { errno = EINVAL; return -1; }
+    return r;
+}
+
+int close(int fd)
+{
+    if (fd >= 0 && fd < 3) return 0;
+    if (kfd(fd) < 0 || !K) { errno = EBADF; return -1; }
+    if (K->f_close(kfd(fd))) { errno = EIO; return -1; }
+    return 0;
+}
+
+ssize_t pread(int fd, void *buf, size_t n, off_t off)
+{
+    off_t old = lseek(fd, 0, SEEK_CUR);
+    ssize_t r;
+    if (old < 0 || lseek(fd, off, SEEK_SET) < 0) return -1;
+    r = read(fd, buf, n);
+    lseek(fd, old, SEEK_SET);
+    return r;
+}
+
+ssize_t pwrite(int fd, const void *buf, size_t n, off_t off)
+{
+    off_t old = lseek(fd, 0, SEEK_CUR);
+    ssize_t r;
+    if (old < 0 || lseek(fd, off, SEEK_SET) < 0) return -1;
+    r = write(fd, buf, n);
+    lseek(fd, old, SEEK_SET);
+    return r;
+}
+
+int unlink(const char *path) { return remove(path); }
+int rmdir(const char *path) { return remove(path); }
+
+int access(const char *path, int mode)
+{
+    int fd;
+    (void)mode;
+    if (!K || K->ver < 11 || !K->f_open) { errno = ENOSYS; return -1; }
+    fd = K->f_open(path, O_RD);
+    if (fd < 0) { errno = fd_errno(fd); return -1; }
+    K->f_close(fd);
+    return 0;
+}
+
+int ftruncate(int fd, off_t len) { (void)fd; (void)len; errno = ENOSYS; return -1; }
+unsigned sleep(unsigned sec) { if (K) K->sleep((int)(sec * 1000)); return 0; }
+int usleep(unsigned usec) { if (K) K->sleep((int)((usec + 999) / 1000)); return 0; }
+pid_t getpid(void) { return 1; }
+int isatty(int fd) { return fd >= 0 && fd < 3; }
+char *getcwd(char *buf, size_t n) { if (!buf || n < 2) { errno = ERANGE; return 0; } buf[0] = '/'; buf[1] = 0; return buf; }
+
+void perror(const char *s)
+{
+    if (s && *s) fprintf(stderr, "%s: ", s);
+    fprintf(stderr, "%s\n", strerror(errno));
+}
+
+/* relojes: milisegundos del kernel desde el arranque */
+int clock_gettime(int id, struct timespec *ts)
+{
+    unsigned ms = K ? K->ms() : 0;
+    (void)id;
+    if (!ts) { errno = EINVAL; return -1; }
+    ts->tv_sec = ms / 1000;
+    ts->tv_nsec = (long)(ms % 1000) * 1000000L;
+    return 0;
+}
+
+int gettimeofday(struct timeval *tv, void *tz)
+{
+    unsigned ms = K ? K->ms() : 0;
+    (void)tz;
+    if (tv) { tv->tv_sec = ms / 1000; tv->tv_usec = (long)(ms % 1000) * 1000L; }
+    return 0;
+}
+
+int nanosleep(const struct timespec *req, struct timespec *rem)
+{
+    if (!req) { errno = EINVAL; return -1; }
+    if (K) K->sleep((int)(req->tv_sec * 1000 + (req->tv_nsec + 999999) / 1000000));
+    if (rem) rem->tv_sec = rem->tv_nsec = 0;
+    return 0;
 }
 
 /* ======================================================================== tiempo

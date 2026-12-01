@@ -2002,6 +2002,26 @@ static void exec_statement(void)
             cd_fail(r);
     } else if (kw("CDSTAT")) {
         st_cdstat();
+    } else if (kw("RUNBIN")) {
+        char file[STR_MAX + 1];
+        int r, i;
+        if (!get_spec())
+            return;
+        for (i = 0; spec[i]; i++) file[i] = spec[i];
+        file[i] = 0;
+        net_args[0] = 0;
+        skip_ws();
+        if (*tp == ',') {
+            tp++;
+            if (!get_spec())
+                return;
+            for (i = 0; spec[i] && i < (int)sizeof net_args - 1; i++)
+                net_args[i] = spec[i];
+            net_args[i] = 0;
+        }
+        r = plat_runbin(file);
+        if (r < 0)
+            exec_fail(r);
     } else if (kw("DESKTOP")) {
         int r = plat_exec("GUI.SYS");
         if (r < 0)

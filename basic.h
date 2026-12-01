@@ -42,7 +42,8 @@ int          plat_keyb(const char *arg);                     /* KEYB [ES|LA|US];
 void         plat_stall(int sec);
 void         plat_lag(void);                                 /* LAG: medidor de trabas */
 int          plat_font(const char *arg);                     /* LETRA [0-4]; <0 = argumento malo */
-int          plat_exec(const char *name);                     /* ejecuta un modulo de /SYS; <0 = error */
+int          plat_exec(const char *name);
+int          plat_runbin(const char *spec);                   /* RUNBIN: programa de la tienda desde el disco */                     /* ejecuta un modulo de /SYS; <0 = error */
 void         plat_locate(int col, int row);
 void         basic_load_text(const char *text, int n);        /* reemplaza el programa en memoria */
 int          basic_do(const char *stmt);                      /* sentencia suelta, sin READY ni tocar el estado (0 / -1) */
