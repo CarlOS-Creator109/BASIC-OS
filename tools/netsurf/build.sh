@@ -30,7 +30,7 @@ echo "== compilando en Linux (genera fuentes)"
 make -C "$NS/buildsystem" install PREFIX="$H" >/dev/null
 export PKG_CONFIG_PATH=$H/lib/pkgconfig
 for l in $LIBS; do
-    make -C "$NS/$l" install PREFIX="$H" NSSHARED="$H/share/netsurf-buildsystem" > "$W/host_$l.log" 2>&1 || { echo "fallo $l en Linux, ver $W/host_$l.log"; exit 1; }
+    make -C "$NS/$l" install PREFIX="$H" NSSHARED="$H/share/netsurf-buildsystem" WARNFLAGS=-w > "$W/host_$l.log" 2>&1 || { echo "fallo $l en Linux:"; grep -m5 -E "error|Error" "$W/host_$l.log"; exit 1; }
 done
 
 CF="-std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables
