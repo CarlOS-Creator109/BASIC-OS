@@ -21,6 +21,14 @@
 #include <time.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/select.h>
+#include <sys/utsname.h>
+#include <dirent.h>
+#include <locale.h>
+#include <getopt.h>
+#include <iconv.h>
+#include <signal.h>
 #include <errno.h>
 #include <time.h>
 #include <bos.h>
@@ -902,6 +910,375 @@ int nanosleep(const struct timespec *req, struct timespec *rem)
     if (rem) rem->tv_sec = rem->tv_nsec = 0;
     return 0;
 }
+
+/* ======================================================================== stat, carpetas, uname, locale, getopt */
+
+static unsigned dir_cnt;
+static int dir_is_dir;
+static void dir_probe(const char *name, unsigned size, int isdir) { (void)name; (void)size; (void)isdir; dir_cnt++; }
+
+int stat(const char *path, struct stat *st)
+{
+    int fd;
+    if (!K || K->ver < 11 || !K->f_open) { errno = ENOSYS; return -1; }
+    memset(st, 0, sizeof *st);
+    st->st_nlink = 1;
+    st->st_blksize = 512;
+    fd = K->f_open(path, O_RD);
+    if (fd >= 0) {
+        int n = K->f_seek(fd, 0, SEEK_END);
+        K->f_close(fd);
+        st->st_mode = S_IFREG | 0644;
+        st->st_size = n < 0 ? 0 : n;
+        st->st_blocks = (st->st_size + 511) / 512;
+        return 0;
+    }
+    dir_cnt = 0;
+    if (K->dir && K->dir(path, dir_probe) >= 0) {   /* se pudo listar: es carpeta */
+        st->st_mode = S_IFDIR | 0755;
+        return 0;
+    }
+    (void)dir_is_dir;
+    errno = ENOENT;
+    return -1;
+}
+
+int lstat(const char *path, struct stat *st) { return stat(path, st); }
+
+int fstat(int fd, struct stat *st)
+{
+    off_t old, end;
+    memset(st, 0, sizeof *st);
+    if (fd >= 0 && fd < 3) { st->st_mode = 0020000; return 0; }      /* consola: dispositivo de caracteres */
+    old = lseek(fd, 0, SEEK_CUR);
+    if (old < 0) return -1;
+    end = lseek(fd, 0, SEEK_END);
+    lseek(fd, old, SEEK_SET);
+    st->st_mode = S_IFREG | 0644;
+    st->st_size = end;
+    st->st_nlink = 1;
+    return 0;
+}
+
+int mkdir(const char *path, unsigned mode)
+{
+    (void)mode;
+    if (!K || K->ver < 9 || !K->fsop) { errno = ENOSYS; return -1; }
+    return K->fsop(FSOP_MKDIR, path, 0, 0, 0) ? (errno = EEXIST, -1) : 0;
+}
+
+/* carpetas: K->dir llama a una funcion por entrada; se guardan todas al abrir */
+struct _bos_dir { int n, pos; struct dirent *e; };
+static struct _bos_dir *dir_fill;
+static void dir_add(const char *name, unsigned size, int isdir)
+{
+    struct _bos_dir *d = dir_fill;
+    struct dirent *ne;
+    (void)size;
+    if (!d) return;
+    ne = realloc(d->e, (size_t)(d->n + 1) * sizeof *ne);
+    if (!ne) return;
+    d->e = ne;
+    memset(&ne[d->n], 0, sizeof *ne);
+    strncpy(ne[d->n].d_name, name, sizeof ne[d->n].d_name - 1);
+    ne[d->n].d_type = isdir ? DT_DIR : DT_REG;
+    ne[d->n].d_ino = (ino_t)(d->n + 1);
+    d->n++;
+}
+
+DIR *opendir(const char *path)
+{
+    struct _bos_dir *d;
+    if (!K || !K->dir) { errno = ENOSYS; return 0; }
+    d = calloc(1, sizeof *d);
+    if (!d) { errno = ENOMEM; return 0; }
+    dir_fill = d;
+    if (K->dir(path, dir_add) < 0) { dir_fill = 0; free(d->e); free(d); errno = ENOENT; return 0; }
+    dir_fill = 0;
+    return d;
+}
+
+struct dirent *readdir(DIR *d) { return d && d->pos < d->n ? &d->e[d->pos++] : 0; }
+void rewinddir(DIR *d) { if (d) d->pos = 0; }
+int closedir(DIR *d) { if (!d) return -1; free(d->e); free(d); return 0; }
+
+int uname(struct utsname *u)
+{
+    memset(u, 0, sizeof *u);
+    strcpy(u->sysname, "BASIC-OS");
+    strcpy(u->nodename, "basic-os");
+    strcpy(u->release, "1.3");
+    strcpy(u->version, "PC BASIC");
+    strcpy(u->machine, sizeof(void *) == 8 ? "x86_64" : "i686");
+    return 0;
+}
+
+char *realpath(const char *path, char *out)
+{
+    size_t n = strlen(path);
+    if (!out) out = malloc(n + 1);
+    if (!out) { errno = ENOMEM; return 0; }
+    memcpy(out, path, n + 1);
+    return out;
+}
+
+static char c_locale[] = "C";
+static struct lconv c_lconv = { ".", "", "" };
+char *setlocale(int cat, const char *loc) { (void)cat; return (!loc || !*loc || !strcmp(loc, "C") || !strcmp(loc, "POSIX")) ? c_locale : 0; }
+struct lconv *localeconv(void) { return &c_lconv; }
+
+int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t)
+{
+    (void)n;
+    if (r) FD_ZERO(r);
+    if (w) FD_ZERO(w);
+    if (e) FD_ZERO(e);
+    if (t && K) K->sleep((int)(t->tv_sec * 1000 + t->tv_usec / 1000));
+    return 0;
+}
+
+char *strcasestr(const char *h, const char *n)
+{
+    size_t l = strlen(n);
+    for (; *h; h++)
+        if (!strncasecmp(h, n, l)) return (char *)h;
+    return l ? 0 : (char *)h;
+}
+
+char *strchrnul(const char *s, int c)
+{
+    while (*s && *s != (char)c) s++;
+    return (char *)s;
+}
+
+/* getopt / getopt_long (sin permutar argumentos) */
+char *optarg;
+int optind = 1, opterr = 1, optopt;
+static int opt_pos;
+
+int getopt_long(int argc, char *const argv[], const char *opts, const struct option *lo, int *idx)
+{
+    const char *a, *p;
+    optarg = 0;
+    if (optind >= argc || !(a = argv[optind]) || a[0] != '-' || !a[1]) return -1;
+    if (!strcmp(a, "--")) { optind++; return -1; }
+    if (a[1] == '-' && lo) {
+        const char *name = a + 2, *eq = strchr(name, '=');
+        size_t nl = eq ? (size_t)(eq - name) : strlen(name);
+        int i;
+        optind++;
+        for (i = 0; lo[i].name; i++)
+            if (strlen(lo[i].name) == nl && !strncmp(lo[i].name, name, nl)) {
+                if (idx) *idx = i;
+                if (lo[i].has_arg != no_argument) {
+                    if (eq) optarg = (char *)eq + 1;
+                    else if (lo[i].has_arg == required_argument) {
+                        if (optind >= argc) return '?';
+                        optarg = argv[optind++];
+                    }
+                }
+                if (lo[i].flag) { *lo[i].flag = lo[i].val; return 0; }
+                return lo[i].val;
+            }
+        return '?';
+    }
+    if (!opt_pos) opt_pos = 1;
+    optopt = a[opt_pos];
+    p = strchr(opts, optopt);
+    if (!p || optopt == ':') {
+        if (!a[++opt_pos]) { optind++; opt_pos = 0; }
+        return '?';
+    }
+    if (p[1] == ':') {
+        if (a[opt_pos + 1]) optarg = (char *)a + opt_pos + 1;
+        else if (optind + 1 < argc) optarg = argv[++optind];
+        else { optind++; opt_pos = 0; return p[2] == ':' ? optopt : '?'; }
+        optind++; opt_pos = 0;
+        return optopt;
+    }
+    if (!a[++opt_pos]) { optind++; opt_pos = 0; }
+    return optopt;
+}
+
+int getopt(int argc, char *const argv[], const char *opts) { return getopt_long(argc, argv, opts, 0, 0); }
+
+/* iconv minimo: UTF-8, ASCII, LATIN1 (ISO-8859-1; WINDOWS-1252 se trata igual) y UCS-4/UTF-32 (orden de la maquina) */
+enum { CS_BAD, CS_UTF8, CS_ASCII, CS_LATIN1, CS_UCS4 };
+static int cs_kind(const char *n)
+{
+    char b[24];
+    int i, j = 0;
+    for (i = 0; n[i] && j < 23; i++) {
+        char c = (char)toupper((unsigned char)n[i]);
+        if (c == '/') break;                 /* //TRANSLIT, //IGNORE */
+        if (c != '-' && c != '_') b[j++] = c;
+    }
+    b[j] = 0;
+    if (!strcmp(b, "UTF8")) return CS_UTF8;
+    if (!strcmp(b, "ASCII") || !strcmp(b, "USASCII") || !strcmp(b, "ANSIX3.41968")) return CS_ASCII;
+    if (!strcmp(b, "ISO88591") || !strcmp(b, "LATIN1") || !strcmp(b, "WINDOWS1252") || !strcmp(b, "CP1252")) return CS_LATIN1;
+    if (!strcmp(b, "UCS4") || !strcmp(b, "UTF32") || !strcmp(b, "UCS4LE") || !strcmp(b, "UTF32LE") || !strcmp(b, "UCS4INTERNAL")) return CS_UCS4;
+    return CS_BAD;
+}
+
+iconv_t iconv_open(const char *to, const char *from)
+{
+    int t = cs_kind(to), f = cs_kind(from);
+    if (t == CS_BAD || f == CS_BAD) { errno = EINVAL; return (iconv_t)-1; }
+    return (iconv_t)(unsigned long)(t * 8 + f);
+}
+
+int iconv_close(iconv_t cd) { (void)cd; return 0; }
+
+static int dec_utf8(const unsigned char *p, size_t n, unsigned *cp)
+{
+    unsigned c = p[0];
+    int len, i;
+    if (c < 0x80) { *cp = c; return 1; }
+    len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : -1;
+    if (len < 0) return -1;
+    if ((size_t)len > n) return 0;
+    c &= 0x3F >> (len - 1);
+    for (i = 1; i < len; i++) {
+        if ((p[i] & 0xC0) != 0x80) return -1;
+        c = (c << 6) | (p[i] & 0x3F);
+    }
+    *cp = c;
+    return len;
+}
+
+size_t iconv(iconv_t cd, char **in, size_t *inleft, char **out, size_t *outleft)
+{
+    int t = (int)((unsigned long)cd / 8), f = (int)((unsigned long)cd % 8);
+    size_t done = 0;
+    if (!in || !*in) return 0;               /* reiniciar estado: no hay estado */
+    while (*inleft) {
+        unsigned cp;
+        int used, w;
+        unsigned char o[4];
+        const unsigned char *p = (const unsigned char *)*in;
+        if (f == CS_UTF8) {
+            used = dec_utf8(p, *inleft, &cp);
+            if (used == 0) { errno = EINVAL; return (size_t)-1; }
+            if (used < 0) { errno = EILSEQ; return (size_t)-1; }
+        } else if (f == CS_UCS4) {
+            if (*inleft < 4) { errno = EINVAL; return (size_t)-1; }
+            memcpy(&cp, p, 4); used = 4;
+        } else { cp = p[0]; used = 1; if (f == CS_ASCII && cp > 127) { errno = EILSEQ; return (size_t)-1; } }
+        if (t == CS_UTF8) {
+            if (cp < 0x80) { o[0] = (unsigned char)cp; w = 1; }
+            else if (cp < 0x800) { o[0] = (unsigned char)(0xC0 | cp >> 6); o[1] = (unsigned char)(0x80 | (cp & 63)); w = 2; }
+            else if (cp < 0x10000) { o[0] = (unsigned char)(0xE0 | cp >> 12); o[1] = (unsigned char)(0x80 | ((cp >> 6) & 63)); o[2] = (unsigned char)(0x80 | (cp & 63)); w = 3; }
+            else { o[0] = (unsigned char)(0xF0 | cp >> 18); o[1] = (unsigned char)(0x80 | ((cp >> 12) & 63)); o[2] = (unsigned char)(0x80 | ((cp >> 6) & 63)); o[3] = (unsigned char)(0x80 | (cp & 63)); w = 4; }
+        } else if (t == CS_UCS4) { memcpy(o, &cp, 4); w = 4; }
+        else {
+            unsigned lim = t == CS_ASCII ? 127 : 255;
+            o[0] = (unsigned char)(cp > lim ? '?' : cp); w = 1;
+            if (cp > lim) done++;
+        }
+        if (*outleft < (size_t)w) { errno = E2BIG; return (size_t)-1; }
+        memcpy(*out, o, (size_t)w);
+        *out += w; *outleft -= (size_t)w;
+        *in += used; *inleft -= (size_t)used;
+    }
+    return done;
+}
+
+sighandler_t signal(int sig, sighandler_t h) { (void)sig; (void)h; return SIG_DFL; }
+int raise(int sig) { (void)sig; return 0; }
+
+/* ======================================================================== sscanf (enteros y cadenas; sin coma flotante) */
+int vsscanf(const char *str, const char *fmt, va_list ap)
+{
+    const char *s = str;
+    int count = 0;
+    while (*fmt) {
+        int skip = 0, width = 0, size = 0;  /* size: -2 hh, -1 h, 0 int, 1 l, 2 ll */
+        if (isspace((unsigned char)*fmt)) { while (isspace((unsigned char)*s)) s++; fmt++; continue; }
+        if (*fmt != '%') { if (*s != *fmt) break; s++; fmt++; continue; }
+        fmt++;
+        if (*fmt == '%') { if (*s != '%') break; s++; fmt++; continue; }
+        if (*fmt == '*') { skip = 1; fmt++; }
+        while (isdigit((unsigned char)*fmt)) width = width * 10 + (*fmt++ - '0');
+        for (;;) {
+            if (*fmt == 'h') { size--; fmt++; }
+            else if (*fmt == 'l') { size++; fmt++; }
+            else if (*fmt == 'z' || *fmt == 'j' || *fmt == 't') { size = 1; fmt++; }
+            else break;
+        }
+        if (*fmt == 'n') { if (!skip) *va_arg(ap, int *) = (int)(s - str); fmt++; continue; }
+        if (!*s) return count ? count : -1;
+        if (*fmt == 'c') {
+            int n = width ? width : 1, i;
+            char *d = skip ? 0 : va_arg(ap, char *);
+            for (i = 0; i < n; i++) { if (!s[i]) return count; if (d) d[i] = s[i]; }
+            s += n; fmt++; if (!skip) count++;
+            continue;
+        }
+        if (*fmt == 's' || *fmt == '[') {
+            char set[256];
+            int neg = 0, i, n = 0;
+            char *d;
+            memset(set, 0, sizeof set);
+            if (*fmt == 's') {
+                while (isspace((unsigned char)*s)) s++;
+                for (i = 1; i < 256; i++) set[i] = !isspace(i);
+                fmt++;
+            } else {
+                fmt++;
+                if (*fmt == '^') { neg = 1; fmt++; }
+                if (*fmt == ']') { set[']'] = 1; fmt++; }
+                while (*fmt && *fmt != ']') {
+                    if (fmt[1] == '-' && fmt[2] && fmt[2] != ']') { for (i = (unsigned char)fmt[0]; i <= (unsigned char)fmt[2]; i++) set[i] = 1; fmt += 3; }
+                    else set[(unsigned char)*fmt++] = 1;
+                }
+                if (*fmt == ']') fmt++;
+                if (neg) for (i = 1; i < 256; i++) set[i] = !set[i];
+                set[0] = 0;
+            }
+            d = skip ? 0 : va_arg(ap, char *);
+            while (*s && set[(unsigned char)*s] && (!width || n < width)) { if (d) d[n] = *s; n++; s++; }
+            if (!n) break;
+            if (d) { d[n] = 0; count++; }
+            continue;
+        }
+        {   /* enteros */
+            int base = 10, neg = 0, any = 0, isp = 0;
+            unsigned long long v = 0;
+            char c = *fmt++;
+            const char *start;
+            if (c == 'x' || c == 'X') base = 16;
+            else if (c == 'o') base = 8;
+            else if (c == 'i') base = 0;
+            else if (c == 'p') { base = 16; isp = 1; }
+            else if (c != 'd' && c != 'u') break;
+            while (isspace((unsigned char)*s)) s++;
+            start = s;
+            if (*s == '-' || *s == '+') { neg = *s == '-'; s++; }
+            if ((base == 16 || base == 0) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') && isxdigit((unsigned char)s[2])) { s += 2; base = 16; }
+            else if (base == 0) base = s[0] == '0' ? 8 : 10;
+            for (;;) {
+                int dv = digit_val(*s);
+                if (dv < 0 || dv >= base || (width && s - start >= width)) break;
+                v = v * (unsigned)base + (unsigned)dv; s++; any = 1;
+            }
+            if (!any) break;
+            if (neg) v = (unsigned long long)(-(long long)v);
+            if (!skip) {
+                if (isp) *va_arg(ap, void **) = (void *)(unsigned long)v;
+                else if (size <= -2) *va_arg(ap, char *) = (char)v;
+                else if (size == -1) *va_arg(ap, short *) = (short)v;
+                else if (size == 0) *va_arg(ap, int *) = (int)v;
+                else if (size == 1) *va_arg(ap, long *) = (long)v;
+                else *va_arg(ap, long long *) = (long long)v;
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+int sscanf(const char *s, const char *fmt, ...) { va_list ap; int r; va_start(ap, fmt); r = vsscanf(s, fmt, ap); va_end(ap); return r; }
 
 /* ======================================================================== tiempo
  * Todavia no hay reloj de calendario: time() = segundos desde el arranque (cuenta desde 1970). */

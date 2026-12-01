@@ -2,6 +2,7 @@
 #ifndef _BOS_STRING_H
 #define _BOS_STRING_H
 #include <stddef.h>
+#include <strings.h>          /* como glibc: strcasecmp/strncasecmp tambien por aqui */
 
 void  *memset(void *d, int c, size_t n);
 void  *memcpy(void *d, const void *s, size_t n);

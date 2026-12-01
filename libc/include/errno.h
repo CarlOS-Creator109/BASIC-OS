@@ -27,4 +27,42 @@ extern int errno;
 #define ENOSYS  38
 #define ENOTSUP 95
 
+#ifndef E2BIG
+#define E2BIG   7
+#endif
+#ifndef EILSEQ
+#define EILSEQ  84
+#endif
+#ifndef EAFNOSUPPORT
+#define EAFNOSUPPORT 97
+#endif
+#ifndef ENOTDIR
+#define ENOTDIR 20
+#endif
+#ifndef EISDIR
+#define EISDIR  21
+#endif
+#ifndef EAGAIN
+#define EAGAIN  11
+#endif
+#ifndef EINTR
+#define EINTR   4
+#endif
+
+#ifndef ENAMETOOLONG
+#define ENAMETOOLONG 36
+#endif
+#ifndef ENOTEMPTY
+#define ENOTEMPTY 39
+#endif
+#ifndef ENOSPC
+#define ENOSPC 28
+#endif
+#ifndef EPERM
+#define EPERM 1
+#endif
+#ifndef EACCES
+#define EACCES 13
+#endif
+
 #endif

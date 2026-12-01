@@ -14,7 +14,7 @@ W=$PB/tools/netsurf/work
 VER=3.11
 mkdir -p "$W"
 for t in gperf perl curl make gcc; do command -v $t >/dev/null || { echo "falta $t (Arch: sudo pacman -S --needed $t)"; exit 1; }; done
-[ -f libc/libc.o ] || make libc
+make libc   # siempre: si la libc cambio hay que recompilarla
 
 if [ ! -d "$W/netsurf-all-$VER" ]; then
     echo "== bajando netsurf-all-$VER"
@@ -51,7 +51,7 @@ for l in $LIBS; do
 done
 ld -r -o tools/netsurf/NSLIBS.o "$W"/obj/*.o
 nm -u tools/netsurf/NSLIBS.o | awk '{print $2}' | sort -u > "$W/need.txt"
-(nm --defined-only libc/libc.o; nm --defined-only lib.o) | awk '{print $3}' | sort -u > "$W/have.txt"
+(nm --defined-only libc/libc.o; nm --defined-only libc/inflate.o; nm --defined-only lib.o) | awk '{print $3}' | sort -u > "$W/have.txt"
 falta=$(comm -23 "$W/need.txt" "$W/have.txt")
 [ -z "$falta" ] || { echo "la libc no tiene: $falta"; exit 1; }
 echo "   NSLIBS.o listo, la libc cubre todo"
@@ -62,7 +62,7 @@ prueba() {   # prueba NOMBRE fuente.c
     cp "$2" "$W/$1.c"
     printf '\n#include <bos.h>\n#include "mod_head.h"\nBOS_MAIN(main)\n' >> "$W/$1.c"
     gcc $CF -c "$W/$1.c" -o "$W/$1.o"
-    $MODLD "$W/$1.o" tools/netsurf/NSLIBS.o libc/libc.o lib.o -o "$W/$1.elf"
+    $MODLD "$W/$1.o" tools/netsurf/NSLIBS.o libc/libc.o libc/inflate.o lib.o -o "$W/$1.elf"
     objcopy -O binary "$W/$1.elf" store/$(echo $1 | tr a-z A-Z).BIN
 }
 sed 's#"files/test.html"#"HD0.1:/TEST.HTM"#' "$NS/libdom/examples/dom-structure-dump.c" > "$W/dump_src.c"

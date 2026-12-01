@@ -1,6 +1,7 @@
 /* stdlib.h - libc de BASIC-OS (sin coma flotante: los modulos van con -mgeneral-regs-only) */
 #ifndef _BOS_STDLIB_H
 #define _BOS_STDLIB_H
+#include <errno.h>
 #include <stddef.h>
 
 #define EXIT_SUCCESS 0

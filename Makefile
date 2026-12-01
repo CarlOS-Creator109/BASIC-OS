@@ -215,7 +215,13 @@ $(foreach a,$(STOREAPPS),$(eval $(call STOREAPP,$(a))))
 LIBC_INC := -nostdinc -isystem $(shell $(CC) -print-file-name=include) -I libc/include
 libc/libc.o: libc/libc.c kapi.h $(wildcard libc/include/*.h libc/include/sys/*.h)
 	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -I. $(LIBC_INC) -c $< -o $@
-libc: libc/libc.o
+# inflate.o: descompresor deflate/zlib/gzip (zlib.h). libm.o: math.h, compilada CON SSE: solo para programas que
+# tambien se compilan con SSE (NetSurf, MPLAY...), no para los modulos normales (-mgeneral-regs-only).
+libc/inflate.o: libc/inflate.c libc/include/zlib.h
+	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -I. $(LIBC_INC) -c $< -o $@
+libc/libm.o: libc/libm.c libc/include/math.h
+	$(CC) $(filter-out -O2 -mgeneral-regs-only,$(CFLAGS)) -O2 -I. $(LIBC_INC) -c $< -o $@
+libc: libc/libc.o libc/inflate.o libc/libm.o
 
 # programas de la tienda en C estandar, con main() de verdad (ver libc/include/bos.h): apps/NOMBRE.c -> store/NOMBRE.BIN
 STORECAPPS := holac

@@ -58,4 +58,7 @@ int    rename(const char *from, const char *to);
 
 void perror(const char *s);
 
+int sscanf(const char *s, const char *fmt, ...);
+int vsscanf(const char *s, const char *fmt, va_list ap);
+
 #endif
