@@ -8,7 +8,7 @@
 #      store/NETSURF.BIN       el navegador (RUNBIN "HD0.1:/NETSURF.BIN" o RUNBIN "HD0.1:/NETSURF.BIN","file:///X.HTM")
 #      store/NETSURF/          sus recursos: van en HD0.1:/NETSURF/ (Messages, default.css, welcome.html...)
 #      store/NSDUMP.BIN, NSCSS.BIN, TEST.HTM   pruebas sueltas de libdom/hubbub y libcss
-# Por ahora: sin red (solo file:, about:, resource:, data:), sin PNG/JPEG, sin JavaScript. Fuente interna de NetSurf.
+# http/https por BN (bos_fetch.c). Sin JavaScript. Fuente interna de NetSurf.
 # Necesita: gcc, make, perl, gperf, curl, patch  (Arch: sudo pacman -S --needed gperf perl curl patch)
 set -e
 cd "$(dirname "$0")/../.."
@@ -27,9 +27,15 @@ if [ ! -d "$W/netsurf-all-$VER" ]; then
 fi
 NS=$W/netsurf-all-$VER
 H=$W/host
-if [ ! -f "$NS/.parches-basic-os" ]; then
+SUMA=$(cat tools/netsurf/patches/*.diff | cksum | cut -d' ' -f1)
+if [ "$(cat "$NS/.parches-basic-os" 2>/dev/null)" != "$SUMA" ]; then
+    if [ -f "$NS/.parches-basic-os" ]; then        # parches viejos: volver a sacar las fuentes limpias
+        echo "== los parches cambiaron: rehago las fuentes de NetSurf"
+        rm -rf "$NS" "$W/host"
+        exec "$0"
+    fi
     for p in tools/netsurf/patches/*.diff; do patch -d "$NS" -p1 < "$p"; done
-    touch "$NS/.parches-basic-os"
+    echo "$SUMA" > "$NS/.parches-basic-os"
 fi
 
 LIBS="libwapcaplet libparserutils libhubbub libcss libdom libnsutils libnsgif libnsbmp libnspsl libutf8proc libnsfb"
@@ -49,7 +55,8 @@ make -C "$NS/netsurf" $NSOPT -n -B Q= 2>/dev/null | grep -E " -c " > "$W/cc_cmds
 
 CF="-std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables
     -fcf-protection=none -mno-red-zone -mcmodel=small -Os -w -nostdinc -isystem $(gcc -print-file-name=include)
-    -I $PB/libc/include -I $PB -I $H/include -include $PB/tools/netsurf/nsdefs.h -D__BASIC_OS__"
+    -I $PB/libc/include -I $PB -I $H/include -include $PB/tools/netsurf/nsdefs.h -D__BASIC_OS__
+    -Werror=implicit-function-declaration -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-int"
 CFNOSSE="$CF -mgeneral-regs-only"      # bibliotecas que no usan coma flotante: sirven tambien para modulos normales
 
 echo "== compilando para BASIC-OS"
@@ -86,12 +93,13 @@ cd "$PB"
 echo "   netsurf: $ok archivos"
 gcc $CF -I "$NS/libnsfb/include" -I "$NS/libnsfb/src" -c tools/netsurf/bos_surface.c -o "$W/obj/bos_surface.o"
 gcc $CF -c tools/netsurf/bos_main.c -o "$W/obj/bos_main.o"
+gcc $CF -I "$NS/netsurf" -I "$NS/netsurf/include" -I "$NS/netsurf/frontends" -I tools/bn -c tools/netsurf/bos_fetch.c -o "$W/obj/bos_fetch.o"
 
 ld -r -o tools/netsurf/NSLIBS.o "$W"/obj/lib{wapcaplet,parserutils,hubbub,css,dom,nsutils,nsgif,nsbmp}_*.o
 LIBCO="libc/libc.o libc/inflate.o libc/libm.o lib.o"
 MODLD="ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x9000000"
 mkdir -p store
-$MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
+$MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
 objcopy -O binary "$W/netsurf.elf" store/NETSURF.BIN
 
 rm -rf store/NETSURF; mkdir -p store/NETSURF

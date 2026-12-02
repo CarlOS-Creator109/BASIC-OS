@@ -1,0 +1,30 @@
+--- a/netsurf/content/fetch.c	2026-12-01 18:26:19.354272590 -0600
++++ b/netsurf/content/fetch.c	2026-12-01 18:26:19.355881676 -0600
+@@ -54,7 +54,9 @@
+ #include "content/fetchers.h"
+ #include "content/fetchers/resource.h"
+ #include "content/fetchers/about/about.h"
++#ifdef WITH_CURL
+ #include "content/fetchers/curl.h"
++#endif
+ #include "content/fetchers/data.h"
+ #include "content/fetchers/file/file.h"
+ #include "javascript/fetcher.h"
+@@ -293,6 +295,17 @@
+ 	}
+ #endif
+ 
++#ifdef __BASIC_OS__
++	{
++		/* http/https por BN (tools/netsurf/bos_fetch.c) */
++		extern nserror fetch_bos_register(void);
++		ret = fetch_bos_register();
++		if (ret != NSERROR_OK) {
++			return ret;
++		}
++	}
++#endif
++
+ 	ret = fetch_data_register();
+ 	if (ret != NSERROR_OK) {
+ 		return ret;

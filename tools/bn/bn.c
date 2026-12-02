@@ -15,6 +15,7 @@
  *   BN "dns ejemplo.com"                    DHCP y resuelve el nombre a IP
  *   BN "get http://10.0.2.2:8080/hola.txt"  DHCP, baja la pagina por HTTP y la muestra
  */
+#include "bnraw.h"
 #include "kapi.h"
 #include "mod_head.h"
 #include "tls.h"
@@ -35,7 +36,8 @@ static inline void outl(u16 p, u32 v) { __asm__ volatile("outl %0,%1" : : "a"(v)
 static inline u32  inl(u16 p)  { u32 r; __asm__ volatile("inl %1,%0" : "=a"(r) : "Nd"(p)); return r; }
 
 /* ---------------- texto ---------------- */
-static void pr(const char *s) { K->print(s); }
+static int quiet;                        /* modo raw: un programa grafico tiene la pantalla */
+static void pr(const char *s) { if (!quiet) K->print(s); }
 static void prd(u32 v)
 {
     char b[12]; int i = 11; b[i] = 0;
@@ -754,11 +756,12 @@ static int dechunk(int hs, int total)
 /* baja una URL a httpbuf. Devuelve 0 si llegó respuesta; *status = código HTTP, [*bs,*total) = cuerpo (ya de-chunked). */
 /* Una peticion HTTP completa. method = "GET" o "POST"; si body != 0 se manda como cuerpo.
  * Deja la respuesta en httpbuf: *bs = donde empieza el cuerpo, *total = bytes en total. */
+static const char *req_ctype;            /* tipo del cuerpo del POST (0 = octet-stream) */
 static int http_req(const char *method, const char *url, const u8 *body, int blen,
                     int *status, int *bs, int *total)
 {
     char host[128]; const char *path; u16 port; u32 ip; int use_tls;
-    static char req[400];
+    static char req[1200];
     int rl = 0, i, bodyn, hs = -1;
     *status = 0; *bs = 0; *total = 0;
     if (url_parse(url, host, sizeof host, &port, &path, &use_tls)) return 1;
@@ -786,9 +789,11 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
     { const char *s = path; while (*s) req[rl++] = *s++; }
     { const char *s = " HTTP/1.1\r\nHost: "; while (*s) req[rl++] = *s++; }
     { const char *s = host; while (*s) req[rl++] = *s++; }
-    { const char *s = "\r\nUser-Agent: BN/1\r\nConnection: close\r\n"; while (*s) req[rl++] = *s++; }
+    { const char *s = "\r\nUser-Agent: BN/1 (BASIC-OS)\r\nAccept: */*\r\nConnection: close\r\n"; while (*s) req[rl++] = *s++; }
     if (body) {                                      /* POST: hay que anunciar el tamano del cuerpo */
-        { const char *s = "Content-Type: application/octet-stream\r\nContent-Length: "; while (*s) req[rl++] = *s++; }
+        { const char *s = "Content-Type: "; while (*s) req[rl++] = *s++; }
+        { const char *s = req_ctype ? req_ctype : "application/octet-stream"; int k = 0; while (*s && k++ < 100) req[rl++] = *s++; }
+        { const char *s = "\r\nContent-Length: "; while (*s) req[rl++] = *s++; }
         { char d[12]; int k = 0, v = blen;
           if (!v) d[k++] = '0';
           while (v) { d[k++] = (char)('0' + v % 10); v /= 10; }
@@ -967,6 +972,44 @@ static int bnm_post(const char *url)
     return 1;
 }
 
+/* modo raw para programas (NetSurf): "@bnm raw 0x<direccion>" con un struct bnraw (ver bnraw.h) */
+static u64 hexval(const char *a)
+{
+    u64 v = 0;
+    if (a[0] == '0' && (a[1] == 'x' || a[1] == 'X')) a += 2;
+    for (; *a; a++) {
+        int d = *a >= '0' && *a <= '9' ? *a - '0' : *a >= 'a' && *a <= 'f' ? *a - 'a' + 10 : *a >= 'A' && *a <= 'F' ? *a - 'A' + 10 : -1;
+        if (d < 0) break;
+        v = v * 16 + (u64)d;
+    }
+    return v;
+}
+
+static int bnm_raw(const char *a)
+{
+    struct bnraw *r = (struct bnraw *)(unsigned long)hexval(a);
+    int status = 0, bs = 0, tot = 0, rc;
+    if (!r || r->magic != BNRAW_MAGIC || r->size != sizeof *r || !r->buf || !r->url) return 1;
+    quiet = 1;
+    r->len = 0; r->hdrlen = 0; r->status = 0;
+    if (nic_init()) { r->err = BNRAW_NONIC; return 1; }
+    if (r->ip) { my_ip = r->ip; my_mask = r->mask; my_gw = r->gw; my_dns = r->dns; gw_known = 0; }
+    else if (do_dhcp()) { r->err = BNRAW_NODHCP; K->ram(RAM_FREE, net_bank, 0, 0); return 1; }
+    r->ip = my_ip; r->mask = my_mask; r->gw = my_gw; r->dns = my_dns;
+    req_ctype = r->ctype ? (const char *)(unsigned long)r->ctype : 0;
+    rc = http_req(r->method ? (const char *)(unsigned long)r->method : "GET", (const char *)(unsigned long)r->url,
+                  r->body ? (const u8 *)(unsigned long)r->body : 0, (int)r->bodylen, &status, &bs, &tot);
+    req_ctype = 0;
+    if (rc || tot <= 0) { r->err = BNRAW_FAIL; K->ram(RAM_FREE, net_bank, 0, 0); return 1; }
+    r->status = status;
+    r->hdrlen = (u32)bs;
+    r->len = (u32)tot > r->cap ? r->cap : (u32)tot;
+    r->err = (u32)tot > r->cap ? BNRAW_SMALL : BNRAW_OK;
+    memcpy((u8 *)(unsigned long)r->buf, httpbuf, r->len);
+    K->ram(RAM_FREE, net_bank, 0, 0);
+    return 0;
+}
+
 static int bnm(const char *cmd)
 {
     char url[256]; int i; const char *u = cmd;
@@ -1008,6 +1051,10 @@ int mod_main(const struct kapi *k)
             label[n] = 0;
             while (*a == ' ') a++;
             return bnm_stash(label, a);
+        }
+        if (istarts(a, "raw")) {                     /* programas: "@bnm raw 0x<struct bnraw>" (ver bnraw.h) */
+            a += 3; while (*a == ' ') a++;
+            return bnm_raw(a);
         }
         if (istarts(a, "post")) {                    /* subir: "@bnm post <url>" (cuerpo en APP_BASE, tamano en el buzon) */
             a += 4; while (*a == ' ') a++;

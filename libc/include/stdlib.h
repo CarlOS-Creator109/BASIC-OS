@@ -46,4 +46,6 @@ double strtod(const char *s, char **end);
 float  strtof(const char *s, char **end);
 double atof(const char *s);
 
+char  *realpath(const char *path, char *resolved);
+
 #endif
