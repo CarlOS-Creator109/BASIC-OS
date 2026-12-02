@@ -42,6 +42,8 @@ Rutas (con varias tiendas, delante va /NOMBRE: /liberty/list, /liberty/get/X, PO
   /get/NOMBRE.BIN   el programa (application/octet-stream, con Content-Length)
   POST /upload  cuerpo "BOSUP 1\nNOMBRE\nCLAVE\nDESCRIPCION\n" + los bytes del paquete (lo manda PKG con bospost).
                 Responde "OK NOMBRE bytes sha256" o un error (403 clave, 400 paquete no valido, 413 muy grande).
+  POST /delete  cuerpo "BOSDEL 1\nNOMBRE\nCLAVE\n": quita el paquete (y su .TXT) del repo. Siempre pide clave (la de la
+                tienda o HUB_KEY), aunque la tienda sea abierta. Lo usa tools/hubadmin.
   POST /refresh webhook de GitHub (solo con WEBHOOK_SECRET): relee el repo ya
   /foro/list    "#FORO 1 n" y una linea por hilo:  ID mensajes fecha ultimo_autor titulo   (los mas recientes primero)
   /foro/hilo/ID el hilo en texto plano (solo ASCII: sin acentos, para la consola de BASIC-OS; con ?u=1 en UTF-8 tal cual,
@@ -185,6 +187,25 @@ def gh_put(st, name, data, message):
     req = urllib.request.Request(api, data=json.dumps(body).encode(), headers=hdr, method="PUT")
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read())["content"]["sha"]
+
+
+def gh_delete(st, name, message):
+    """Borra CARPETA/name del repo (API de contenidos). False si no existia."""
+    path = ("%s/%s" % (st.path, name)) if st.path else name
+    api = "%s/repos/%s/contents/%s" % (CFG["api"], CFG["repo"], path)
+    hdr = gh_hdr()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(api + "?ref=" + CFG["branch"], headers=hdr), timeout=30) as r:
+            sha = json.loads(r.read()).get("sha")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
+    body = {"message": message, "sha": sha, "branch": CFG["branch"]}
+    req = urllib.request.Request(api, data=json.dumps(body).encode(), headers=hdr, method="DELETE")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        r.read()
+    return True
 
 
 def scan_github(st, old, etag):
@@ -367,6 +388,32 @@ def store_upload(st, name, desc, data):
         st.cache["changed"] = time.time()
         st.cache["etag"] = ""                                      # la carpeta cambio: la proxima lectura no usa el ETag viejo
     return sha, where
+
+
+def store_delete(st, name):
+    """Quita un paquete (y su .TXT). Devuelve donde, o None si no existia."""
+    txtname = name[:-4] + ".TXT"
+    found = name in catalog(st)["apps"]
+    if CFG["local"]:
+        for n in (name, txtname):
+            f = os.path.join(st.local_dir, n)
+            if os.path.exists(f):
+                os.remove(f)
+                found = True
+        where = "carpeta " + st.local_dir
+    elif CFG["repo"] and CFG["token"]:
+        if gh_delete(st, name, "BASIC-OS (%s): borra %s" % (st.name, name)):
+            found = True
+        gh_delete(st, txtname, "BASIC-OS (%s): borra la descripcion de %s" % (st.name, name))
+        where = "github.com/%s/%s" % (CFG["repo"], st.path)
+    else:
+        found = st.uploads.pop(name, None) is not None or found
+        where = "memoria"
+    with LOCK:
+        st.cache["apps"].pop(name, None)
+        st.cache["changed"] = time.time()
+        st.cache["etag"] = ""
+    return where if found else None
 
 
 # ---------------- foro de texto ----------------
@@ -870,6 +917,8 @@ class H(BaseHTTPRequestHandler):
         if full == "/foro/post":
             return self.foro_post()
         st, p = self.pick(full)
+        if p == "/delete":
+            return self.delete(st)
         if p != "/upload":
             return self.send(404, "no existe\n")
         body = self.body(POST_MAX + 512)
@@ -904,6 +953,35 @@ class H(BaseHTTPRequestHandler):
             return self.send(502, "ERROR no pude guardarlo: %s\n" % e)
         print("subido %s (%d bytes) a la tienda %s -> %s" % (name, len(data), st.name, where), flush=True)
         return self.send(200, "OK %s %d %s\n" % (name, len(data), sha))
+
+    def delete(self, st):
+        """POST /delete  cuerpo "BOSDEL 1\nNOMBRE\nCLAVE\n". Borrar pide SIEMPRE clave (la de la tienda o HUB_KEY), aunque
+        la tienda acepte subidas sin clave: es para el administrador (tools/hubadmin)."""
+        body = self.body(4096)
+        if body is None:
+            return
+        parts = body.split(b"\n")
+        if len(parts) < 3 or parts[0].strip() != b"BOSDEL 1":
+            return self.send(400, "ERROR formato desconocido\n")
+        name = parts[1].decode("ascii", "replace").strip().upper()
+        key = parts[2].strip()
+        keys = [k for k in (st.key, CFG["key"]) if k]
+        if not keys:
+            return self.send(403, "ERROR borrar esta apagado (falta HUB_KEY)\n")
+        if not any(hmac.compare_digest(key, k.encode()) for k in keys):
+            print("borrado rechazado (clave) de", self.address_string(), flush=True)
+            return self.send(403, "ERROR clave equivocada\n")
+        if not NAME_RE.match(name):
+            return self.send(400, "ERROR el nombre debe ser 8.3 terminado en .BIN o .BAS\n")
+        try:
+            where = store_delete(st, name)
+        except Exception as e:                                     # noqa: BLE001
+            print("borrado fallo:", e, file=sys.stderr, flush=True)
+            return self.send(502, "ERROR no pude borrarlo: %s\n" % e)
+        if not where:
+            return self.send(404, "ERROR no existe\n")
+        print("borrado %s de la tienda %s (%s)" % (name, st.name, where), flush=True)
+        return self.send(200, "OK %s\n" % name)
 
     def webhook(self):
         """Webhook 'push' de GitHub: firma X-Hub-Signature-256 = HMAC-SHA256 del cuerpo con WEBHOOK_SECRET."""

@@ -18,6 +18,11 @@
 int  libc_start(const struct kapi *k, int (*main_fn)(int, char **));
 void libc_init(const struct kapi *k);    /* si prefieres no usar main(): llamalo al empezar...  */
 void libc_fini(void);                     /* ...y esto al terminar */
+void libc_boot(const struct kapi *k);     /* libc_start en partes (programa que deja una ventana y sigue en otra tarea): */
+int  libc_call_main(int (*main_fn)(int, char **), int argc, char **argv);   /* argv = 0: los de K->args */
+/* archivos de solo lectura dentro del programa: se buscan antes que el disco ("/NETSURF/Messages" o "HD0.1:/NETSURF/...") */
+struct libc_mfile { const char *path; const void *data; unsigned long len; };
+void libc_memfs(const struct libc_mfile *t, int n);
 const struct kapi *libc_kapi(void);       /* el kapi, por si el programa lo necesita directo */
 void libc_set_root(const char *dev);      /* rutas "/X" = dev + "/X" (por defecto "HD0.1:") */
 const char *libc_root(void);

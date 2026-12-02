@@ -5,8 +5,8 @@
 # 2. Compila bibliotecas y navegador en Linux: eso genera los .c que salen de perl/gperf y dice con que opciones se
 #    compila cada archivo.
 # 3. Vuelve a compilar esas mismas fuentes con la libc de BASIC-OS (-nostdinc + libc/include) y enlaza:
-#      store/NETSURF.BIN       el navegador (RUNBIN "HD0.1:/NETSURF.BIN" o RUNBIN "HD0.1:/NETSURF.BIN","file:///X.HTM")
-#      store/NETSURF/          sus recursos: van en HD0.1:/NETSURF/ (Messages, default.css, welcome.html...)
+#      store/NETSURF.BIN       el navegador, con sus recursos dentro (Messages, CSS, welcome.html...) y su icono:
+#                              en la carpeta APPS sale en el escritorio y abre en ventana; se puede subir con PKG
 #      store/NSDUMP.BIN, NSCSS.BIN, TEST.HTM   pruebas sueltas de libdom/hubbub y libcss
 # http/https por BN (bos_fetch.c), PNG/JPEG con stb_image (bos_image.c), GIF/BMP con libnsgif/libnsbmp. Sin JavaScript. Fuente interna de NetSurf.
 # Necesita: gcc, make, perl, gperf, curl, patch  (Arch: sudo pacman -S --needed gperf perl curl patch)
@@ -23,7 +23,7 @@ NS=$W/netsurf-all-$VER
 H=$W/host
 TGZ=$W/netsurf-all-$VER.tar.gz                       # se guarda: rehacer las fuentes no vuelve a bajar nada
 # solo estos parches (si quedo uno viejo en la carpeta, se ignora)
-PARCHES="01-fetch-bos.diff 02-config-basic-os.diff 03-image-bos.diff"
+PARCHES="01-fetch-bos.diff 02-config-basic-os.diff 03-image-bos.diff 04-teclas-bos.diff"
 SUMA=$(cd tools/netsurf/patches && cat $PARCHES | cksum | cut -d' ' -f1)
 if [ "$(cat "$NS/.parches-basic-os" 2>/dev/null)" != "$SUMA" ]; then
     # fuentes sin parchear, con otros parches o a medias: siempre se parte de fuentes limpias
@@ -101,17 +101,23 @@ gcc $CF -I "$NS/netsurf" -I "$NS/netsurf/include" -I "$NS/netsurf/frontends" -I 
 gcc $CF -I "$NS/netsurf" -I "$NS/netsurf/include" -I "$NS/netsurf/content/handlers" -I "$NS/netsurf/frontends" \
     -I tools/netsurf -c tools/netsurf/bos_image.c -o "$W/obj/bos_image.o"
 
+# recursos dentro del .BIN: (u16 largo del nombre, nombre, u32 largo, datos) por archivo, todo en gzip
+R=$NS/netsurf/frontends/framebuffer/res
+( cd "$R" && perl -e 'for $f (@ARGV) { open(F, "<:raw", $f) or die "$f"; local $/; $d = <F>; close F;
+    $n = "/NETSURF/$f"; print pack("v", length $n), $n, pack("V", length $d), $d; }' \
+    Messages adblock.css credits.html default.css internal.css licence.html quirks.css welcome.html netsurf.png favicon.png ) \
+    | gzip -9n > "$W/nsres.gz"
+( cd "$W" && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 --rename-section .data=.rodata,alloc,load,readonly,data,contents nsres.gz nsres.o )
+echo "   recursos: $(stat -c %s "$W/nsres.gz") bytes comprimidos"
+
 ld -r -o tools/netsurf/NSLIBS.o "$W"/obj/lib{wapcaplet,parserutils,hubbub,css,dom,nsutils,nsgif,nsbmp}_*.o
 LIBCO="libc/libc.o libc/inflate.o libc/libm.o lib.o"
 MODLD="ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x9000000"
 mkdir -p store
-$MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
+$MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W/nsres.o" "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
 objcopy -O binary "$W/netsurf.elf" store/NETSURF.BIN
 
-rm -rf store/NETSURF; mkdir -p store/NETSURF
-R=$NS/netsurf/frontends/framebuffer/res
-for f in Messages adblock.css credits.html default.css internal.css licence.html quirks.css welcome.html netsurf.png favicon.png; do cp -L "$R/$f" store/NETSURF/; done
-cp -rL "$R/en" store/NETSURF/
+rm -rf store/NETSURF                                # ya no hace falta: los recursos van dentro del .BIN
 
 prueba() {   # programas de prueba de las bibliotecas
     cp "$2" "$W/$1.c"
@@ -124,7 +130,9 @@ sed 's#"files/test.html"#"HD0.1:/TEST.HTM"#' "$NS/libdom/examples/dom-structure-
 prueba nsdump "$W/dump_src.c"
 prueba nscss "$NS/libcss/examples/example1.c"
 cp "$NS/libdom/examples/files/test.html" store/TEST.HTM
-ls -la store/NETSURF.BIN
-echo "== listo. Para meterlo en la imagen:"
-echo "   tools/mkbfs meter super-basicos.img store/NETSURF.BIN /  &&  tools/mkbfs meter super-basicos.img store/NETSURF /"
-echo "   y en BASIC-OS:  RUNBIN \"HD0.1:/NETSURF.BIN\"      (F10 o Ctrl+Q para salir)"
+T=$(stat -c %s store/NETSURF.BIN)
+echo "   NETSURF.BIN: $T bytes (limite de PKG: 2097152)"
+[ "$T" -le 2097152 ] || echo "   OJO: no cabe en un paquete de PKG"
+echo "== listo. Para meterlo en la imagen (con icono en el escritorio):"
+echo "   tools/mkbfs mkdir super-basicos.img /APPS; tools/mkbfs meter super-basicos.img store/NETSURF.BIN /APPS/NETSURF.BIN"
+echo "   o en consola:  RUNBIN \"HD0.1:/APPS/NETSURF.BIN\"      (F10 o Ctrl+Q para salir)"

@@ -275,6 +275,10 @@ mplayav1:
 tools/forosdl: tools/forosdl.c
 	cc -O2 -Wall -Wno-format-truncation -o $@ $< $$(pkg-config --cflags --libs sdl2 SDL2_ttf)
 
+# administrar la tienda de PKG (ver, borrar y subir programas; SDL2 + SDL2_ttf + curl): tools/hubadmin [https://hub] [tienda]
+tools/hubadmin: tools/hubadmin.c
+	cc -O2 -Wall -Wno-format-truncation -o $@ $< $$(pkg-config --cflags --libs sdl2 SDL2_ttf)
+
 tools/mkbvc: tools/mkbvc.c
 	cc -O2 -o $@ $<
 tools/bvcplay: tools/bvcplay.c

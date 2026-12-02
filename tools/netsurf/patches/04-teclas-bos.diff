@@ -1,0 +1,15 @@
+--- a/netsurf/frontends/framebuffer/fbtk/event.c	2026-12-01 19:34:50.599916035 -0600
++++ b/netsurf/frontends/framebuffer/fbtk/event.c	2026-12-01 19:34:50.601215949 -0600
+@@ -302,6 +302,12 @@
+ {
+ 	int ucs4 = -1;
+ 
++#ifdef __BASIC_OS__
++	/* BASIC-OS (ventana del escritorio): el caracter ya viene resuelto
++	 * (n, acentos...): codigo = 0x10000 + Unicode */
++	if (code >= 0x10000)
++		return code - 0x10000;
++#endif
+ 	if (mods & FBTK_MOD_LSHIFT || mods & FBTK_MOD_RSHIFT) {
+ 		if ((code >= 0) && (code < (int) NOF_ELEMENTS(sh_keymap)))
+ 			ucs4 = sh_keymap[code];

@@ -31,6 +31,17 @@ int memcmp(const void *a, const void *b, unsigned long n);
 
 static const struct kapi *K;
 
+/* esperando paquetes: en la tarea 0 (consola/escritorio) se atiende el teclado (ESC corta); en otra tarea (NetSurf en su
+ * ventana) solo se cede la CPU: K->poll ahi correria el escritorio dentro de esa tarea y se comeria sus teclas */
+static int esperar(void)
+{
+    if (K->ver >= 8 && K->task && K->task(TASK_SELF, 0, 0, 0) > 0) {
+        K->task(TASK_YIELD, 0, 0, 0);
+        return 0;
+    }
+    return K->poll();
+}
+
 /* ---------------- puertos (ring 0) ---------------- */
 static inline void outl(u16 p, u32 v) { __asm__ volatile("outl %0,%1" : : "a"(v), "Nd"(p)); }
 static inline u32  inl(u16 p)  { u32 r; __asm__ volatile("inl %1,%0" : "=a"(r) : "Nd"(p)); return r; }
@@ -356,7 +367,7 @@ static int arp_resolve(u32 ip, u8 *out)
         t0 = K->ms();
         while (K->ms() - t0 < 300) {
             u32 n; u8 *p = nic_recv(&n);
-            if (!p) { if (K->poll() == 27) return 1; continue; }
+            if (!p) { if (esperar() == 27) return 1; continue; }
             if (n >= 14 && rd16(p + 12) == 0x0806) arp_see(p, n);
             nic_recv_done();
             if (pend_arp_ok) { memcpy(out, pend_arp_mac, 6); pend_arp_ip = 0; return 0; }
@@ -402,7 +413,7 @@ static int do_ping(u32 ip)
         if (send_ip(ip, 1, pkt, 40)) return 1;
         while (K->ms() - t0 < 1000 && !ok) {
             u8 *p = nic_recv(&n);
-            if (!p) { if (K->poll() == 27) return 1; continue; }
+            if (!p) { if (esperar() == 27) return 1; continue; }
             if (n >= 14 && rd16(p + 12) == 0x0806) arp_see(p, n);
             else if (n >= 34 && rd16(p + 12) == 0x0800) {
                 u8 *iph = p + 14; int ihl = (iph[0] & 0xF) * 4;
@@ -434,7 +445,7 @@ static u8 *udp_wait(u16 to_port, u32 ms, u32 *len)
     u32 t0 = K->ms();
     while (K->ms() - t0 < ms) {
         u32 n; u8 *p = nic_recv(&n);
-        if (!p) { if (K->poll() == 27) return 0; continue; }
+        if (!p) { if (esperar() == 27) return 0; continue; }
         if (n >= 14 && rd16(p + 12) == 0x0806) { arp_see(p, n); nic_recv_done(); continue; }
         if (n >= 14 + 20 + 8 && rd16(p + 12) == 0x0800) {
             u8 *iph = p + 14; int ihl = (iph[0] & 0xF) * 4; u8 *udp = iph + ihl;
@@ -628,7 +639,7 @@ static int tcp_in(u32 ms, int *seglen)
     u32 t0 = K->ms();
     while (K->ms() - t0 < ms) {
         u32 n; u8 *p = nic_recv(&n);
-        if (!p) { if (K->poll() == 27) return 0; continue; }
+        if (!p) { if (esperar() == 27) return 0; continue; }
         if (n >= 14 && rd16(p + 12) == 0x0806) { arp_see(p, n); nic_recv_done(); continue; }
         if (n >= 34 && rd16(p + 12) == 0x0800) {
             u8 *iph = p + 14; int ihl = (iph[0] & 0xF) * 4, tl = rd16(iph + 2) - ihl;

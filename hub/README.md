@@ -69,6 +69,15 @@ Probar sin BASIC-OS:
 printf 'BOSUP 1\nHOLA.BAS\ntu-clave\nprueba\n10 PRINT "HOLA"\n' | curl --data-binary @- https://TU-SERVICIO.onrender.com/upload
 ```
 
+### Borrar y administrar: tools/hubadmin
+
+`POST /delete` con `BOSDEL 1\nNOMBRE\nCLAVE\n` quita `NOMBRE` (y su `.TXT`) del repo con un commit. Siempre pide clave
+(la de la tienda o `HUB_KEY`), aunque la tienda acepte subidas sin clave.
+
+En Linux, `make tools/hubadmin` y `tools/hubadmin` (SDL2 + SDL2_ttf + curl) abre una ventana con la lista de la tienda:
+Espacio marca, Supr borra (pregunta antes), A agrega un archivo (o arrastralo a la ventana), T cambia de tienda
+(`liberty`...). La clave sale de `~/BASIC-OS/hub.key` (o `BASICOS_ADMIN_KEY`); si no esta, la pide y no la guarda.
+
 ## 5. Como se mantiene al dia con GitHub
 
 GitHub es la unica fuente de verdad; el hub no guarda programas en su disco (Render gratis lo borra al reiniciar) ni en RAM:

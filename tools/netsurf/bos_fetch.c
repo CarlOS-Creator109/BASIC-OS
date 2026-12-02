@@ -63,6 +63,8 @@ static void bos_fini(lwc_string *scheme)
     K->exec("BN.APP");
     nicbank = 0; dhcp_ip = 0; gw_mac_ok = 0;
 }
+/* la ventana se cerro con NetSurf a medias (su tarea ya no corre): lo mismo que al salir */
+void bos_fetch_close(void) { bos_fini(0); }
 static bool bos_can_fetch(const nsurl *url) { (void)url; return true; }
 
 static void *bos_setup(struct fetch *parent, nsurl *url, bool only_2xx, bool downgrade_tls, const char *post_urlenc,

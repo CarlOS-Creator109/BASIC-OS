@@ -215,12 +215,26 @@ ASCII, Latin-1, UCS-4), `getopt`/`getopt_long`, `strftime`/`ctime`, `zlib.h` con
 para programas compilados también con SSE. Desde ahora el kernel deja SSE encendido al arrancar (y tras cada llamada a
 la BIOS). `libc_console(0)` hace que `printf`/`stderr` no pinten en la pantalla (programas gráficos) y guarda lo escrito.
 
-**NetSurf:** `make netsurf` deja `store/NETSURF.BIN` y `store/NETSURF/` (recursos). Se mete en la imagen con
-`tools/mkbfs meter super-basicos.img store/NETSURF.BIN /` y `tools/mkbfs meter super-basicos.img store/NETSURF /`,
-y se abre con `RUNBIN "HD0.1:/NETSURF.BIN"` (o `RUNBIN "HD0.1:/NETSURF.BIN","http://example.com/"`). F10 o Ctrl+Q
-para salir; Ctrl+U vacía la barra de dirección. `http://` y `https://` van por BN (`tools/netsurf/bos_fetch.c`),
-con redirecciones y formularios GET/POST; PNG y JPEG con `stb_image` (`bos_image.c`), GIF y BMP con libnsgif/libnsbmp.
+**NetSurf:** `make netsurf` deja `store/NETSURF.BIN`, **un solo archivo** (cabe en un paquete de PKG, < 2 MB): sus
+recursos (Messages, CSS, welcome.html, imágenes) van comprimidos dentro y la libc los sirve como `/NETSURF/...`
+(`libc_memfs`). Trae icono (`BIN_ICON`): puesto en la carpeta `APPS` (donde lo deja PKG, o
+`tools/mkbfs meter super-basicos.img store/NETSURF.BIN /APPS/NETSURF.BIN`) sale en el escritorio y abre **en una
+ventana**: NetSurf corre en su propia tarea (pila de 8 MB) y la ventana solo le pasa teclas y ratón y copia lo que
+cambió; con foco pinta a todo color en el hueco de `K->overlay`, sin foco con los 16 colores del escritorio. Se puede
+agrandar, maximizar y cerrar con la X (al cerrar se apaga la tarjeta de red y se devuelve toda la memoria). Desde la
+consola sigue a pantalla completa: `RUNBIN "HD0.1:/APPS/NETSURF.BIN"` (o con `,"http://example.com/"`); F10 o Ctrl+Q
+para salir. Ctrl+U vacía la barra de dirección. `http://` y `https://` van por BN (`tools/netsurf/bos_fetch.c`), con
+redirecciones y formularios GET/POST; PNG y JPEG con `stb_image` (`bos_image.c`), GIF y BMP con libnsgif/libnsbmp.
 Sin JavaScript. Funciona con 1 GB de RAM.
+
+**Programas que siguen vivos en una ventana con su propia tarea** (como NetSurf): en vez de `BOS_MAIN`, `mod_main`
+llama a `libc_boot(k)`, publica la ventana y devuelve `MOD_WINAPP`; la tarea llama a `libc_call_main(fn, argc, argv)`
+(con `exit()` funcionando) y `stop()` de la ventana llama a `libc_fini()` (el escritorio ya quitó la tarea).
+**Archivos dentro del programa:** `libc_memfs(tabla, n)` con `struct libc_mfile { path, data, len }`: `fopen`, `open`,
+`stat`, `access` y `gzopen` los encuentran antes que el disco (solo lectura; `"/X/Y"` o `"HD0.1:/X/Y"`).
+En una tarea que no es la 0, BN ya no llama a `K->poll` mientras espera paquetes (cede la CPU con `TASK_YIELD`): así
+el escritorio no corre dentro de la tarea ni le roba teclas. El cursor del escritorio sobre el hueco de video ya no
+deja rastro (el kernel guarda lo que tapa).
 
 **BN desde un programa:** `"@bnm raw 0x<direccion de struct bnraw>"` en `K->args` y `K->exec("BN.APP")` (ver
 `tools/bn/bnraw.h`). BN deja la respuesta completa en tu buffer sin imprimir nada, y guarda en la estructura la IP del

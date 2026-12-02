@@ -712,7 +712,85 @@ static const char *xpath(const char *p, char *buf, size_t n)
     snprintf(buf, n, "%s%s", root_dev, p);
     return buf;
 }
-static int kf_open(const char *p, int m) { char b[300]; return K->f_open(xpath(p, b, sizeof b), m); }
+/* Archivos en memoria (libc_memfs): un programa puede traer sus recursos dentro del .BIN (NetSurf: Messages, CSS...).
+ * Se buscan antes que el disco, solo para leer. Sus descriptores van de MFD_BASE en adelante; el resto pasa al kernel. */
+#define MFD_BASE 0x100000
+#define MFD_N    16
+static const struct libc_mfile *mf_tab;
+static int mf_n;
+static struct { const struct libc_mfile *m; long pos; } mfd[MFD_N];
+void libc_memfs(const struct libc_mfile *t, int n) { mf_tab = t; mf_n = n; }
+
+static int up(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
+/* compara rutas sin mayusculas y con // = / ; pre = 1: basta con que a empiece por la carpeta b */
+static int path_eq(const char *a, const char *b, int pre)
+{
+    for (;;) {
+        while (a[0] == '/' && a[1] == '/') a++;
+        while (b[0] == '/' && b[1] == '/') b++;
+        if (!*b) return pre ? (*a == '/' || !*a) : !*a;
+        if (up(*a) != up(*b)) return 0;
+        a++; b++;
+    }
+}
+static const struct libc_mfile *mf_find(const char *p)
+{
+    int i;
+    if (!p || !mf_n) return 0;
+    if (p[0] != '/' && (p = strchr(p, ':')) != 0) p++;        /* "HD0.1:/NETSURF/x" tambien vale */
+    if (!p || p[0] != '/') return 0;
+    for (i = 0; i < mf_n; i++) if (path_eq(p, mf_tab[i].path, 0)) return &mf_tab[i];
+    return 0;
+}
+static int mf_isdir(const char *p)
+{
+    int i;
+    if (!p || !mf_n) return 0;
+    if (p[0] != '/' && (p = strchr(p, ':')) != 0) p++;
+    if (!p || p[0] != '/') return 0;
+    for (i = 0; i < mf_n; i++) if (path_eq(mf_tab[i].path, p, 1)) return 1;
+    return 0;
+}
+static int kf_open(const char *p, int m)
+{
+    char b[300];
+    const struct libc_mfile *f = (m & (O_WR | O_RDWR | O_NEW | O_APP)) ? 0 : mf_find(p);
+    if (f) {
+        int i;
+        for (i = 0; i < MFD_N; i++) if (!mfd[i].m) { mfd[i].m = f; mfd[i].pos = 0; return MFD_BASE + i; }
+        return FDERR_MANY;
+    }
+    return K->f_open(xpath(p, b, sizeof b), m);
+}
+#define MF(fd) ((fd) >= MFD_BASE && (fd) < MFD_BASE + MFD_N && mfd[(fd) - MFD_BASE].m)
+static int kf_read(int fd, void *buf, int n)
+{
+    if (MF(fd)) {
+        long left = (long)mfd[fd - MFD_BASE].m->len - mfd[fd - MFD_BASE].pos;
+        if (n > left) n = left < 0 ? 0 : (int)left;
+        memcpy(buf, (const char *)mfd[fd - MFD_BASE].m->data + mfd[fd - MFD_BASE].pos, (size_t)n);
+        mfd[fd - MFD_BASE].pos += n;
+        return n;
+    }
+    return K->f_read(fd, buf, n);
+}
+static int kf_write(int fd, const void *buf, int n) { return MF(fd) ? FDERR_BADF : K->f_write(fd, buf, n); }
+static int kf_seek(int fd, int off, int whence)
+{
+    if (MF(fd)) {
+        long p = whence == SEEK_SET ? off : whence == SEEK_CUR ? mfd[fd - MFD_BASE].pos + off
+                                                               : (long)mfd[fd - MFD_BASE].m->len + off;
+        if (p < 0) return FDERR_BADF;
+        mfd[fd - MFD_BASE].pos = p;
+        return (int)p;
+    }
+    return K->f_seek(fd, off, whence);
+}
+static int kf_close(int fd)
+{
+    if (MF(fd)) { mfd[fd - MFD_BASE].m = 0; return 0; }
+    return K->f_close(fd);
+}
 static int kdir(const char *p, kapi_dircb cb) { char b[300]; return K->dir(xpath(p, b, sizeof b), cb); }
 static int kfsop(int op, const char *p, const void *d, unsigned long long n, const char *p2)
 {
@@ -741,7 +819,7 @@ int fclose(FILE *f)
 {
     int r = 0;
     if (!f) return EOF;
-    if (f->kind == F_FD) { r = K->f_close(f->fd) ? EOF : 0; f->kind = F_FREE; }
+    if (f->kind == F_FD) { r = kf_close(f->fd) ? EOF : 0; f->kind = F_FREE; }
     return r;
 }
 
@@ -780,7 +858,7 @@ size_t fwrite(const void *p, size_t sz, size_t n, FILE *f)
     if (f->kind == F_CON) { if (K) con_write((const char *)p, total); return n; }
     if (f->kind == F_NUL) return n;
     if (f->kind == F_FD) {
-        int w = K->f_write(f->fd, p, (int)total);
+        int w = kf_write(f->fd, p, (int)total);
         if (w < 0) { f->err = 1; errno = fd_errno(w); return 0; }
         return (size_t)w / sz;
     }
@@ -795,7 +873,7 @@ size_t fread(void *p, size_t sz, size_t n, FILE *f)
     if (f->kind != F_FD) { f->eof = 1; return 0; }
     if (f->unget >= 0) { d[got++] = (unsigned char)f->unget; f->unget = -1; }
     if (got < total) {
-        int r = K->f_read(f->fd, d + got, (int)(total - got));
+        int r = kf_read(f->fd, d + got, (int)(total - got));
         if (r < 0) { f->err = 1; errno = fd_errno(r); return got / sz; }
         if (r == 0) f->eof = 1;
         got += (size_t)r;
@@ -807,7 +885,7 @@ size_t fread(void *p, size_t sz, size_t n, FILE *f)
 int fseek(FILE *f, long off, int whence)
 {
     if (!f || f->kind != F_FD) { errno = ESPIPE; return -1; }
-    if (K->f_seek(f->fd, (int)off, whence) < 0) { errno = EINVAL; return -1; }
+    if (kf_seek(f->fd, (int)off, whence) < 0) { errno = EINVAL; return -1; }
     f->eof = 0; f->unget = -1;
     return 0;
 }
@@ -815,7 +893,7 @@ int fseek(FILE *f, long off, int whence)
 long ftell(FILE *f)
 {
     if (!f || f->kind != F_FD) { errno = ESPIPE; return -1; }
-    return (long)K->f_seek(f->fd, 0, SEEK_CUR) - (f->unget >= 0 ? 1 : 0);
+    return (long)kf_seek(f->fd, 0, SEEK_CUR) - (f->unget >= 0 ? 1 : 0);
 }
 
 void rewind(FILE *f) { fseek(f, 0, SEEK_SET); if (f) f->err = 0; }
@@ -902,7 +980,7 @@ int open(const char *path, int flags, ...)
     if (flags & PX_APPEND) m |= O_APP;
     if (flags & PX_TRUNC) m |= O_NEW;
     fd = kf_open(path, m);
-    if (fd >= 0 && (flags & PX_EXCL) && (flags & PX_CREAT)) { K->f_close(fd); errno = EEXIST; return -1; }
+    if (fd >= 0 && (flags & PX_EXCL) && (flags & PX_CREAT)) { kf_close(fd); errno = EEXIST; return -1; }
     if (fd == FDERR_NOENT && (flags & PX_CREAT))
         fd = kf_open(path, m | O_NEW);
     if (fd < 0) { errno = fd_errno(fd); return -1; }
@@ -916,7 +994,7 @@ ssize_t read(int fd, void *buf, size_t n)
     int r;
     if (fd == 0) return 0;
     if (kfd(fd) < 0 || !K) { errno = EBADF; return -1; }
-    r = K->f_read(kfd(fd), buf, n > INT_MAX ? INT_MAX : (int)n);
+    r = kf_read(kfd(fd), buf, n > INT_MAX ? INT_MAX : (int)n);
     if (r < 0) { errno = fd_errno(r); return -1; }
     return r;
 }
@@ -926,7 +1004,7 @@ ssize_t write(int fd, const void *buf, size_t n)
     int r;
     if (fd == 1 || fd == 2) { con_write((const char *)buf, n); return (ssize_t)n; }
     if (kfd(fd) < 0 || !K) { errno = EBADF; return -1; }
-    r = K->f_write(kfd(fd), buf, n > INT_MAX ? INT_MAX : (int)n);
+    r = kf_write(kfd(fd), buf, n > INT_MAX ? INT_MAX : (int)n);
     if (r < 0) { errno = fd_errno(r); return -1; }
     return r;
 }
@@ -935,7 +1013,7 @@ off_t lseek(int fd, off_t off, int whence)
 {
     int r;
     if (kfd(fd) < 0 || !K) { errno = fd < 3 && fd >= 0 ? ESPIPE : EBADF; return -1; }
-    r = K->f_seek(kfd(fd), (int)off, whence);
+    r = kf_seek(kfd(fd), (int)off, whence);
     if (r < 0) { errno = EINVAL; return -1; }
     return r;
 }
@@ -944,7 +1022,7 @@ int close(int fd)
 {
     if (fd >= 0 && fd < 3) return 0;
     if (kfd(fd) < 0 || !K) { errno = EBADF; return -1; }
-    if (K->f_close(kfd(fd))) { errno = EIO; return -1; }
+    if (kf_close(kfd(fd))) { errno = EIO; return -1; }
     return 0;
 }
 
@@ -978,7 +1056,7 @@ int access(const char *path, int mode)
     if (!K || K->ver < 11 || !K->f_open) { errno = ENOSYS; return -1; }
     fd = kf_open(path, O_RD);
     if (fd < 0) { errno = fd_errno(fd); return -1; }
-    K->f_close(fd);
+    kf_close(fd);
     return 0;
 }
 
@@ -1037,15 +1115,15 @@ int stat(const char *path, struct stat *st)
     st->st_blksize = 512;
     fd = kf_open(path, O_RD);
     if (fd >= 0) {
-        int n = K->f_seek(fd, 0, SEEK_END);
-        K->f_close(fd);
+        int n = kf_seek(fd, 0, SEEK_END);
+        kf_close(fd);
         st->st_mode = S_IFREG | 0644;
         st->st_size = n < 0 ? 0 : n;
         st->st_blocks = (st->st_size + 511) / 512;
         return 0;
     }
     dir_cnt = 0;
-    if (K->dir && kdir(path, dir_probe) >= 0) {   /* se pudo listar: es carpeta */
+    if (mf_isdir(path) || (K->dir && kdir(path, dir_probe) >= 0)) {   /* se pudo listar: es carpeta */
         st->st_mode = S_IFDIR | 0755;
         return 0;
     }
@@ -1558,6 +1636,9 @@ void libc_fini(void)
     if (K && K->ver >= 7 && K->ram) K->ram(RAM_FREEALL, 0, 0, "LIBC");   /* toda la memoria de malloc */
     memset(bins, 0, sizeof bins);
     used_home = 0;
+    memset(mfd, 0, sizeof mfd);
+    mf_n = 0;
+    cap_buf = 0; cap_len = 0; con_off = 0;             /* el registro vivia en un banco que ya se devolvio */
 }
 
 void exit(int code)
@@ -1622,9 +1703,12 @@ static void sse_on(void)
 extern void (*__init_array_start[])(void) __attribute__((weak));
 extern void (*__init_array_end[])(void) __attribute__((weak));
 
-int libc_start(const struct kapi *k, int (*main_fn)(int, char **))
+/* arranque en dos partes, para programas que siguen vivos despues de mod_main (una ventana con su propia tarea):
+ *   libc_boot()       SSE, libc y constructores
+ *   libc_call_main()  llama a main con exit() funcionando (en la pila de quien la llame: puede ser otra tarea)
+ *   libc_fini()       al final: cierra archivos y devuelve toda la memoria */
+void libc_boot(const struct kapi *k)
 {
-    int argc, r;
     sse_on();
     libc_init(k);
     if (__init_array_start && __init_array_end) {      /* constructores de C, como cualquier libc */
@@ -1632,13 +1716,26 @@ int libc_start(const struct kapi *k, int (*main_fn)(int, char **))
         for (f = __init_array_start; f < __init_array_end; f++)
             if (*f && *f != (void (*)(void))-1) (*f)();
     }
-    argc = split_args();
+}
+
+int libc_call_main(int (*main_fn)(int, char **), int argc, char **argv)
+{
+    int r;
+    if (!argv) { argc = split_args(); argv = argvv; }
     in_main = 1;
     if (__builtin_setjmp(exit_jb) == 0)
-        r = main_fn(argc, argvv);
+        r = main_fn(argc, argv);
     else
         r = exit_code;
     in_main = 0;
+    return r;
+}
+
+int libc_start(const struct kapi *k, int (*main_fn)(int, char **))
+{
+    int r;
+    libc_boot(k);
+    r = libc_call_main(main_fn, 0, 0);
     libc_fini();
     return r;
 }

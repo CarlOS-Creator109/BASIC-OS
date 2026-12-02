@@ -111,35 +111,87 @@ void *fb_pool(unsigned int *bytes)
     return (void *)(u64)pool_ptr;
 }
 
+/* Lo que habia debajo del cursor DENTRO del hueco de video: ahi el compositor no repinta, asi que al mover el cursor
+ * hay que devolverlo a mano (si no, una app que no repinta cada cuadro, como NetSurf, queda con rastros de flechas) */
+static u32 under[CUR_H * 3 * CUR_W * 3];
+static int under_ok, ux, uy;
+
+static int in_hole(int x, int y) { return hx1 > hx0 && x >= hx0 && x < hx1 && y >= hy0 && y < hy1; }
+
+static u32 px_get(volatile const u8 *p)
+{
+    if (g.bpp == 32) return *(volatile const u32 *)p;
+    if (g.bpp == 24) return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16;
+    return *(volatile const u16 *)p;
+}
+
+static void px_set(volatile u8 *p, u32 v)
+{
+    if (g.bpp == 32)
+        *(volatile u32 *)p = v;
+    else if (g.bpp == 24) {
+        p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16);
+    } else
+        *(volatile u16 *)p = (u16)v;
+}
+
+static void restore_under(void)
+{
+    int i, j, k, l, sc = g.scale, row = CUR_W * g.scale;
+    u32 bytes = g.bpp / 8;
+    if (!under_ok)
+        return;
+    under_ok = 0;
+    for (j = 0; j < CUR_H; j++)
+        for (i = 0; i < CUR_W; i++) {
+            int x = ux + i, y = uy + j;
+            if (cur_img[j][i] == '.' || x < 0 || x >= lw || y < 0 || y >= lh || !in_hole(x, y))
+                continue;
+            for (l = 0; l < sc; l++) {
+                volatile u8 *p = g.fb + (u32)(g.y0 + y * sc + l) * g.pitch + (u32)(g.x0 + x * sc) * bytes;
+                for (k = 0; k < sc; k++, p += bytes)
+                    px_set(p, under[(j * sc + l) * row + i * sc + k]);
+            }
+        }
+}
+
 static void draw_cursor(void)
 {
-    int i, j, k, l;
-    u32 bytes = g.bpp / 8;
+    int i, j, k, l, sc = g.scale, row = CUR_W * g.scale, any = 0;
+    int fresh = !under_ok || ux != cur_x || uy != cur_y;
+    u32 bytes = g.bpp / 8, mask = g.bpp == 32 ? 0xFFFFFFFFu : g.bpp == 24 ? 0xFFFFFFu : 0xFFFFu;
     for (j = 0; j < CUR_H; j++) {
         int y = cur_y + j;
         if (y < 0 || y >= lh)
             continue;
         for (i = 0; i < CUR_W; i++) {
-            int x = cur_x + i;
+            int x = cur_x + i, hole;
             char ch = cur_img[j][i];
             u32 v;
-            if (ch == '.' || x < 0 || x >= lw)
+            if (x < 0 || x >= lw)
                 continue;
-            v = g.pal[ch == 'X' ? 0 : 1];
-            for (l = 0; l < g.scale; l++) {
-                volatile u8 *p = g.fb + (u32)(g.y0 + y * g.scale + l) * g.pitch +
-                                 (u32)(g.x0 + x * g.scale) * bytes;
-                for (k = 0; k < g.scale; k++, p += bytes) {
-                    if (g.bpp == 32)
-                        *(volatile u32 *)p = v;
-                    else if (g.bpp == 24) {
-                        p[0] = (u8)v; p[1] = (u8)(v >> 8); p[2] = (u8)(v >> 16);
-                    } else
-                        *(volatile u16 *)p = (u16)v;
+            hole = in_hole(x, y);
+            if (ch == '.' && !hole)
+                continue;
+            v = g.pal[ch == 'X' ? 0 : 1] & mask;
+            for (l = 0; l < sc; l++) {
+                volatile u8 *p = g.fb + (u32)(g.y0 + y * sc + l) * g.pitch + (u32)(g.x0 + x * sc) * bytes;
+                for (k = 0; k < sc; k++, p += bytes) {
+                    if (hole) {                 /* guardar lo de abajo (lo que la app pinto desde la ultima vez) */
+                        u32 *u = &under[(j * sc + l) * row + i * sc + k], f = px_get(p);
+                        if (fresh || ch == '.' || f != v)
+                            *u = f;
+                        any = 1;
+                    }
+                    if (ch != '.')
+                        px_set(p, v);
                 }
             }
         }
     }
+    under_ok = any;
+    ux = cur_x;
+    uy = cur_y;
 }
 
 /* Mezcla las capas en el rectangulo (coordenadas logicas) y lo escribe en pantalla */
@@ -233,11 +285,14 @@ int fb_overlay(int op, int *r)
             hx0 = hx1 = 0;
             fb_present(ox, oy, ow, oh);          /* lo que deja de estar tapado */
         }
+        if (hx0 != x || hy0 != y || hx1 != x + w || hy1 != y + h)
+            under_ok = 0;                        /* lo guardado bajo el cursor era del hueco anterior */
         hx0 = x; hy0 = y; hx1 = x + w; hy1 = y + h;
         r[0] = g.x0 + x * g.scale; r[1] = g.y0 + y * g.scale; r[2] = w * g.scale; r[3] = h * g.scale;
         return 1;
     }
     if (op == 1) {
+        under_ok = 0;
         if (hx1 > hx0) {
             int ox = hx0, oy = hy0, ow = hx1 - hx0, oh = hy1 - hy0;
             hx0 = hy0 = hx1 = hy1 = 0;
@@ -282,8 +337,10 @@ void fb_cursor_show(int show)
     cur_on = show;
     if (show)
         draw_cursor();
-    else
+    else {
+        restore_under();
         fb_present(cur_x, cur_y, CUR_W, CUR_H);
+    }
 }
 
 void fb_cursor_move(int x, int y)
@@ -298,6 +355,7 @@ void fb_cursor_move(int x, int y)
     {
         int was = cur_on;
         cur_on = 0;                     /* repintar lo que tapaba, sin el cursor viejo */
+        restore_under();
         fb_present(ox, oy, CUR_W, CUR_H);
         cur_on = was;
         draw_cursor();
