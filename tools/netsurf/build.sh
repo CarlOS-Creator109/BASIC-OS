@@ -19,24 +19,25 @@ mkdir -p "$W"
 for t in gperf perl curl make gcc patch; do command -v $t >/dev/null || { echo "falta $t (Arch: sudo pacman -S --needed $t)"; exit 1; }; done
 make libc   # siempre: si la libc cambio hay que recompilarla
 
-if [ ! -d "$W/netsurf-all-$VER" ]; then
-    echo "== bajando netsurf-all-$VER"
-    curl -fL -o "$W/ns.tar.gz" https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-$VER.tar.gz
-    tar xzf "$W/ns.tar.gz" -C "$W"
-    rm "$W/ns.tar.gz"
-fi
 NS=$W/netsurf-all-$VER
 H=$W/host
-# solo estos (si quedo un parche viejo en la carpeta, se ignora)
+TGZ=$W/netsurf-all-$VER.tar.gz                       # se guarda: rehacer las fuentes no vuelve a bajar nada
+# solo estos parches (si quedo uno viejo en la carpeta, se ignora)
 PARCHES="01-fetch-bos.diff 02-config-basic-os.diff 03-image-bos.diff"
 SUMA=$(cd tools/netsurf/patches && cat $PARCHES | cksum | cut -d' ' -f1)
 if [ "$(cat "$NS/.parches-basic-os" 2>/dev/null)" != "$SUMA" ]; then
-    if [ -f "$NS/.parches-basic-os" ]; then        # parches viejos: volver a sacar las fuentes limpias
-        echo "== los parches cambiaron: rehago las fuentes de NetSurf"
-        rm -rf "$NS" "$W/host"
-        exec "$0"
+    # fuentes sin parchear, con otros parches o a medias: siempre se parte de fuentes limpias
+    if [ ! -f "$TGZ" ]; then
+        echo "== bajando netsurf-all-$VER"
+        curl -fL -o "$TGZ.part" https://download.netsurf-browser.org/netsurf/releases/source-full/netsurf-all-$VER.tar.gz
+        mv "$TGZ.part" "$TGZ"
     fi
-    for p in $PARCHES; do patch --batch --forward -d "$NS" -p1 < "tools/netsurf/patches/$p"; done
+    echo "== fuentes limpias de NetSurf + parches de BASIC-OS"
+    rm -rf "$NS" "$H"
+    tar xzf "$TGZ" -C "$W"
+    for p in $PARCHES; do
+        patch --batch --forward -d "$NS" -p1 < "tools/netsurf/patches/$p" || { echo "el parche $p no entra en netsurf-all-$VER"; exit 1; }
+    done
     echo "$SUMA" > "$NS/.parches-basic-os"
 fi
 
@@ -126,4 +127,4 @@ cp "$NS/libdom/examples/files/test.html" store/TEST.HTM
 ls -la store/NETSURF.BIN
 echo "== listo. Para meterlo en la imagen:"
 echo "   tools/mkbfs meter super-basicos.img store/NETSURF.BIN /  &&  tools/mkbfs meter super-basicos.img store/NETSURF /"
-echo "   y en BASIC-OS:  RUNBIN \"HD0.1:/NETSURF.BIN\"      (F10 o Ctrl+Q para salir; mejor con 2 GB de RAM o mas)"
+echo "   y en BASIC-OS:  RUNBIN \"HD0.1:/NETSURF.BIN\"      (F10 o Ctrl+Q para salir)"
