@@ -7,29 +7,42 @@
 
 #ifdef __x86_64__
 
-#define PDPT ((volatile u64 *)0x71000)
+#define PML4 ((volatile u64 *)0x70000)
 
-static u64 extra_pd[8][512] __attribute__((aligned(4096)));
+/* tablas nuevas (PDPT o PD) para lo que no estaba mapeado: 4 KB cada una */
+static u64 extra_pt[12][512] __attribute__((aligned(4096)));
 static int nextra;
 
+static volatile u64 *sub_table(volatile u64 *t, unsigned idx)
+{
+    if (!(t[idx] & 1)) {
+        u64 *n;
+        if (nextra >= 12)
+            return NULL;
+        n = extra_pt[nextra++];
+        t[idx] = (u64)(unsigned long)n | 3;
+    }
+    return (volatile u64 *)(unsigned long)(t[idx] & 0x000FFFFFFFFFF000ULL);
+}
+
+/* QEMU con 4 GB o mas pone el BAR de 64 bits de virtio muy arriba (p. ej. 0xC000000000 = 768 GB): se aceptan
+ * direcciones de 48 bits (256 TB), con su PDPT y su PD si hacen falta. Identidad: la direccion virtual = la fisica. */
 void *map_mmio(u64 phys, u32 size)
 {
     u64 first = phys >> 21, last = (phys + size - 1) >> 21, p;
 
-    if (phys + size > 0x8000000000ULL || !size)     /* hasta 512 GB (un PDPT); QEMU pone algunos BAR de 64 bits sobre 4 GB */
+    if (!size || phys + size > 0x1000000000000ULL)
         return NULL;
     for (p = first; p <= last; p++) {
-        u64 gb = p >> 9, idx = p & 511;
-        volatile u64 *pd;
-        if (!(PDPT[gb] & 1)) {
-            if (nextra >= 8)
-                return NULL;
-            pd = extra_pd[nextra++];
-            PDPT[gb] = (u64)(unsigned long)pd | 3;
-        } else {
-            pd = (volatile u64 *)(unsigned long)(PDPT[gb] & ~0xFFFULL);
-        }
-        if (gb == 0 && idx == 0)
+        volatile u64 *pdpt, *pd;
+        unsigned l4 = (unsigned)(p >> 18) & 511, l3 = (unsigned)(p >> 9) & 511, idx = (unsigned)p & 511;
+        pdpt = sub_table(PML4, l4);
+        if (!pdpt)
+            return NULL;
+        pd = sub_table(pdpt, l3);
+        if (!pd)
+            return NULL;
+        if (l4 == 0 && l3 == 0 && idx == 0)
             continue;                           /* el primer 2 MB va en paginas de 4 KB */
         if (!(pd[idx] & 1))
             pd[idx] = (p << 21) | 0x93;         /* P | RW | PS | PCD */
