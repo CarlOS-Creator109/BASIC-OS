@@ -132,6 +132,7 @@ void exc_handler(struct xframe *f)
         vga_puts("\n(EL FALLO FUE EN UN PROGRAMA DE LA TIENDA)");
     vga_puts("\n\nPULSA UNA TECLA PARA REINICIAR\n");
     fb_flush();
+    vgpu_flush_now();                           /* con virtio-gpu la pantalla solo cambia si se la mandamos a QEMU */
     for (i = 0; i < 2000000; i++) { if (inb(0x64) & 1) inb(0x60); }    /* vaciar lo que habia */
     for (;;) {                                  /* una tecla (no el raton) */
         u8 st = inb(0x64), d;

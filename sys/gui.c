@@ -1018,7 +1018,11 @@ static void launch_bin(const char *spec)
                 set_focus(i);
                 return;
             }
-        return;
+        if (!b2b_running && !b2b_entry && !K->basic_busy()) {
+            if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);
+            binwin_clear();                         /* aviso viejo (un programa que se cayo): ya no hay ventana */
+        } else
+            return;
     }
     n = K->read(spec, (char *)(unsigned long)BIN_BASE, (int)BIN_MAX, &total);
     if (n < 16 || (unsigned)n != total || h->magic != 0x4D424350u || h->base != BIN_BASE ||

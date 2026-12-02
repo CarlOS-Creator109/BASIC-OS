@@ -237,6 +237,7 @@ void vgpu_pref(int *w, int *h);                 /* lo que pide la ventana de QEM
 void vgpu_tick(void);                           /* irq.c, cada ms */
 void vgpu_dirty(int x, int y, int w, int h);    /* pixeles reales que cambiaron */
 void vgpu_raw(int on);                          /* un programa pinta directo a pantalla completa */
+void vgpu_flush_now(void);                      /* la imagen entera ya (pantalla de error) */
 int  vgpu_set_mode(int w, int h);               /* 0 = bien, -1 no hay, -2 sin RAM, -3 no se pudo */
 void delay_ms(int ms);                /* kernel.c */
 void plat_sleep(int ms);

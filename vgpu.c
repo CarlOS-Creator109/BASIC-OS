@@ -219,6 +219,25 @@ void vgpu_dirty(int x, int y, int w, int h)
 
 void vgpu_raw(int on) { raw_full = on; }
 
+/* manda la imagen entera YA y espera a QEMU (pantalla de error: ahi no hay reloj que lo haga) */
+void vgpu_flush_now(void)
+{
+    unsigned i;
+    if (!active) return;
+    for (i = 0; busy_async && *(volatile u16 *)&used.idx != avail_idx && i < 50000000u; i++) ;
+    busy_async = 0;
+    used_seen = avail_idx;
+    t_xfer.h.type = T_XFER; t_xfer.r.x = 0; t_xfer.r.y = 0; t_xfer.r.w = cur_w; t_xfer.r.h = cur_h; t_xfer.off = 0; t_xfer.id = res_id;
+    t_flush.h.type = T_FLUSH; t_flush.r = t_xfer.r; t_flush.id = res_id;
+    put_chain(0, &t_xfer, sizeof t_xfer, &t_resp[0], sizeof t_resp[0]);
+    put_chain(2, &t_flush, sizeof t_flush, &t_resp[1], sizeof t_resp[1]);
+    mb();
+    avail.idx = avail_idx;
+    kick();
+    for (i = 0; *(volatile u16 *)&used.idx != avail_idx && i < 50000000u; i++) ;
+    used_seen = avail_idx;
+}
+
 /* lo llama el reloj cada milisegundo: hasta 40 cuadros por segundo, solo con lo que cambio y sin esperar a QEMU */
 void vgpu_tick(void)
 {
@@ -305,5 +324,6 @@ void vgpu_pref(int *w, int *h) { *w = *h = 0; }
 void vgpu_tick(void) { }
 void vgpu_dirty(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
 void vgpu_raw(int on) { (void)on; }
+void vgpu_flush_now(void) { }
 int vgpu_set_mode(int w, int h) { (void)w; (void)h; return -1; }
 #endif

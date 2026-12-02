@@ -808,6 +808,8 @@ void kmain(void)
     int i;
 
     ram_init();
+    *(volatile u32 *)0xB2F0000ul = 0;           /* sys/binwin.h: tras un reinicio en caliente la RAM conserva el aviso */
+    *(volatile u32 *)0xB2F0004ul = 0;           /* "hay un programa de la tienda con ventana" y ya no se podria abrir otro */
     irq_init();
     vga_init();
     vga_splash(0, "INICIANDO...");
