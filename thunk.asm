@@ -119,7 +119,7 @@ pm32b:
     mov fs, ax
     mov gs, ax
     mov eax, cr4
-    or eax, 0x20                        ; PAE
+    or eax, 0x620                       ; PAE + OSFXSR + OSXMMEXCPT (la BIOS no debe dejarnos sin SSE)
     mov cr4, eax
     mov eax, [SAVE_C3]
     mov cr3, eax

@@ -33,5 +33,6 @@ pid_t   getpid(void);
 int     isatty(int fd);
 char   *getcwd(char *buf, size_t n);
 int     rmdir(const char *path);
+int     dup(int fd);
 
 #endif

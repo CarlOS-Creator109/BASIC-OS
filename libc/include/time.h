@@ -16,6 +16,9 @@ clock_t clock(void);
 struct tm *gmtime(const time_t *t);
 struct tm *localtime(const time_t *t);
 time_t  mktime(struct tm *tm);
+size_t  strftime(char *s, size_t max, const char *fmt, const struct tm *t);
+char   *asctime(const struct tm *t);
+char   *ctime(const time_t *t);
 
 /* relojes POSIX: los dos cuentan desde el arranque (todavia no hay reloj de calendario) */
 struct timespec { time_t tv_sec; long tv_nsec; };

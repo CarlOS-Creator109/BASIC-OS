@@ -33,4 +33,7 @@ char  *strtok(char *s, const char *delim);
 char  *strtok_r(char *s, const char *delim, char **save);
 char  *strerror(int err);
 
+char  *strcasestr(const char *h, const char *n);
+char  *strchrnul(const char *s, int c);
+
 #endif

@@ -122,14 +122,15 @@ _start:
     mov eax, PML4
     mov cr3, eax
     mov eax, cr4
-    or  eax, 1 << 5                 ; PAE
-    mov cr4, eax
+    or  eax, (1 << 5) | (1 << 9) | (1 << 10)   ; PAE + OSFXSR + OSXMMEXCPT: SSE para los programas que lo usan
+    mov cr4, eax                    ; (el kernel no usa SSE: se compila con -mgeneral-regs-only)
     mov ecx, 0xC0000080             ; EFER
     rdmsr
     or  eax, 1 << 8                 ; LME
     wrmsr
     mov eax, cr0
-    or  eax, 1 << 31                ; PG
+    or  eax, (1 << 31) | (1 << 1)   ; PG + MP
+    and eax, ~((1 << 2) | (1 << 3)) ; sin EM ni TS: x87/SSE sin trampas
     mov cr0, eax
 
     lgdt [gdt64_ptr]

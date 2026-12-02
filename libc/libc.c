@@ -625,6 +625,31 @@ static int fd_errno(int r)
     }
 }
 
+/* Rutas de Unix: "/X/Y" se busca en la particion raiz (por defecto HD0.1:), asi el codigo portado puede usar rutas sin
+ * dispositivo (y NetSurf, que separa sus rutas con ':', puede tener las suyas). Una ruta con ':' se deja como esta. */
+static char root_dev[16] = "HD0.1:";
+void libc_set_root(const char *dev)
+{
+    size_t n = strlen(dev);
+    if (n >= sizeof root_dev) return;
+    memcpy(root_dev, dev, n + 1);
+}
+const char *libc_root(void) { return root_dev; }
+
+static const char *xpath(const char *p, char *buf, size_t n)
+{
+    if (!p || p[0] != '/') return p;
+    snprintf(buf, n, "%s%s", root_dev, p);
+    return buf;
+}
+static int kf_open(const char *p, int m) { char b[300]; return K->f_open(xpath(p, b, sizeof b), m); }
+static int kdir(const char *p, kapi_dircb cb) { char b[300]; return K->dir(xpath(p, b, sizeof b), cb); }
+static int kfsop(int op, const char *p, const void *d, unsigned long long n, const char *p2)
+{
+    char b[300], b2[300];
+    return K->fsop(op, xpath(p, b, sizeof b), d, n, p2 ? xpath(p2, b2, sizeof b2) : 0);
+}
+
 FILE *fopen(const char *path, const char *mode)
 {
     int i, m, plus = strchr(mode, '+') != 0, fd;
@@ -636,7 +661,7 @@ FILE *fopen(const char *path, const char *mode)
     else if (mode[0] == 'w') m = (plus ? O_RDWR : O_WR) | O_NEW;
     else if (mode[0] == 'a') m = (plus ? O_RDWR : O_WR) | O_APP;
     else { errno = EINVAL; return 0; }
-    fd = K->f_open(path, m);
+    fd = kf_open(path, m);
     if (fd < 0) { errno = fd_errno(fd); return 0; }
     f->kind = F_FD; f->fd = fd; f->eof = f->err = 0; f->unget = -1;
     return f;
@@ -650,9 +675,25 @@ int fclose(FILE *f)
     return r;
 }
 
+static int con_off;
+static char *cap_buf;                              /* lo que se escribio con la consola apagada (hasta 2 MB) */
+static size_t cap_len;
+#define CAP_MAX (2u << 20)
+void libc_console(int on) { con_off = !on; }      /* 0 = stdout/stderr no pintan (el programa usa la pantalla) */
+const char *libc_captured(unsigned long *len) { *len = cap_len; return cap_buf; }
+
 static void con_write(const char *p, size_t n)
 {
     char buf[257];
+    if (con_off) {
+        if (!cap_buf) cap_buf = malloc(CAP_MAX);
+        if (cap_buf && cap_len < CAP_MAX) {
+            size_t c = n > CAP_MAX - cap_len ? CAP_MAX - cap_len : n;
+            memcpy(cap_buf + cap_len, p, c);
+            cap_len += c;
+        }
+        return;
+    }
     while (n) {
         size_t c = n > 256 ? 256 : n;
         memcpy(buf, p, c);
@@ -764,13 +805,13 @@ int printf(const char *fmt, ...)
 int remove(const char *path)
 {
     if (!K || K->ver < 9 || !K->fsop) { errno = ENOSYS; return -1; }
-    return K->fsop(FSOP_REMOVE, path, 0, 0, 0) ? (errno = ENOENT, -1) : 0;
+    return kfsop(FSOP_REMOVE, path, 0, 0, 0) ? (errno = ENOENT, -1) : 0;
 }
 
 int rename(const char *from, const char *to)
 {
     if (!K || K->ver < 9 || !K->fsop) { errno = ENOSYS; return -1; }
-    return K->fsop(FSOP_RENAME, from, 0, 0, to) ? (errno = ENOENT, -1) : 0;
+    return kfsop(FSOP_RENAME, from, 0, 0, to) ? (errno = ENOENT, -1) : 0;
 }
 
 /* ======================================================================== POSIX minimo (unistd.h, fcntl.h)
@@ -790,10 +831,10 @@ int open(const char *path, int flags, ...)
     m = acc == 0 ? O_RD : acc == 1 ? O_WR : O_RDWR;
     if (flags & PX_APPEND) m |= O_APP;
     if (flags & PX_TRUNC) m |= O_NEW;
-    fd = K->f_open(path, m);
+    fd = kf_open(path, m);
     if (fd >= 0 && (flags & PX_EXCL) && (flags & PX_CREAT)) { K->f_close(fd); errno = EEXIST; return -1; }
     if (fd == FDERR_NOENT && (flags & PX_CREAT))
-        fd = K->f_open(path, m | O_NEW);
+        fd = kf_open(path, m | O_NEW);
     if (fd < 0) { errno = fd_errno(fd); return -1; }
     return fd + 3;
 }
@@ -865,7 +906,7 @@ int access(const char *path, int mode)
     int fd;
     (void)mode;
     if (!K || K->ver < 11 || !K->f_open) { errno = ENOSYS; return -1; }
-    fd = K->f_open(path, O_RD);
+    fd = kf_open(path, O_RD);
     if (fd < 0) { errno = fd_errno(fd); return -1; }
     K->f_close(fd);
     return 0;
@@ -924,7 +965,7 @@ int stat(const char *path, struct stat *st)
     memset(st, 0, sizeof *st);
     st->st_nlink = 1;
     st->st_blksize = 512;
-    fd = K->f_open(path, O_RD);
+    fd = kf_open(path, O_RD);
     if (fd >= 0) {
         int n = K->f_seek(fd, 0, SEEK_END);
         K->f_close(fd);
@@ -934,7 +975,7 @@ int stat(const char *path, struct stat *st)
         return 0;
     }
     dir_cnt = 0;
-    if (K->dir && K->dir(path, dir_probe) >= 0) {   /* se pudo listar: es carpeta */
+    if (K->dir && kdir(path, dir_probe) >= 0) {   /* se pudo listar: es carpeta */
         st->st_mode = S_IFDIR | 0755;
         return 0;
     }
@@ -964,7 +1005,7 @@ int mkdir(const char *path, unsigned mode)
 {
     (void)mode;
     if (!K || K->ver < 9 || !K->fsop) { errno = ENOSYS; return -1; }
-    return K->fsop(FSOP_MKDIR, path, 0, 0, 0) ? (errno = EEXIST, -1) : 0;
+    return kfsop(FSOP_MKDIR, path, 0, 0, 0) ? (errno = EEXIST, -1) : 0;
 }
 
 /* carpetas: K->dir llama a una funcion por entrada; se guardan todas al abrir */
@@ -993,7 +1034,7 @@ DIR *opendir(const char *path)
     d = calloc(1, sizeof *d);
     if (!d) { errno = ENOMEM; return 0; }
     dir_fill = d;
-    if (K->dir(path, dir_add) < 0) { dir_fill = 0; free(d->e); free(d); errno = ENOENT; return 0; }
+    if (kdir(path, dir_add) < 0) { dir_fill = 0; free(d->e); free(d); errno = ENOENT; return 0; }
     dir_fill = 0;
     return d;
 }
@@ -1186,6 +1227,92 @@ size_t iconv(iconv_t cd, char **in, size_t *inleft, char **out, size_t *outleft)
 
 sighandler_t signal(int sig, sighandler_t h) { (void)sig; (void)h; return SIG_DFL; }
 int raise(int sig) { (void)sig; return 0; }
+
+/* ======================================================================== dup, fdopen, setbuf, ctime, strftime */
+int dup(int fd) { if (fd >= 0 && fd < 3) return fd; errno = ENOSYS; return -1; }
+
+FILE *fdopen(int fd, const char *mode)
+{
+    int i;
+    (void)mode;
+    if (fd == 1) return stdout;
+    if (fd == 2) return stderr;
+    if (fd == 0) return stdin;
+    if (fd < 3) { errno = EBADF; return 0; }
+    for (i = 0; i < FOPEN_MAX_; i++)
+        if (files[i].kind == F_FREE) {
+            files[i].kind = F_FD; files[i].fd = fd - 3; files[i].eof = files[i].err = 0; files[i].unget = -1;
+            return &files[i];
+        }
+    errno = EMFILE;
+    return 0;
+}
+
+void setbuf(FILE *f, char *buf) { (void)f; (void)buf; }
+int setvbuf(FILE *f, char *buf, int mode, size_t size) { (void)f; (void)buf; (void)mode; (void)size; return 0; }
+
+static const char *const wday_s[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+static const char *const wday_l[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+static const char *const mon_s[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+static const char *const mon_l[12] = { "January", "February", "March", "April", "May", "June", "July", "August",
+                                       "September", "October", "November", "December" };
+
+size_t strftime(char *out, size_t max, const char *fmt, const struct tm *t)
+{
+    size_t n = 0;
+    char tmp[64];
+    if (!max) return 0;
+    for (; *fmt; fmt++) {
+        const char *add = tmp;
+        if (*fmt != '%') { tmp[0] = *fmt; tmp[1] = 0; }
+        else {
+            fmt++;
+            if (*fmt == 'E' || *fmt == 'O') fmt++;
+            switch (*fmt) {
+            case 'a': add = wday_s[(unsigned)t->tm_wday % 7]; break;
+            case 'A': add = wday_l[(unsigned)t->tm_wday % 7]; break;
+            case 'b': case 'h': add = mon_s[(unsigned)t->tm_mon % 12]; break;
+            case 'B': add = mon_l[(unsigned)t->tm_mon % 12]; break;
+            case 'd': snprintf(tmp, sizeof tmp, "%02d", t->tm_mday); break;
+            case 'e': snprintf(tmp, sizeof tmp, "%2d", t->tm_mday); break;
+            case 'H': snprintf(tmp, sizeof tmp, "%02d", t->tm_hour); break;
+            case 'I': snprintf(tmp, sizeof tmp, "%02d", t->tm_hour % 12 ? t->tm_hour % 12 : 12); break;
+            case 'j': snprintf(tmp, sizeof tmp, "%03d", t->tm_yday + 1); break;
+            case 'm': snprintf(tmp, sizeof tmp, "%02d", t->tm_mon + 1); break;
+            case 'M': snprintf(tmp, sizeof tmp, "%02d", t->tm_min); break;
+            case 'p': add = t->tm_hour < 12 ? "AM" : "PM"; break;
+            case 'S': snprintf(tmp, sizeof tmp, "%02d", t->tm_sec); break;
+            case 'y': snprintf(tmp, sizeof tmp, "%02d", (t->tm_year + 1900) % 100); break;
+            case 'Y': snprintf(tmp, sizeof tmp, "%d", t->tm_year + 1900); break;
+            case 'Z': add = "GMT"; break;
+            case 'z': add = "+0000"; break;
+            case 's': snprintf(tmp, sizeof tmp, "%ld", (long)mktime((struct tm *)t)); break;
+            case 'T': snprintf(tmp, sizeof tmp, "%02d:%02d:%02d", t->tm_hour, t->tm_min, t->tm_sec); break;
+            case 'R': snprintf(tmp, sizeof tmp, "%02d:%02d", t->tm_hour, t->tm_min); break;
+            case 'D': case 'x': snprintf(tmp, sizeof tmp, "%02d/%02d/%02d", t->tm_mon + 1, t->tm_mday, (t->tm_year + 1900) % 100); break;
+            case 'F': snprintf(tmp, sizeof tmp, "%d-%02d-%02d", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday); break;
+            case 'X': snprintf(tmp, sizeof tmp, "%02d:%02d:%02d", t->tm_hour, t->tm_min, t->tm_sec); break;
+            case 'c': snprintf(tmp, sizeof tmp, "%s %s %2d %02d:%02d:%02d %d", wday_s[(unsigned)t->tm_wday % 7],
+                               mon_s[(unsigned)t->tm_mon % 12], t->tm_mday, t->tm_hour, t->tm_min, t->tm_sec, t->tm_year + 1900); break;
+            case 'n': add = "\n"; break;
+            case 't': add = "\t"; break;
+            case '%': add = "%"; break;
+            default: tmp[0] = '%'; tmp[1] = *fmt; tmp[2] = 0; if (!*fmt) fmt--; break;
+            }
+        }
+        while (*add) { if (n + 1 >= max) return 0; out[n++] = *add++; }
+    }
+    out[n] = 0;
+    return n;
+}
+
+char *asctime(const struct tm *t)
+{
+    static char buf[32];
+    strftime(buf, sizeof buf, "%c\n", t);
+    return buf;
+}
+char *ctime(const time_t *t) { return asctime(localtime(t)); }
 
 /* ======================================================================== sscanf (enteros y cadenas; sin coma flotante) */
 int vsscanf(const char *str, const char *fmt, va_list ap)
@@ -1407,8 +1534,24 @@ static int split_args(void)
     return argc;
 }
 
+/* enciende SSE (los kernels nuevos ya lo dejan encendido; esto es por si el programa corre en uno viejo) */
+static void sse_on(void)
+{
+    unsigned long c;
+    unsigned mx = 0x1F80;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(c));
+    c &= ~((1ul << 2) | (1ul << 3));
+    c |= 1ul << 1;
+    __asm__ volatile("mov %0, %%cr0" : : "r"(c) : "memory");
+    __asm__ volatile("mov %%cr4, %0" : "=r"(c));
+    c |= (1ul << 9) | (1ul << 10);
+    __asm__ volatile("mov %0, %%cr4" : : "r"(c) : "memory");
+    __asm__ volatile("ldmxcsr %0" : : "m"(mx));
+}
+
 int libc_start(const struct kapi *k, int (*main_fn)(int, char **))
 {
+    sse_on();
     int argc, r;
     libc_init(k);
     argc = split_args();

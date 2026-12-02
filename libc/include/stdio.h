@@ -61,4 +61,11 @@ void perror(const char *s);
 int sscanf(const char *s, const char *fmt, ...);
 int vsscanf(const char *s, const char *fmt, va_list ap);
 
+FILE *fdopen(int fd, const char *mode);
+void setbuf(FILE *f, char *buf);
+int  setvbuf(FILE *f, char *buf, int mode, size_t size);
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
+
 #endif

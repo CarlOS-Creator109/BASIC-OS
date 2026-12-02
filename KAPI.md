@@ -208,6 +208,18 @@ entrada (vacía) y la consola; del 3 en adelante son los descriptores del kernel
 Con esto compilan **sin editar** las bibliotecas de NetSurf: wapcaplet, parserutils, hubbub, libcss, libdom (HTML),
 nsutils, nsgif y nsbmp (`make netsurf`, ver `tools/netsurf/build.sh`). Sus ejemplos dan lo mismo que con glibc.
 
+**Más libc** (paso 2 de NetSurf): `sscanf`, `stat`/`fstat`/`mkdir`, carpetas (`opendir`/`readdir`), `iconv` (UTF-8,
+ASCII, Latin-1, UCS-4), `getopt`/`getopt_long`, `strftime`/`ctime`, `zlib.h` con descompresor propio (`inflate`, y
+`gzopen` lee `.gz`), `signal`, `setlocale` y las cabeceras de red (solo tipos). **Rutas de Unix:** `"/X/Y"` se busca en
+`HD0.1:/X/Y` (cámbialo con `libc_set_root("HD1.1:")`). **`math.h`** está en `libc/libm.o`, que se compila con SSE: solo
+para programas compilados también con SSE. Desde ahora el kernel deja SSE encendido al arrancar (y tras cada llamada a
+la BIOS). `libc_console(0)` hace que `printf`/`stderr` no pinten en la pantalla (programas gráficos) y guarda lo escrito.
+
+**NetSurf:** `make netsurf` deja `store/NETSURF.BIN` y `store/NETSURF/` (recursos). Se mete en la imagen con
+`tools/mkbfs meter super-basicos.img store/NETSURF.BIN /` y `tools/mkbfs meter super-basicos.img store/NETSURF /`,
+y se abre con `RUNBIN "HD0.1:/NETSURF.BIN"` (o `RUNBIN "HD0.1:/NETSURF.BIN","file:///PAGINA.HTM"`). F10 o Ctrl+Q
+para salir. Por ahora sin red, sin PNG/JPEG y sin JavaScript; mejor con 2 GB de RAM o más.
+
 **Correr un programa de la tienda desde el disco:** `RUNBIN "HD0.1:/X.BIN"` o `RUNBIN "HD0.1:/X.BIN","arg1 arg2"`
 (los argumentos llegan a `argv`). Solo desde la consola: usa el mismo banco de RAM que el escritorio.
 

@@ -41,4 +41,9 @@ int    atexit(void (*fn)(void));
 void   exit(int code) __attribute__((noreturn));
 void   abort(void) __attribute__((noreturn));
 
+/* coma flotante: en libc/libm.o (solo para programas compilados con SSE) */
+double strtod(const char *s, char **end);
+float  strtof(const char *s, char **end);
+double atof(const char *s);
+
 #endif
