@@ -103,6 +103,14 @@ static void px_put(volatile u8 *p, u32 v)
 static void fill_rect(u32 x, u32 y, u32 w, u32 h, u32 v)
 {
     u32 i, j, bytes = bpp / 8;
+    vgpu_dirty((int)x, (int)y, (int)w, (int)h);
+    if (bytes == 4) {
+        for (j = 0; j < h; j++) {
+            volatile u32 *p = (volatile u32 *)(fb + (y + j) * pitch + x * 4);
+            for (i = 0; i < w; i++) p[i] = v;
+        }
+        return;
+    }
     for (j = 0; j < h; j++) {
         volatile u8 *p = fb + (y + j) * pitch + x * bytes;
         for (i = 0; i < w; i++, p += bytes)
@@ -149,6 +157,24 @@ static void draw_value(int r, int c, u16 v)
     int i;
     volatile u8 *dst;
 
+    vgpu_dirty(x0 + c * 8 * scale, y0 + r * 16 * scale, 8 * scale, 16 * scale);
+    if (scale > 1 && bpp == 32) {          /* pantallas grandes (virtio-gpu, 1080p...): una fila ya escalada y se copia */
+        u32 line[8 * 4];
+        int j, k, dy, n = 8 * scale;
+        dst = fb + (u32)(y0 + r * 16 * scale) * pitch + (u32)(x0 + c * 8 * scale) * 4;
+        for (i = 0; i < 16; i++) {
+            for (j = 0, k = 0; j < 8; j++) {
+                u32 pv = (g[i] & (0x80 >> j)) ? pal[f] : pal[b];
+                int dx;
+                for (dx = 0; dx < scale; dx++) line[k++] = pv;
+            }
+            for (dy = 0; dy < scale; dy++, dst += pitch) {
+                volatile u32 *d = (volatile u32 *)dst;
+                for (k = 0; k < n; k++) d[k] = line[k];
+            }
+        }
+        return;
+    }
     if (scale > 1) {
         u32 bytes = bpp / 8;
         int j, dy, dx;
@@ -654,6 +680,7 @@ void vga_rect_set(int x, int y, int w, int h, const u8 *buf)
         return;
     }
     mouse_hide();
+    vgpu_dirty(x0 + x * scale, y0 + y * scale, w * scale, h * scale);
     {
         u32 bytes = bpp / 8, rb = (u32)(w * scale) * bytes;
         for (j = 0; j < h * scale; j++, buf += rb) {

@@ -142,6 +142,7 @@ static void restore_under(void)
     if (!under_ok)
         return;
     under_ok = 0;
+    vgpu_dirty(g.x0 + ux * sc, g.y0 + uy * sc, CUR_W * sc, CUR_H * sc);
     for (j = 0; j < CUR_H; j++)
         for (i = 0; i < CUR_W; i++) {
             int x = ux + i, y = uy + j;
@@ -160,6 +161,7 @@ static void draw_cursor(void)
     int i, j, k, l, sc = g.scale, row = CUR_W * g.scale, any = 0;
     int fresh = !under_ok || ux != cur_x || uy != cur_y;
     u32 bytes = g.bpp / 8, mask = g.bpp == 32 ? 0xFFFFFFFFu : g.bpp == 24 ? 0xFFFFFFu : 0xFFFFu;
+    vgpu_dirty(g.x0 + cur_x * sc, g.y0 + cur_y * sc, CUR_W * sc, CUR_H * sc);
     for (j = 0; j < CUR_H; j++) {
         int y = cur_y + j;
         if (y < 0 || y >= lh)
@@ -212,6 +214,7 @@ void fb_present(int x, int y, int w, int h)
     for (i = 0; i < NL; i++)
         if (on[i])
             act[nact++] = lay[i];
+    vgpu_dirty(g.x0 + x * sc, g.y0 + y * sc, w * sc, h * sc);
 
     for (j = y; j < y + h; j++) {
         u32 *o = rowbuf;
@@ -301,6 +304,8 @@ int fb_overlay(int op, int *r)
         return 0;
     }
     if (op == 2) {
+        if (hx1 > hx0)                          /* la app pinto en el hueco */
+            vgpu_dirty(g.x0 + hx0 * g.scale, g.y0 + hy0 * g.scale, (hx1 - hx0) * g.scale, (hy1 - hy0) * g.scale);
         if (cur_on && hx1 > hx0 && hx0 < cur_x + CUR_W && hx1 > cur_x && hy0 < cur_y + CUR_H && hy1 > cur_y)
             draw_cursor();
         return 0;

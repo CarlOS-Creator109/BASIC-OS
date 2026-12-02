@@ -391,11 +391,13 @@ int kbd_rawin(int op, int *a, int *b)
     switch (op) {
     case 0:
         raw_on = 1;
+        vgpu_raw(1);                    /* virtio-gpu: el programa pinta solo, mandar la imagen entera */
         rawh = rawt = 0;
         mouse_raw_mode(1);
         return 0;
     case 1:
         raw_on = 0;
+        vgpu_raw(0);
         rawh = rawt = 0;
         ext = shift = altgr = 0;
         esc_flag = 0;

@@ -4,7 +4,9 @@
  * de verdad: es un "buzon" con QEMU. Le pedimos un recurso 2D del tamano que queramos, le prestamos un pedazo de RAM
  * como imagen y le decimos que lo muestre (SET_SCANOUT). Desde ahi el framebuffer es RAM normal: el kernel, el
  * escritorio y los programas (DOOM, NetSurf, MPLAY...) siguen escribiendo en bootinfo->fb como siempre, y el reloj
- * (irq.c, cada 25 ms) le pide a QEMU que copie la imagen (TRANSFER_TO_HOST_2D + RESOURCE_FLUSH) sin esperar respuesta.
+ * (irq.c, cada 25 ms) le pide a QEMU que copie lo que cambio (TRANSFER_TO_HOST_2D + RESOURCE_FLUSH) sin esperar respuesta.
+ * Lo que cambio lo avisan vga.c y fb.c (vgpu_dirty); los programas que pintan directo a pantalla completa (K->rawin)
+ * y el hueco de video (K->overlay) mandan la imagen entera; y cada medio segundo va una copia entera por si acaso.
  *
  * virtio 1.0 "moderno" por PCI: las estructuras (comun, aviso, ISR, configuracion del dispositivo) se encuentran por las
  * capacidades PCI de tipo 0x09. Una sola cola (controlq), sin interrupciones: se revisa el anillo "used" a mano.
@@ -68,6 +70,10 @@ static u32 res_id, cur_w, cur_h;
 static u64 bank;                                /* la RAM de la imagen (bancos de ram.c) */
 static unsigned last_tick;
 static int pref_w, pref_h;
+static int dx0, dy0, dx1, dy1;                  /* lo que cambio (pixeles reales); dx1 <= dx0 = nada */
+static unsigned last_full;
+static int raw_full;                            /* un programa de pantalla completa (DOOM, NetSurf...) pinta directo */
+#define FULL_MS 500                             /* por si alguien pinto sin avisar: una copia entera cada medio segundo */
 
 static inline void mb(void) { __asm__ volatile("mfence" ::: "memory"); }
 
@@ -190,10 +196,34 @@ int vgpu_present(void) { return vgpu_init() > 0; }
 int vgpu_active(void) { return active; }
 void vgpu_pref(int *w, int *h) { *w = pref_w; *h = pref_h; }
 
-/* lo llama el reloj cada milisegundo: ~40 cuadros por segundo, sin esperar a QEMU */
+/* el kernel avisa que pinto (vga.c, fb.c): solo eso se le manda a QEMU */
+void vgpu_dirty(int x, int y, int w, int h)
+{
+    unsigned long fl;
+    if (!active || w <= 0 || h <= 0) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > (int)cur_w) w = (int)cur_w - x;
+    if (y + h > (int)cur_h) h = (int)cur_h - y;
+    if (w <= 0 || h <= 0) return;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");   /* el reloj tambien los toca */
+    if (dx1 <= dx0) { dx0 = x; dy0 = y; dx1 = x + w; dy1 = y + h; }
+    else {
+        if (x < dx0) dx0 = x;
+        if (y < dy0) dy0 = y;
+        if (x + w > dx1) dx1 = x + w;
+        if (y + h > dy1) dy1 = y + h;
+    }
+    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+}
+
+void vgpu_raw(int on) { raw_full = on; }
+
+/* lo llama el reloj cada milisegundo: hasta 40 cuadros por segundo, solo con lo que cambio y sin esperar a QEMU */
 void vgpu_tick(void)
 {
     unsigned t;
+    struct rect r;
     if (!active) return;
     if (busy_async) {
         if (*(volatile u16 *)&used.idx != avail_idx) return;      /* QEMU sigue con el anterior */
@@ -203,7 +233,16 @@ void vgpu_tick(void)
     t = (unsigned)plat_ms_now();
     if (t - last_tick < VG_MS) return;
     last_tick = t;
-    t_xfer.h.type = T_XFER; t_xfer.r.x = 0; t_xfer.r.y = 0; t_xfer.r.w = cur_w; t_xfer.r.h = cur_h; t_xfer.off = 0; t_xfer.id = res_id;
+    if (raw_full || t - last_full >= FULL_MS) {
+        r.x = 0; r.y = 0; r.w = cur_w; r.h = cur_h;
+        last_full = t;
+        dx0 = dy0 = dx1 = dy1 = 0;
+    } else {
+        if (dx1 <= dx0) return;                 /* nada nuevo: QEMU no hace nada */
+        r.x = (u32)dx0; r.y = (u32)dy0; r.w = (u32)(dx1 - dx0); r.h = (u32)(dy1 - dy0);
+        dx0 = dy0 = dx1 = dy1 = 0;
+    }
+    t_xfer.h.type = T_XFER; t_xfer.r = r; t_xfer.off = (u64)r.y * cur_w * 4 + (u64)r.x * 4; t_xfer.id = res_id;
     t_flush.h.type = T_FLUSH; t_flush.r = t_xfer.r; t_flush.id = res_id;
     put_chain(0, &t_xfer, sizeof t_xfer, &t_resp[0], sizeof t_resp[0]);
     put_chain(2, &t_flush, sizeof t_flush, &t_resp[1], sizeof t_resp[1]);
@@ -253,6 +292,8 @@ int vgpu_set_mode(int w, int h)
     bi->w = (u16)w; bi->h = (u16)h; bi->pitch = (u16)(w * 4); bi->bpp = 32; bi->gfx = 1; bi->fb = (u32)bank;
     bi->rs = 8; bi->rp = 16; bi->gs = 8; bi->gp = 8; bi->bs = 8; bi->bp = 0;
     last_tick = 0;
+    last_full = 0;
+    dx0 = dy0 = dx1 = dy1 = 0;
     active = 1;
     return 0;
 }
@@ -262,5 +303,7 @@ int vgpu_present(void) { return 0; }
 int vgpu_active(void) { return 0; }
 void vgpu_pref(int *w, int *h) { *w = *h = 0; }
 void vgpu_tick(void) { }
+void vgpu_dirty(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+void vgpu_raw(int on) { (void)on; }
 int vgpu_set_mode(int w, int h) { (void)w; (void)h; return -1; }
 #endif
