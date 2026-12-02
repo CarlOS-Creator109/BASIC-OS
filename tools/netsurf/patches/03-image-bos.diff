@@ -1,0 +1,19 @@
+--- a/netsurf/content/handlers/image/image.c	2026-12-01 18:36:34.614572923 -0600
++++ b/netsurf/content/handlers/image/image.c	2026-12-01 18:36:34.626850156 -0600
+@@ -67,6 +67,16 @@
+ 		return error;
+ #endif
+ 
++#ifdef __BASIC_OS__
++	{
++		/* PNG y JPEG con stb_image (tools/netsurf/bos_image.c) */
++		extern nserror bosimg_init(void);
++		error = bosimg_init();
++		if (error != NSERROR_OK)
++			return error;
++	}
++#endif
++
+ #ifdef WITH_JPEG
+ 	error = nsjpeg_init();
+ 	if (error != NSERROR_OK)

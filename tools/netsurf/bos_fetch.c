@@ -29,6 +29,8 @@ struct bos_ctx {
 
 static struct bos_ctx *ring;
 static unsigned int dhcp_ip, dhcp_mask, dhcp_gw, dhcp_dns;
+static unsigned char gw_mac[6], gw_mac_ok;
+static unsigned long long nicbank;          /* la tarjeta que BN deja andando entre peticiones */
 
 static void send_cb(struct bos_ctx *c, const fetch_msg *m)
 {
@@ -46,7 +48,21 @@ static void send_error(struct bos_ctx *c, const char *e)
 }
 
 static bool bos_init(lwc_string *scheme) { (void)scheme; return true; }
-static void bos_fini(lwc_string *scheme) { (void)scheme; }
+/* al salir de NetSurf: que BN apague la tarjeta y devuelva su banco (si no, seguiria escribiendo por DMA) */
+static void bos_fini(lwc_string *scheme)
+{
+    const struct kapi *K = libc_kapi();
+    struct bnraw r;
+    (void)scheme;
+    if (!nicbank) return;
+    memset(&r, 0, sizeof r);
+    r.magic = BNRAW_MAGIC;
+    r.size = sizeof r;
+    r.nicbank = nicbank;
+    snprintf((char *)K->args, 150, "@bnm raw-close 0x%lx", (unsigned long)&r);
+    K->exec("BN.APP");
+    nicbank = 0; dhcp_ip = 0; gw_mac_ok = 0;
+}
 static bool bos_can_fetch(const nsurl *url) { (void)url; return true; }
 
 static void *bos_setup(struct fetch *parent, nsurl *url, bool only_2xx, bool downgrade_tls, const char *post_urlenc,
@@ -82,6 +98,7 @@ static void bos_do(struct bos_ctx *c)
     char *buf, *p, *end, *location = NULL;
     fetch_msg m;
     int exec;
+    unsigned t_exec;
 
     if (c->multipart) { send_error(c, "BASIC-OS: formularios con archivos (multipart) aun no"); return; }
     buf = malloc(RESP_MAX);
@@ -100,14 +117,21 @@ static void bos_do(struct bos_ctx *c)
     r.buf = (unsigned long)buf;
     r.cap = RESP_MAX - 1;
     r.ip = dhcp_ip; r.mask = dhcp_mask; r.gw = dhcp_gw; r.dns = dhcp_dns;
+    memcpy(r.gwmac, gw_mac, 6); r.gwmac_ok = gw_mac_ok;
+    r.nicbank = nicbank;
 
     snprintf((char *)K->args, 150, "@bnm raw 0x%lx", (unsigned long)&r);
+    t_exec = K->ms();
     exec = K->exec("BN.APP");
     if (r.ip) { dhcp_ip = r.ip; dhcp_mask = r.mask; dhcp_gw = r.gw; dhcp_dns = r.dns; }
-    NSLOG(netsurf, INFO, "BN %s -> exec %d err %d status %d len %u", nsurl_access(c->url), exec, r.err, r.status, r.len);
+    gw_mac_ok = r.gwmac_ok;
+    if (r.gwmac_ok) memcpy(gw_mac, r.gwmac, 6);
+    nicbank = r.nicbank;
+    NSLOG(netsurf, INFO, "BN %s -> exec %d err %d status %d len %u (ms: exec %u, tarjeta %u, http %u, total BN %u)",
+          nsurl_access(c->url), exec, r.err, r.status, r.len, K->ms() - t_exec, r.ms_nic, r.ms_http, r.ms_total);
 
     if (exec < 0 || (r.err != BNRAW_OK && r.err != BNRAW_SMALL) || r.len == 0) {
-        dhcp_ip = 0;                                   /* que la siguiente vuelva a hacer DHCP */
+        dhcp_ip = 0; gw_mac_ok = 0;                    /* que la siguiente vuelva a hacer DHCP y ARP */
         free(buf);
         send_error(c, r.err == BNRAW_NONIC ? "BN: no hay tarjeta de red e1000" :
                       r.err == BNRAW_NODHCP ? "BN: sin DHCP (cable o red?)" : "BN: no se pudo bajar la pagina");

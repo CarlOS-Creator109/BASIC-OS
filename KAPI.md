@@ -217,8 +217,19 @@ la BIOS). `libc_console(0)` hace que `printf`/`stderr` no pinten en la pantalla 
 
 **NetSurf:** `make netsurf` deja `store/NETSURF.BIN` y `store/NETSURF/` (recursos). Se mete en la imagen con
 `tools/mkbfs meter super-basicos.img store/NETSURF.BIN /` y `tools/mkbfs meter super-basicos.img store/NETSURF /`,
-y se abre con `RUNBIN "HD0.1:/NETSURF.BIN"` (o `RUNBIN "HD0.1:/NETSURF.BIN","file:///PAGINA.HTM"`). F10 o Ctrl+Q
-para salir. Por ahora sin red, sin PNG/JPEG y sin JavaScript; mejor con 2 GB de RAM o más.
+y se abre con `RUNBIN "HD0.1:/NETSURF.BIN"` (o `RUNBIN "HD0.1:/NETSURF.BIN","http://example.com/"`). F10 o Ctrl+Q
+para salir; Ctrl+U vacía la barra de dirección. `http://` y `https://` van por BN (`tools/netsurf/bos_fetch.c`),
+con redirecciones y formularios GET/POST; PNG y JPEG con `stb_image` (`bos_image.c`), GIF y BMP con libnsgif/libnsbmp.
+Sin JavaScript. Funciona con 1 GB de RAM.
+
+**BN desde un programa:** `"@bnm raw 0x<direccion de struct bnraw>"` en `K->args` y `K->exec("BN.APP")` (ver
+`tools/bn/bnraw.h`). BN deja la respuesta completa en tu buffer sin imprimir nada, y guarda en la estructura la IP del
+DHCP, la MAC del gateway y el banco donde dejó la tarjeta andando: si los vuelves a pasar, la siguiente petición tarda
+milisegundos en vez de un segundo. Al terminar manda `"@bnm raw-close 0x<struct>"` para apagar la tarjeta.
+
+**malloc** usa listas libres por tamaño y fusión inmediata con los vecinos, y devuelve al sistema los bancos que quedan
+vacíos. **printf** formatea `%f`, `%e` y `%g` si el programa enlaza `libc/libm.o`. **Constructores de C**
+(`__attribute__((constructor))`) se ejecutan antes de `main` (`mod.ld` guarda `.init_array`).
 
 **Correr un programa de la tienda desde el disco:** `RUNBIN "HD0.1:/X.BIN"` o `RUNBIN "HD0.1:/X.BIN","arg1 arg2"`
 (los argumentos llegan a `argv`). Solo desde la consola: usa el mismo banco de RAM que el escritorio.

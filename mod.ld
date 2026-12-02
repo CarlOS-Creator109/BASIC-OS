@@ -6,6 +6,11 @@ SECTIONS
     .header : { KEEP(*(.header)) KEEP(*(.header.icon)) }
     .text   : { *(.text) *(.text.*) }
     .rodata : ALIGN(4) { *(.rodata) *(.rodata.*) }
+    .init_array : ALIGN(8) {           /* constructores de C (__attribute__((constructor))): los corre libc_start */
+        __init_array_start = .;
+        KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array)) KEEP(*(.ctors))
+        __init_array_end = .;
+    }
     .data   : ALIGN(4) { *(.data) *(.data.*) }
     __mod_filled = .;
     .bss    : ALIGN(16) { *(.bss) *(.bss.*) *(COMMON) }

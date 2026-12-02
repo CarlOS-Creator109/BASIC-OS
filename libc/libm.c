@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
+#include <string.h>
 
 double fabs(double x) { return __builtin_fabs(x); }
 float  fabsf(float x) { return __builtin_fabsf(x); }
@@ -193,3 +195,102 @@ double strtod(const char *s, char **end)
 }
 float strtof(const char *s, char **end) { return (float)strtod(s, end); }
 double atof(const char *s) { return strtod(s, 0); }
+
+/* ---- %f %e %g para printf (lo llama libc.c; aqui si se puede leer un double) ---- */
+static int put_digits(char *o, double ip)          /* parte entera (>= 0, ya entera) en decimal */
+{
+    char t[320];
+    int n = 0, i;
+    do { double q = floor(ip / 10); int d = (int)(ip - q * 10); if (d < 0) d = 0; if (d > 9) d = 9; t[n++] = (char)('0' + d); ip = q; }
+    while (ip >= 1 && n < 310);
+    for (i = 0; i < n; i++) o[i] = t[n - 1 - i];
+    return n;
+}
+
+static int fmt_fixed(char *o, double v, int prec, int alt)
+{
+    double scale = pow(10, prec), ip, fr;
+    int n, i;
+    {   double x = v * scale, f = floor(x), d = x - f;   /* redondeo a 'prec' decimales; los medios exactos, al par */
+        if (d > 0.5 || (d == 0.5 && fmod(f, 2) != 0)) f += 1;
+        v = f; }
+    ip = floor(v / scale);
+    fr = v - ip * scale;
+    n = put_digits(o, ip);
+    if (prec > 0 || alt) o[n++] = '.';
+    for (i = prec - 1; i >= 0; i--) {              /* decimales, con ceros a la izquierda */
+        double q = floor(fr / 10);
+        o[n + i] = (char)('0' + (int)(fr - q * 10));
+        fr = q;
+    }
+    return n + prec;
+}
+
+static int fmt_exp(char *o, double v, int prec, int alt, int upper)
+{
+    int e = 0, n;
+    if (v != 0) {
+        while (v >= 10) { v /= 10; e++; }
+        while (v < 1) { v *= 10; e--; }
+        {   double x = v * pow(10, prec), f = floor(x), d = x - f;
+            if (d > 0.5 || (d == 0.5 && fmod(f, 2) != 0)) f += 1;
+            if (f >= 10 * pow(10, prec)) { v /= 10; e++; } }
+    }
+    n = fmt_fixed(o, v, prec, alt);
+    o[n++] = upper ? 'E' : 'e';
+    o[n++] = e < 0 ? '-' : '+';
+    if (e < 0) e = -e;
+    if (e >= 100) o[n++] = (char)('0' + e / 100);
+    o[n++] = (char)('0' + e / 10 % 10);
+    o[n++] = (char)('0' + e % 10);
+    return n;
+}
+
+int libc_fmt_double(char *out, size_t cap, va_list ap, int conv, int prec, int plus, int space, int alt)
+{
+    double v = va_arg(ap, double);
+    char b[352];
+    int n = 0, upper = conv == 'F' || conv == 'E' || conv == 'G';
+    if (signbit(v)) { b[n++] = '-'; v = -v; }
+    else if (plus) b[n++] = '+';
+    else if (space) b[n++] = ' ';
+    if (prec < 0) prec = 6;
+    if (prec > 40) prec = 40;
+    if (isnan(v) || isinf(v)) {
+        const char *t = isnan(v) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        while (*t) b[n++] = *t++;
+    } else if (conv == 'f' || conv == 'F') {
+        if (v >= 1e300) { b[n++] = '?'; }          /* fuera de lo razonable */
+        else n += fmt_fixed(b + n, v, prec, alt);
+    } else if (conv == 'e' || conv == 'E') {
+        n += fmt_exp(b + n, v, prec, alt, upper);
+    } else {                                       /* %g: el mas corto, sin ceros de sobra */
+        int e = 0, start = n, p = prec ? prec : 1;
+        double t = v;
+        if (t != 0) {
+            double x, f, d;
+            while (t >= 10) { t /= 10; e++; }
+            while (t < 1) { t *= 10; e--; }
+            x = t * pow(10, p - 1); f = floor(x); d = x - f;     /* si al redondear sube un digito, sube el exponente */
+            if (d > 0.5 || (d == 0.5 && fmod(f, 2) != 0)) f += 1;
+            if (f >= pow(10, p)) e++;
+        }
+        if (e < -4 || e >= p) n += fmt_exp(b + n, v, p - 1, alt, upper);
+        else n += fmt_fixed(b + n, v, p - 1 - e, alt);
+        if (!alt) {                                /* quitar ceros finales de la parte decimal */
+            int i, dot = -1, ex = n;
+            for (i = start; i < n; i++) { if (b[i] == '.') dot = i; if (b[i] == 'e' || b[i] == 'E') { ex = i; break; } }
+            if (dot >= 0) {
+                int z = ex;
+                while (z > dot + 1 && b[z - 1] == '0') z--;
+                if (z == dot + 1) z = dot;
+                memmove(b + z, b + ex, (size_t)(n - ex));
+                n -= ex - z;
+            }
+        }
+    }
+    if ((size_t)n >= cap) n = (int)cap - 1;
+    memcpy(out, b, (size_t)n);
+    out[n] = 0;
+    return n;
+}

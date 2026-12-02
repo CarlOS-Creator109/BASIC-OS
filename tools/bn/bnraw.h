@@ -17,5 +17,9 @@ struct bnraw {
     unsigned int len, hdrlen;            /* bytes escritos; el cuerpo empieza en buf + hdrlen */
     int status, err;                     /* codigo HTTP; BNRAW_* */
     unsigned int ip, mask, gw, dns;      /* cache del DHCP (entrada y salida; ip = 0: hacer DHCP) */
+    unsigned int ms_nic, ms_http, ms_total, spare;   /* tiempos (diagnostico) */
+    unsigned char gwmac[6], gwmac_ok, pad;          /* cache de la MAC del gateway: evita el ARP en cada peticion */
+    unsigned long long nicbank;          /* banco donde BN dejo la tarjeta andando (0 = no hay). Al terminar, el
+                                          * programa manda "@bnm raw-close 0x<struct>" para apagarla y liberarlo */
 };
 #endif

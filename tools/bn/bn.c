@@ -187,12 +187,14 @@ static int nic_init(void)
     wr(REG_CTRL, (rr(REG_CTRL) | 0x41) & ~0x80u);
 
     {
-        u32 ral = rr(REG_RAL0), rah = rr(REG_RAH0);
-        if (ral || (rah & 0xFFFF)) {
+        /* la MAC de fabrica sale de la EEPROM: el registro RAL/RAH puede tener ya la IMBOS de una vez anterior */
+        int ok = 1;
+        for (i = 0; i < 3 && ok; i++) { if (eeprom(i, &w)) ok = 0; else { mac[2*i] = (u8)w; mac[2*i+1] = (u8)(w >> 8); } }
+        if (!ok) {
+            u32 ral = rr(REG_RAL0), rah = rr(REG_RAH0);
+            if (!ral && !(rah & 0xFFFF)) { pr("BN: no pude leer la MAC\n"); return 1; }
             mac[0] = (u8)ral; mac[1] = (u8)(ral >> 8); mac[2] = (u8)(ral >> 16); mac[3] = (u8)(ral >> 24);
             mac[4] = (u8)rah; mac[5] = (u8)(rah >> 8);
-        } else {
-            for (i = 0; i < 3; i++) { if (eeprom(i, &w)) { pr("BN: no pude leer la MAC\n"); return 1; } mac[2*i] = (u8)w; mac[2*i+1] = (u8)(w >> 8); }
         }
         imbos_mac();                                /* firma secreta: soy BOS */
         wr(REG_RAL0, (u32)mac[0] | mac[1] << 8 | mac[2] << 16 | (u32)mac[3] << 24);
@@ -212,7 +214,67 @@ static int nic_init(void)
     tx_tail = 0;
     wr(REG_TIPG, 10 | (10 << 10) | (10 << 20));
     wr(REG_TCTL, 0x2 | 0x8 | (0x0F << 4) | (0x40 << 12));
+    {   u32 t0 = K->ms();                            /* esperar el enlace (tras el reset tarda un poco) */
+        while (!(rr(0x0008) & 0x2) && K->ms() - t0 < 3000) K->sleep(10); }
     return 0;
+}
+
+/* ---- tarjeta persistente (modo raw): el estado vive en el banco, en NICST ---- */
+#define NICST_OFF   0x100000u
+#define NICST_MAGIC 0x54534E42u                      /* 'BNST' */
+struct nicst { u32 magic, rx_tail, tx_tail, spare; u8 mac[6], real_mac[6]; };
+
+static int nic_find(void)
+{
+    int bus, dev;
+    for (bus = 0; bus < 256; bus++)
+        for (dev = 0; dev < 32; dev++) {
+            u32 a = 0x80000000u | ((u32)bus << 16) | ((u32)dev << 11), id;
+            outl(0xCF8, a);
+            id = inl(0xCFC);
+            if ((id & 0xFFFF) != 0x8086) continue;
+            {   u16 d = (u16)(id >> 16);
+                if (d == 0x100E || d == 0x100F || d == 0x1010 || d == 0x1026 || d == 0x10D3 ||
+                    d == 0x153A || d == 0x10EA || d == 0x1502) {
+                    u32 bar;
+                    outl(0xCF8, a | 0x10);
+                    bar = inl(0xCFC) & 0xFFFFFFF0u;
+                    mmio = (volatile u8 *)K->map_mmio(bar, 0x20000);
+                    return mmio ? 0 : 1;
+                } }
+        }
+    return 1;
+}
+
+/* sigue con la tarjeta tal como la dejo la llamada anterior, si de verdad sigue asi. 0 = lo logro */
+static int nic_resume(u64 bank)
+{
+    struct nicst *st = (struct nicst *)(unsigned long)(bank + NICST_OFF);
+    if (!bank || st->magic != NICST_MAGIC || nic_find()) return 1;
+    if (rr(REG_RDBAL) != (u32)bank || !(rr(REG_RCTL) & 2) || !(rr(REG_TCTL) & 2)) return 1;   /* otro la reinicio */
+    net_bank = bank;
+    rxr   = (struct rxd *)(unsigned long)net_bank;
+    txr   = (struct txd *)(unsigned long)(net_bank + 0x1000);
+    rxbuf = (u8 *)(unsigned long)(net_bank + 0x2000);
+    txbuf = (u8 *)(unsigned long)(net_bank + 0x2000 + (u64)NRX * RXBUF);
+    httpbuf = (u8 *)(unsigned long)(net_bank + 0x200000);
+    rx_tail = st->rx_tail; tx_tail = st->tx_tail;
+    memcpy(mac, st->mac, 6); memcpy(real_mac, st->real_mac, 6);
+    return 0;
+}
+
+static void nic_save(void)
+{
+    struct nicst *st = (struct nicst *)(unsigned long)(net_bank + NICST_OFF);
+    st->magic = NICST_MAGIC; st->rx_tail = rx_tail; st->tx_tail = tx_tail;
+    memcpy(st->mac, mac, 6); memcpy(st->real_mac, real_mac, 6);
+}
+
+static void nic_stop(void)                           /* que la tarjeta deje de escribir en el banco */
+{
+    struct nicst *st = (struct nicst *)(unsigned long)(net_bank + NICST_OFF);
+    wr(REG_RCTL, 0); wr(REG_TCTL, 0);
+    st->magic = 0;
 }
 
 static void nic_send(const u8 *data, u32 len)
@@ -990,23 +1052,50 @@ static int bnm_raw(const char *a)
     struct bnraw *r = (struct bnraw *)(unsigned long)hexval(a);
     int status = 0, bs = 0, tot = 0, rc;
     if (!r || r->magic != BNRAW_MAGIC || r->size != sizeof *r || !r->buf || !r->url) return 1;
+    u32 t0 = K->ms(), t1;
     quiet = 1;
     r->len = 0; r->hdrlen = 0; r->status = 0;
-    if (nic_init()) { r->err = BNRAW_NONIC; return 1; }
-    if (r->ip) { my_ip = r->ip; my_mask = r->mask; my_gw = r->gw; my_dns = r->dns; gw_known = 0; }
-    else if (do_dhcp()) { r->err = BNRAW_NODHCP; K->ram(RAM_FREE, net_bank, 0, 0); return 1; }
+    if (nic_resume(r->nicbank)) {
+        if (r->nicbank) { K->ram(RAM_FREE, r->nicbank, 0, 0); r->nicbank = 0; }   /* el banco viejo ya no sirve */
+        r->gwmac_ok = 0;                             /* tarjeta reiniciada: la cache de ARP puede no valer */
+        if (nic_init()) { r->err = BNRAW_NONIC; return 1; }
+        r->nicbank = net_bank;
+    }
+    r->ms_nic = K->ms() - t0;
+    if (r->ip) {
+        my_ip = r->ip; my_mask = r->mask; my_gw = r->gw; my_dns = r->dns;
+        gw_known = r->gwmac_ok;
+        if (gw_known) memcpy(gw_mac, r->gwmac, 6);
+    }
+    else if (do_dhcp()) { r->err = BNRAW_NODHCP; nic_save(); return 1; }
     r->ip = my_ip; r->mask = my_mask; r->gw = my_gw; r->dns = my_dns;
     req_ctype = r->ctype ? (const char *)(unsigned long)r->ctype : 0;
+    t1 = K->ms();
     rc = http_req(r->method ? (const char *)(unsigned long)r->method : "GET", (const char *)(unsigned long)r->url,
                   r->body ? (const u8 *)(unsigned long)r->body : 0, (int)r->bodylen, &status, &bs, &tot);
     req_ctype = 0;
-    if (rc || tot <= 0) { r->err = BNRAW_FAIL; K->ram(RAM_FREE, net_bank, 0, 0); return 1; }
+    if (gw_known) { memcpy(r->gwmac, gw_mac, 6); r->gwmac_ok = 1; }
+    r->ms_http = K->ms() - t1;
+    r->ms_total = K->ms() - t0;
+    if (rc || tot <= 0) { r->err = BNRAW_FAIL; nic_save(); return 1; }
     r->status = status;
     r->hdrlen = (u32)bs;
     r->len = (u32)tot > r->cap ? r->cap : (u32)tot;
     r->err = (u32)tot > r->cap ? BNRAW_SMALL : BNRAW_OK;
     memcpy((u8 *)(unsigned long)r->buf, httpbuf, r->len);
-    K->ram(RAM_FREE, net_bank, 0, 0);
+    nic_save();                                      /* la tarjeta sigue andando para la proxima */
+    return 0;
+}
+
+/* "@bnm raw-close 0x<struct>": apaga la tarjeta que dejo el modo raw y devuelve su banco */
+static int bnm_raw_close(const char *a)
+{
+    struct bnraw *r = (struct bnraw *)(unsigned long)hexval(a);
+    quiet = 1;
+    if (!r || r->magic != BNRAW_MAGIC || r->size != sizeof *r || !r->nicbank) return 1;
+    if (nic_resume(r->nicbank) == 0) nic_stop();
+    K->ram(RAM_FREE, r->nicbank, 0, 0);
+    r->nicbank = 0; r->ip = 0; r->gwmac_ok = 0;
     return 0;
 }
 
@@ -1051,6 +1140,10 @@ int mod_main(const struct kapi *k)
             label[n] = 0;
             while (*a == ' ') a++;
             return bnm_stash(label, a);
+        }
+        if (istarts(a, "raw-close")) {
+            a += 9; while (*a == ' ') a++;
+            return bnm_raw_close(a);
         }
         if (istarts(a, "raw")) {                     /* programas: "@bnm raw 0x<struct bnraw>" (ver bnraw.h) */
             a += 3; while (*a == ' ') a++;

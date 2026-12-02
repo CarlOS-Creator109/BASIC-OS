@@ -214,86 +214,106 @@ char *strerror(int e)
 }
 
 /* ======================================================================== memoria
- * Primer hueco que sirva, con fusion al liberar. Las arenas son bancos de 32 MB del asignador del
- * sistema (dueno "LIBC"); si se acaban, se pide otro. Un bloque mas grande que un banco pide varios
- * bancos seguidos. Todo se devuelve junto en libc_fini con RAM_FREEALL. */
+ * Bancos de 32 MB del asignador del sistema (dueno "LIBC"), mas el hueco que sobra del banco TIENDA.
+ * Dentro: bloques con etiquetas de limite (cada cabecera sabe el tamano del bloque de atras), listas libres por
+ * potencia de dos, y fusion con los vecinos al liberar sin recorrer nada. Un banco que queda vacio se devuelve al
+ * sistema (menos el banco TIENDA). Todo lo que quede se devuelve junto en libc_fini con RAM_FREEALL. */
 
 #define ARENA   0x2000000ull                    /* 32 MB = un banco */
 #define HDR     32u                             /* cabecera de 32 bytes: el dato queda alineado a 16 */
+#define F_USED  1u
+#define F_START 2u                              /* primer bloque de su arena */
+#define F_HOME  4u                              /* arena del banco TIENDA: no se devuelve */
+#define F_MASK  15u
+#define NBINS   48
 
-struct blk { size_t size; struct blk *next; size_t free; size_t pad; };
-static struct blk *heap;                        /* lista de todos los bloques, de todas las arenas */
-static int used_home;                           /* ya usamos el hueco del propio banco TIENDA */
+struct blk { size_t size; size_t prev; struct blk *nf, *pf; };   /* size = bytes de datos | banderas */
+static struct blk *bins[NBINS];
+static int used_home;
+
+#define BSIZE(b)  ((b)->size & ~(size_t)F_MASK)
+#define NEXT(b)   ((struct blk *)((char *)(b) + HDR + BSIZE(b)))
+#define PREV(b)   ((struct blk *)((char *)(b) - HDR - (b)->prev))
 
 /* Los programas de la tienda viven en el banco 0 (TIENDA, 0x9000000-0xB000000), que ya es suyo entero.
- * Igual que hace BCC, el primer heap es lo que sobra de ese banco tras el programa: asi un programa
- * normal no gasta otro banco (en una maquina de 256 MB solo hay 3 y se acaban rapido). */
+ * El primer heap es lo que sobra de ese banco tras el programa: un programa normal no gasta otro banco. */
 #define HOME_LO 0x9000000ul
 #define HOME_HI 0xB000000ul
 extern char __mod_end[] __attribute__((weak));  /* lo define mod.ld; si no existe vale 0 */
 
-static void link_arena(struct blk *b)
+static int bin_of(size_t n) { int b = 63 - __builtin_clzll((unsigned long long)n); return b >= NBINS ? NBINS - 1 : b; }
+
+static void bin_put(struct blk *b)
 {
-    if (!heap) heap = b;
-    else { struct blk *t = heap; while (t->next) t = t->next; t->next = b; }
+    int i = bin_of(BSIZE(b));
+    b->pf = 0;
+    b->nf = bins[i];
+    if (bins[i]) bins[i]->pf = b;
+    bins[i] = b;
 }
 
-static struct blk *home_arena(size_t need)
+static void bin_take(struct blk *b)
 {
-    unsigned long lo = ((unsigned long)__mod_end + 15) & ~15ul;
-    struct blk *b;
-    if (used_home) return 0;
-    used_home = 1;
-    if (!__mod_end || lo < HOME_LO || lo >= HOME_HI) return 0;   /* no somos de la tienda */
-    if (HOME_HI - lo < need + HDR + 16) return 0;
-    b = (struct blk *)lo;
-    b->size = (size_t)(HOME_HI - lo) - HDR;
-    b->free = 1;
-    b->next = 0;
-    link_arena(b);
-    return b;
+    int i = bin_of(BSIZE(b));
+    if (b->pf) b->pf->nf = b->nf; else bins[i] = b->nf;
+    if (b->nf) b->nf->pf = b->pf;
 }
 
-static struct blk *new_arena(size_t need)
+/* prepara [base, base+bytes) como arena: un bloque libre y un centinela "usado" de tamano 0 al final */
+static void make_arena(unsigned long base, size_t bytes, size_t flags)
+{
+    struct blk *b = (struct blk *)base, *end = (struct blk *)(base + bytes - HDR);
+    b->size = (bytes - 2 * HDR) | F_START | flags;
+    b->prev = 0;
+    end->size = F_USED;
+    end->prev = BSIZE(b);
+    bin_put(b);
+}
+
+static int new_arena(size_t need)
 {
     unsigned long long a;
-    size_t bytes = need + HDR, nb = (size_t)((bytes + ARENA - 1) / ARENA);
-    struct blk *b;
-    if ((b = home_arena(need)) != 0) return b;
+    size_t nb;
+    if (!used_home) {
+        unsigned long lo = ((unsigned long)__mod_end + 15) & ~15ul;
+        used_home = 1;
+        if (__mod_end && lo >= HOME_LO && lo < HOME_HI && HOME_HI - lo >= need + 3 * HDR) {
+            make_arena(lo, HOME_HI - lo, F_HOME);
+            return 1;
+        }
+    }
     if (!K || K->ver < 7 || !K->ram) return 0;
+    nb = (size_t)((need + 2 * HDR + ARENA - 1) / ARENA);
     a = K->ram(RAM_ALLOC, 0, (unsigned)nb, "LIBC");
     if (!a) return 0;
-    b = (struct blk *)(unsigned long)a;
-    b->size = (size_t)(nb * ARENA) - HDR;
-    b->free = 1;
-    b->next = 0;
-    link_arena(b);
-    return b;
-}
-
-static int adjacent(const struct blk *a, const struct blk *b)
-{
-    return (const char *)a + HDR + a->size == (const char *)b;
+    make_arena((unsigned long)a, nb * ARENA, 0);
+    return 1;
 }
 
 void *malloc(size_t n)
 {
-    struct blk *b;
+    int i;
     if (!n) n = 1;
+    if (n > ((size_t)1 << 40)) { errno = ENOMEM; return 0; }
     n = (n + 15) & ~(size_t)15;
     for (;;) {
-        for (b = heap; b; b = b->next) {
-            if (!b->free || b->size < n) continue;
-            if (b->size >= n + HDR + 16) {              /* partir: lo que sobra queda libre */
-                struct blk *r = (struct blk *)((char *)b + HDR + n);
-                r->size = b->size - n - HDR;
-                r->free = 1;
-                r->next = b->next;
-                b->size = n;
-                b->next = r;
+        for (i = bin_of(n); i < NBINS; i++) {
+            struct blk *b;
+            for (b = bins[i]; b; b = b->nf) {
+                size_t sz = BSIZE(b);
+                if (sz < n) continue;
+                bin_take(b);
+                if (sz >= n + HDR + 32) {                  /* partir: lo que sobra queda libre */
+                    struct blk *r = (struct blk *)((char *)b + HDR + n);
+                    r->size = sz - n - HDR;
+                    r->prev = n;
+                    NEXT(r)->prev = BSIZE(r);
+                    b->size = n | (b->size & F_MASK);
+                    bin_put(r);
+                }
+                b->size |= F_USED;
+                return (char *)b + HDR;
             }
-            b->free = 0;
-            return (char *)b + HDR;
         }
         if (!new_arena(n)) { errno = ENOMEM; return 0; }
     }
@@ -301,15 +321,32 @@ void *malloc(size_t n)
 
 void free(void *p)
 {
-    struct blk *b, *q;
+    struct blk *b, *nx;
     if (!p) return;
     b = (struct blk *)((char *)p - HDR);
-    b->free = 1;
-    for (q = heap; q; q = q->next)                      /* fusionar huecos vecinos de la misma arena */
-        while (q->free && q->next && q->next->free && adjacent(q, q->next)) {
-            q->size += HDR + q->next->size;
-            q->next = q->next->next;
+    if (!(b->size & F_USED)) return;                    /* doble free: no romper el heap */
+    b->size &= ~(size_t)F_USED;
+    nx = NEXT(b);
+    if (!(nx->size & F_USED)) {                         /* fusionar con el de adelante */
+        bin_take(nx);
+        b->size += HDR + BSIZE(nx);
+        NEXT(b)->prev = BSIZE(b);
+    }
+    if (!(b->size & F_START)) {                         /* y con el de atras */
+        struct blk *pv = PREV(b);
+        if (!(pv->size & F_USED)) {
+            bin_take(pv);
+            pv->size += HDR + BSIZE(b);
+            b = pv;
+            NEXT(b)->prev = BSIZE(b);
         }
+    }
+    nx = NEXT(b);
+    if ((b->size & F_START) && !(b->size & F_HOME) && BSIZE(nx) == 0 && K && K->ram) {
+        K->ram(RAM_FREE, (unsigned long long)(unsigned long)b, 0, 0);   /* la arena quedo vacia: al sistema */
+        return;
+    }
+    bin_put(b);
 }
 
 void *calloc(size_t n, size_t sz)
@@ -324,21 +361,35 @@ void *calloc(size_t n, size_t sz)
 
 void *realloc(void *p, size_t n)
 {
-    struct blk *b;
+    struct blk *b, *nx;
     void *q;
+    size_t need;
     if (!p) return malloc(n);
     if (!n) { free(p); return 0; }
     b = (struct blk *)((char *)p - HDR);
-    if (b->size >= n) return p;                         /* ya cabe */
-    if (b->next && b->next->free && adjacent(b, b->next) &&
-        b->size + HDR + b->next->size >= ((n + 15) & ~(size_t)15)) {   /* crecer hacia el vecino libre */
-        b->size += HDR + b->next->size;
-        b->next = b->next->next;
+    need = (n + 15) & ~(size_t)15;
+    if (BSIZE(b) >= need) return p;                     /* ya cabe */
+    nx = NEXT(b);
+    if (!(nx->size & F_USED) && BSIZE(b) + HDR + BSIZE(nx) >= need) {   /* crecer hacia el vecino libre */
+        size_t tot;
+        bin_take(nx);
+        tot = BSIZE(b) + HDR + BSIZE(nx);
+        if (tot >= need + HDR + 32) {
+            struct blk *r = (struct blk *)((char *)b + HDR + need);
+            r->size = tot - need - HDR;
+            r->prev = need;
+            b->size = need | (b->size & F_MASK);
+            NEXT(r)->prev = BSIZE(r);
+            bin_put(r);
+        } else {
+            b->size = tot | (b->size & F_MASK);
+            NEXT(b)->prev = BSIZE(b);
+        }
         return p;
     }
     q = malloc(n);
     if (!q) return 0;
-    memcpy(q, p, b->size);
+    memcpy(q, p, BSIZE(b));
     free(p);
     return q;
 }
@@ -503,6 +554,10 @@ static void fmt_num(struct out *o, unsigned long long v, int neg, int base, int 
     if (left) put_pad(o, ' ', width - len);
 }
 
+/* lo pone libc/libm.o; si el programa no la enlaza, %f se escribe tal cual */
+extern int libc_fmt_double(char *out, size_t cap, va_list ap, int conv, int prec, int plus, int space, int alt)
+    __attribute__((weak));
+
 int vsnprintf(char *s, size_t n, const char *f, va_list ap)
 {
     struct out o;
@@ -583,7 +638,22 @@ int vsnprintf(char *s, size_t n, const char *f, va_list ap)
         }
         case '%': put(&o, '%'); break;
         case 0:   f--; break;                                 /* el formato termina en '%' */
-        default:                                              /* %f y cualquier cosa rara: tal cual */
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G':
+#ifdef __x86_64__
+            if (libc_fmt_double) {                            /* coma flotante: la formatea libm.o (con SSE) */
+                char tmp[352];
+                int l = libc_fmt_double(tmp, sizeof tmp, ap, *f, prec, plus, space, alt), k = 0;
+                if (l < 0) l = 0;
+                if (!left && zero && l && (tmp[0] == '-' || tmp[0] == '+' || tmp[0] == ' ')) { put(&o, tmp[0]); k = 1; width--; }
+                if (!left) put_pad(&o, zero && tmp[k] >= '0' && tmp[k] <= '9' ? '0' : ' ', width - (l - k));
+                for (; k < l; k++) put(&o, tmp[k]);
+                if (left) put_pad(&o, ' ', width - l);
+                break;
+            }
+#endif
+            /* sin libm.o no se puede leer un double (la libc va sin SSE) */
+            __attribute__((fallthrough));
+        default:                                              /* cualquier cosa rara: tal cual */
             put(&o, '%'); put(&o, *f);
             break;
         }
@@ -1472,7 +1542,7 @@ void libc_init(const struct kapi *k)
     int i;
     K = k;
     errno = 0;
-    heap = 0;
+    memset(bins, 0, sizeof bins);
     used_home = 0;
     natexit = 0;
     for (i = 0; i < FOPEN_MAX_; i++) files[i].kind = F_FREE;
@@ -1486,7 +1556,7 @@ void libc_fini(void)
     while (natexit > 0) atexit_fns[--natexit]();
     for (i = 0; i < FOPEN_MAX_; i++) if (files[i].kind == F_FD) fclose(&files[i]);
     if (K && K->ver >= 7 && K->ram) K->ram(RAM_FREEALL, 0, 0, "LIBC");   /* toda la memoria de malloc */
-    heap = 0;
+    memset(bins, 0, sizeof bins);
     used_home = 0;
 }
 
@@ -1549,11 +1619,19 @@ static void sse_on(void)
     __asm__ volatile("ldmxcsr %0" : : "m"(mx));
 }
 
+extern void (*__init_array_start[])(void) __attribute__((weak));
+extern void (*__init_array_end[])(void) __attribute__((weak));
+
 int libc_start(const struct kapi *k, int (*main_fn)(int, char **))
 {
-    sse_on();
     int argc, r;
+    sse_on();
     libc_init(k);
+    if (__init_array_start && __init_array_end) {      /* constructores de C, como cualquier libc */
+        void (**f)(void);
+        for (f = __init_array_start; f < __init_array_end; f++)
+            if (*f && *f != (void (*)(void))-1) (*f)();
+    }
     argc = split_args();
     in_main = 1;
     if (__builtin_setjmp(exit_jb) == 0)

@@ -8,7 +8,7 @@
 #      store/NETSURF.BIN       el navegador (RUNBIN "HD0.1:/NETSURF.BIN" o RUNBIN "HD0.1:/NETSURF.BIN","file:///X.HTM")
 #      store/NETSURF/          sus recursos: van en HD0.1:/NETSURF/ (Messages, default.css, welcome.html...)
 #      store/NSDUMP.BIN, NSCSS.BIN, TEST.HTM   pruebas sueltas de libdom/hubbub y libcss
-# http/https por BN (bos_fetch.c). Sin JavaScript. Fuente interna de NetSurf.
+# http/https por BN (bos_fetch.c), PNG/JPEG con stb_image (bos_image.c), GIF/BMP con libnsgif/libnsbmp. Sin JavaScript. Fuente interna de NetSurf.
 # Necesita: gcc, make, perl, gperf, curl, patch  (Arch: sudo pacman -S --needed gperf perl curl patch)
 set -e
 cd "$(dirname "$0")/../.."
@@ -27,14 +27,16 @@ if [ ! -d "$W/netsurf-all-$VER" ]; then
 fi
 NS=$W/netsurf-all-$VER
 H=$W/host
-SUMA=$(cat tools/netsurf/patches/*.diff | cksum | cut -d' ' -f1)
+# solo estos (si quedo un parche viejo en la carpeta, se ignora)
+PARCHES="01-fetch-bos.diff 02-config-basic-os.diff 03-image-bos.diff"
+SUMA=$(cd tools/netsurf/patches && cat $PARCHES | cksum | cut -d' ' -f1)
 if [ "$(cat "$NS/.parches-basic-os" 2>/dev/null)" != "$SUMA" ]; then
     if [ -f "$NS/.parches-basic-os" ]; then        # parches viejos: volver a sacar las fuentes limpias
         echo "== los parches cambiaron: rehago las fuentes de NetSurf"
         rm -rf "$NS" "$W/host"
         exec "$0"
     fi
-    for p in tools/netsurf/patches/*.diff; do patch -d "$NS" -p1 < "$p"; done
+    for p in $PARCHES; do patch --batch --forward -d "$NS" -p1 < "tools/netsurf/patches/$p"; done
     echo "$SUMA" > "$NS/.parches-basic-os"
 fi
 
@@ -75,7 +77,8 @@ for l in libwapcaplet libparserutils libhubbub libcss libdom libnsutils libnsgif
 done
 cc_lib libutf8proc "$CFNOSSE -I include/libutf8proc -DUTF8PROC_EXPORTS" src/utf8proc.c
 cc_lib libnsfb "$CF" src/libnsfb.c src/dump.c src/cursor.c src/palette.c src/plot/api.c src/plot/util.c src/plot/generic.c \
-    src/plot/32bpp-xrgb8888.c src/plot/32bpp-xbgr8888.c src/plot/16bpp.c src/plot/8bpp.c src/surface/surface.c
+    src/plot/32bpp-xrgb8888.c src/plot/32bpp-xbgr8888.c src/plot/16bpp.c src/plot/8bpp.c src/surface/surface.c \
+    src/surface/ram.c
 
 # el navegador: los mismos comandos que uso make en Linux, con nuestro compilador y rutas de BASIC-OS
 mkdir -p "$W/obj/netsurf"; ok=0
@@ -94,12 +97,14 @@ echo "   netsurf: $ok archivos"
 gcc $CF -I "$NS/libnsfb/include" -I "$NS/libnsfb/src" -c tools/netsurf/bos_surface.c -o "$W/obj/bos_surface.o"
 gcc $CF -c tools/netsurf/bos_main.c -o "$W/obj/bos_main.o"
 gcc $CF -I "$NS/netsurf" -I "$NS/netsurf/include" -I "$NS/netsurf/frontends" -I tools/bn -c tools/netsurf/bos_fetch.c -o "$W/obj/bos_fetch.o"
+gcc $CF -I "$NS/netsurf" -I "$NS/netsurf/include" -I "$NS/netsurf/content/handlers" -I "$NS/netsurf/frontends" \
+    -I tools/netsurf -c tools/netsurf/bos_image.c -o "$W/obj/bos_image.o"
 
 ld -r -o tools/netsurf/NSLIBS.o "$W"/obj/lib{wapcaplet,parserutils,hubbub,css,dom,nsutils,nsgif,nsbmp}_*.o
 LIBCO="libc/libc.o libc/inflate.o libc/libm.o lib.o"
 MODLD="ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x9000000"
 mkdir -p store
-$MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
+$MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
 objcopy -O binary "$W/netsurf.elf" store/NETSURF.BIN
 
 rm -rf store/NETSURF; mkdir -p store/NETSURF
