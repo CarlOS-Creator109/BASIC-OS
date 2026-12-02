@@ -242,6 +242,7 @@ u64 irq0_handler(struct frame *f)
     outb(0x20, 0x20);
     if (!(irq_ticks & 1))
         audio_irq();                            /* el sonido no depende del bucle del programa */
+    vgpu_tick();                                /* virtio-gpu: manda la imagen a QEMU ~40 veces por segundo */
     if (irq_ticks % SLICE == 0 && f->cs == 0x08 && f->rip >= 0x9000000ull && task_others_ready()) {
         u64 dst = ((f->rsp - 128) & ~15ull) - sizeof(struct frame);
         return dst;                             /* el stub copia el marco ahi y llama a irq_switch() */

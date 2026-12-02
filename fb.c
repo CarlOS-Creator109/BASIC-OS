@@ -65,7 +65,7 @@ int fb_open(void)
     vga_geom(&g);
     lw = g.w;
     lh = g.h;
-    if (lw <= 0 || lh <= 0 || lw > 1600)
+    if (lw <= 0 || lh <= 0 || lw > 2048)         /* 2048 = MAXC * 8: hasta 1920 con LETRA 1 (virtio-gpu) */
         return -1;
     size = (u32)(lw * lh);
     end = usable_end();

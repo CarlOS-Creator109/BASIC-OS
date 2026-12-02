@@ -403,8 +403,9 @@ void plat_reboot(void)
 #define KEYB_LBA 514
 static const char keyb_magic[8] = "PCBKEY1";
 
-/* el sector de ajustes guarda: [8] teclado, [9] tamano de letra (0 = automatico, 1..4) */
-static int cfg_font;
+/* el sector de ajustes guarda: [8] teclado, [9] tamano de letra (0 = automatico, 1..4),
+ * [10..11] y [12..13] resolucion de MONITOR (ancho, alto; 0 = la de la BIOS; 1 x 1 = AUTO, lo que pida QEMU) */
+static int cfg_font, cfg_mw, cfg_mh;
 
 static int keyb_load(void)
 {
@@ -416,6 +417,8 @@ static int keyb_load(void)
         if (sec[i] != (u8)keyb_magic[i])
             return -1;
     cfg_font = sec[9] <= 4 ? sec[9] : 0;
+    cfg_mw = sec[10] | sec[11] << 8;
+    cfg_mh = sec[12] | sec[13] << 8;
     return sec[8] < KB_COUNT ? sec[8] : -1;
 }
 
@@ -429,6 +432,8 @@ static int keyb_save(int l)
         sec[i] = (u8)keyb_magic[i];
     sec[8] = (u8)l;
     sec[9] = (u8)cfg_font;
+    sec[10] = (u8)cfg_mw; sec[11] = (u8)(cfg_mw >> 8);
+    sec[12] = (u8)cfg_mh; sec[13] = (u8)(cfg_mh >> 8);
     return plat_disk_write(KEYB_LBA, sec);
 }
 
@@ -520,11 +525,19 @@ static void keyb_apply(int l, int save)
 }
 
 /* al arrancar: el guardado preseleccionado, 8 segundos para cambiarlo */
+static int monitor_apply(int w, int h);
+
 static void keyb_boot(void)
 {
-    int saved = keyb_load(), r;
+    int saved = keyb_load(), r, moved = 0;
     if (saved >= 0)
         kbd_set_layout(saved);
+    if (cfg_mw && vgpu_present())                       /* resolucion guardada con MONITOR (virtio-gpu) */
+        moved = monitor_apply(cfg_mw, cfg_mh) == 0;
+    if (moved && !cfg_font) {
+        vga_puts("\nPC BASIC " PCB_VERSION " (" BITS_STR ")\n\n");
+        sysinfo_print();
+    }
     if (cfg_font && vga_set_scale(cfg_font) > 0) {      /* letra guardada con LETRA: se repinta lo de arriba */
         vga_puts("\nPC BASIC " PCB_VERSION " (" BITS_STR ")\n\n");
         sysinfo_print();
@@ -555,6 +568,146 @@ int plat_keyb(const char *arg)
         }
     }
     return -1;
+}
+
+/* ---- MONITOR: resolucion de la pantalla con virtio-gpu (QEMU -vga virtio) ---- */
+static const u16 mon_modes[][2] = {
+    { 1024, 768 }, { 1280, 720 }, { 1280, 800 }, { 1280, 1024 }, { 1366, 768 }, { 1440, 900 }, { 1600, 900 },
+    { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 }, { 2560, 1600 }, { 3840, 2160 },
+};
+#define NMODES ((int)(sizeof mon_modes / sizeof mon_modes[0]))
+
+static void mon_num(unsigned v)
+{
+    char t[12];
+    int n = 0;
+    if (!v) t[n++] = '0';
+    while (v) { t[n++] = (char)('0' + v % 10); v /= 10; }
+    while (n) vga_putc(t[--n]);
+}
+
+/* w x h con virtio-gpu (1 x 1 = AUTO); al cambiar se rehace la consola */
+static int monitor_apply(int w, int h)
+{
+    int r;
+    if (w == 1 && h == 1) {
+        vgpu_pref(&w, &h);
+        if (w < 320 || h < 200) { w = 1280; h = 800; }
+    }
+    if (vgpu_active() && vga_width() == w && vga_height() == h)
+        return 0;
+    r = vgpu_set_mode(w, h);
+    if (r)
+        return r;
+    vga_init();
+    if (cfg_font) vga_set_scale(cfg_font);
+    return 0;
+}
+
+static void mon_status(void)
+{
+    vga_puts("MONITOR: ");
+    if (vga_is_gfx()) { mon_num((unsigned)vga_width()); vga_putc('X'); mon_num((unsigned)vga_height()); }
+    else vga_puts("TEXTO 80X25");
+    vga_puts(vgpu_active() ? "  (VIRTIO-GPU)" : vgpu_present() ? "  (VBE; HAY VIRTIO-GPU)" : "  (VBE)");
+    vga_puts("   GUARDADO: ");
+    if (!cfg_mw) vga_puts("EL DE LA BIOS");
+    else if (cfg_mw == 1) vga_puts("AUTO");
+    else { mon_num((unsigned)cfg_mw); vga_putc('X'); mon_num((unsigned)cfg_mh); }
+    vga_putc('\n');
+}
+
+static void mon_line(int i, int sel, int pw, int ph)
+{
+    int k = 0;
+    vga_puts(i == sel ? "  > " : "    ");
+    if (i == sel) vga_putc((char)18);
+    vga_putc(' ');
+    if (i == 0) {
+        vga_puts("AUTO (LA VENTANA DE QEMU: ");
+        mon_num((unsigned)pw); vga_putc('X'); mon_num((unsigned)ph); vga_puts(")");
+        k = 26 + (pw >= 1000 ? 4 : 3) + 1 + (ph >= 1000 ? 4 : 3) + 1;
+    } else if (i == NMODES + 1) {
+        vga_puts("EL DE LA BIOS (VBE, AL REINICIAR)");
+        k = 33;
+    } else {
+        mon_num(mon_modes[i - 1][0]); vga_putc('X'); mon_num(mon_modes[i - 1][1]);
+        k = (mon_modes[i - 1][0] >= 1000 ? 4 : 3) + 1 + (mon_modes[i - 1][1] >= 1000 ? 4 : 3);
+    }
+    for (; k < 36; k++) vga_putc(' ');
+    if (i == sel) vga_putc((char)146);
+    vga_puts("   ");
+}
+
+/* menu con flechas: devuelve la opcion (0 = AUTO, 1..NMODES, NMODES+1 = BIOS) o -1 */
+static int mon_menu(void)
+{
+    int n = NMODES + 2, sel = 0, i, pw, ph, c;
+    vgpu_pref(&pw, &ph);
+    for (i = 0; i < NMODES; i++)
+        if (vga_width() == mon_modes[i][0] && vga_height() == mon_modes[i][1]) sel = i + 1;
+    vga_puts("\nRESOLUCION   (FLECHAS ARRIBA/ABAJO + ENTER, ESC = DEJARLA)\n\n");
+    for (i = 0; i < n; i++) { mon_line(i, sel, pw, ph); vga_putc('\n'); }
+    kbd_esc();
+    for (;;) {
+        c = kbd_inkey();
+        if (kbd_esc()) return -1;
+        if (c == '\n' || c == '\r') return sel;
+        if (c == 145 || c == 17 || c == 157 || c == 29) {
+            sel = (c == 145 || c == 157) ? (sel + n - 1) % n : (sel + 1) % n;
+            for (i = 0; i < n; i++) vga_putc((char)145);
+            for (i = 0; i < n; i++) { vga_putc('\r'); mon_line(i, sel, pw, ph); vga_putc((char)17); }
+            continue;
+        }
+        if (!c) delay_ms(10);
+    }
+}
+
+/* comando MONITOR: sin argumento el menu; MONITOR 1920,1080 (o 1920X1080), MONITOR AUTO, MONITOR BIOS.
+ * Se guarda en el disco y se aplica al arrancar. Solo en la consola (el escritorio usa la pantalla). */
+int plat_monitor(const char *arg)
+{
+    int w = 0, h = 0, r;
+    while (*arg == ' ') arg++;
+    if (vga_gui_active()) {
+        vga_puts("MONITOR: SAL DEL ESCRITORIO PRIMERO (SALIR) Y ESCRIBELO EN LA CONSOLA\n");
+        return 0;
+    }
+    if (!*arg) {
+        mon_status();
+        if (!vgpu_present()) {
+            vga_puts("NO HAY VIRTIO-GPU: LA RESOLUCION LA ELIGE LA BIOS (VBE). EN QEMU USA -vga virtio\n");
+            return 0;
+        }
+        r = mon_menu();
+        if (r < 0) return 0;
+        if (r == 0) { w = 1; h = 1; }
+        else if (r <= NMODES) { w = mon_modes[r - 1][0]; h = mon_modes[r - 1][1]; }
+    } else if ((arg[0] & ~32) == 'A') { w = 1; h = 1; }
+    else if ((arg[0] & ~32) == 'B' || (arg[0] & ~32) == 'V') { w = 0; h = 0; }
+    else {
+        while (*arg >= '0' && *arg <= '9') w = w * 10 + *arg++ - '0';
+        while (*arg == ' ' || *arg == ',' || *arg == 'X' || *arg == 'x') arg++;
+        while (*arg >= '0' && *arg <= '9') h = h * 10 + *arg++ - '0';
+        if (w < 320 || h < 200 || w > 7680 || h > 4320) return -1;
+    }
+    if (w && !vgpu_present()) {
+        vga_puts("NO HAY VIRTIO-GPU: LA RESOLUCION LA ELIGE LA BIOS (VBE). EN QEMU USA -vga virtio\n");
+        return 0;
+    }
+    if (w) {
+        r = monitor_apply(w, h);
+        if (r) {
+            vga_puts(r == -2 ? "MONITOR: NO HAY RAM PARA ESA PANTALLA\n" : "MONITOR: QEMU NO ACEPTO ESA RESOLUCION\n");
+            return 0;
+        }
+    }
+    cfg_mw = w; cfg_mh = h;
+    mon_status();
+    if (!w) vga_puts("(AL REINICIAR VUELVE EL MODO DE LA BIOS)\n");
+    if (keyb_save(kbd_get_layout()))
+        vga_puts("(NO SE PUDO GUARDAR EN EL DISCO)\n");
+    return 0;
 }
 
 /* comando LETRA de BASIC: LETRA (ver el tamano), LETRA 1..4, LETRA 0 = automatico. Se guarda en el disco. */

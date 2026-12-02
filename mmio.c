@@ -9,20 +9,20 @@
 
 #define PDPT ((volatile u64 *)0x71000)
 
-static u64 extra_pd[4][512] __attribute__((aligned(4096)));
+static u64 extra_pd[8][512] __attribute__((aligned(4096)));
 static int nextra;
 
 void *map_mmio(u64 phys, u32 size)
 {
     u64 first = phys >> 21, last = (phys + size - 1) >> 21, p;
 
-    if (phys + size > 0x100000000ULL || !size)
+    if (phys + size > 0x8000000000ULL || !size)     /* hasta 512 GB (un PDPT); QEMU pone algunos BAR de 64 bits sobre 4 GB */
         return NULL;
     for (p = first; p <= last; p++) {
         u64 gb = p >> 9, idx = p & 511;
         volatile u64 *pd;
         if (!(PDPT[gb] & 1)) {
-            if (nextra >= 4)
+            if (nextra >= 8)
                 return NULL;
             pd = extra_pd[nextra++];
             PDPT[gb] = (u64)(unsigned long)pd | 3;

@@ -1770,7 +1770,7 @@ static void st_help(void)
     puts_("SOUND KICK|SNARE,HZ,MS  HIHAT,MS  OFF\n");
     puts_("SOUND DRUMKIT,HZ,KIT(0-3),MS  SNDWAIT\n");
     puts_("CDTOC CDPLAY [N] CDSTOP CDEJECT CDSTAT\n");
-    puts_("DESKTOP  YAAI  BASHTERM  TINYCORE  NET  BN  BNM  PKG  FORO  IA  KEYB  LETRA  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  LOAD \"\" = PONG\n");
+    puts_("DESKTOP  YAAI  BASHTERM  TINYCORE  NET  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  LOAD \"\" = PONG\n");
     puts_("LOCATE COL,ROW  (TEXT CURSOR)\n");
     puts_("UNIX = LS CAT RM CLEAR MAN... (ATAJOS PARA LINUX)\n");
     puts_("PCI = LIST PCI DEVICES\n");
@@ -2137,6 +2137,17 @@ static void exec_statement(void)
         if (!err) plat_stall(n < 0 ? 0 : n > 60 ? 60 : n);
     } else if (kw("LAG")) {
         plat_lag();
+    } else if (kw("MONITOR")) {
+        char a[16];
+        int n = 0;
+        skip_ws();
+        while (*tp && *tp != ':' && n < 15)
+            a[n++] = *tp++;
+        while (*tp && *tp != ':')
+            tp++;
+        a[n] = 0;
+        if (plat_monitor(a) < 0)
+            fail("USE MONITOR, MONITOR 1920,1080, MONITOR AUTO O MONITOR BIOS");
     } else if (kw("LETRA") || kw("FONT")) {
         char a[8];
         int n = 0;

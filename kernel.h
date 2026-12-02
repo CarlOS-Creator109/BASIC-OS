@@ -230,6 +230,12 @@ u32 pci_read32(int bus, int dev, int fn, int off);
 void pci_write32(int bus, int dev, int fn, int off, u32 v);
 int pci_find(int class, int sub, int prog, int nth, int *bus, int *dev, int *fn);
 void *map_mmio(u64 phys, u32 size);   /* mmio.c */
+/* vgpu.c: virtio-gpu (QEMU -vga virtio): cualquier resolucion */
+int  vgpu_present(void);
+int  vgpu_active(void);
+void vgpu_pref(int *w, int *h);                 /* lo que pide la ventana de QEMU */
+void vgpu_tick(void);                           /* irq.c, cada ms */
+int  vgpu_set_mode(int w, int h);               /* 0 = bien, -1 no hay, -2 sin RAM, -3 no se pudo */
 void delay_ms(int ms);                /* kernel.c */
 void plat_sleep(int ms);
 void usb_probe(void);

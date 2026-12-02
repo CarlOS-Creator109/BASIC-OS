@@ -127,7 +127,7 @@ void sysinfo_print(void)
         putu((u64)vga_height());
         vga_puts(", ");
         putu((u64)vga_bpp());
-        vga_puts("-BIT COLOR\n");
+        vga_puts(vgpu_active() ? "-BIT COLOR (VIRTIO-GPU)\n" : "-BIT COLOR\n");
     } else {
         vga_puts("VGA TEXT 80X25\n");
     }

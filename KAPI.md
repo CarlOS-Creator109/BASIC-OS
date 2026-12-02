@@ -236,6 +236,14 @@ En una tarea que no es la 0, BN ya no llama a `K->poll` mientras espera paquetes
 el escritorio no corre dentro de la tarea ni le roba teclas. El cursor del escritorio sobre el hueco de video ya no
 deja rastro (el kernel guarda lo que tapa).
 
+**Resolucion con virtio-gpu (QEMU `-vga virtio`):** comando `MONITOR` en la consola: sin argumento abre un menu
+con flechas; tambien `MONITOR 1920,1080`, `MONITOR AUTO` (lo que pide la ventana de QEMU; con
+`-device virtio-vga,xres=1920,yres=1080` en vez de `-vga virtio` se elige ese tamano) y `MONITOR BIOS` (volver a VBE
+al reiniciar). Se guarda en el sector de ajustes y se aplica al arrancar. El driver (`vgpu.c`) presta un banco de RAM
+("VIDEO") como imagen y el reloj se la manda a QEMU 40 veces por segundo: para los programas `bootinfo->fb` sigue
+siendo un framebuffer normal de 32 bits (DOOM, NetSurf, MPLAY no cambian). Con `LETRA 1` el escritorio usa la pantalla
+entera hasta 2048 de ancho logico. Sin virtio-gpu (PC de verdad) la resolucion la sigue eligiendo la BIOS.
+
 **BN desde un programa:** `"@bnm raw 0x<direccion de struct bnraw>"` en `K->args` y `K->exec("BN.APP")` (ver
 `tools/bn/bnraw.h`). BN deja la respuesta completa en tu buffer sin imprimir nada, y guarda en la estructura la IP del
 DHCP, la MAC del gateway y el banco donde dejó la tarjeta andando: si los vuelves a pasar, la siguiente petición tarda
