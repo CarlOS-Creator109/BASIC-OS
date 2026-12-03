@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" alt="BASIC-OS" width="200"></p>
+
 # PC BASIC
 
 Un sistema operativo de **64 bits** (modo largo x86-64) sin base existente -- sin Linux,

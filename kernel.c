@@ -62,6 +62,7 @@ static void sleep_ms(int ms, int use_esc)
     if (irq_active()) {                       /* con reloj: la CPU duerme entre milisegundos */
         u64 end = irq_ticks + (u64)(unsigned)ms;
         while ((long long)(irq_ticks - end) < 0) {
+            vga_splash_tick();                /* la bandera sigue ondeando mientras algo espera */
             audio_service();
             if (use_esc && kbd_esc()) {
                 kbd_esc_again();
@@ -272,7 +273,7 @@ const struct kapi kernel_api = {
     basic_do, basic_eval, vga_col,
     fb_overlay, ram_api, task_api, api_fsop,
     fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again,
-    bin_api
+    bin_api, fb_cursor_shape
 };
 
 static int is_gui(const char *n)
@@ -823,7 +824,6 @@ void kmain(void)
 {
     char line[128];
 
-    int i;
 
     ram_init();
     *(volatile u32 *)0xB2F0000ul = 0;           /* sys/binwin.h: tras un reinicio en caliente la RAM conserva el aviso */
@@ -837,14 +837,12 @@ void kmain(void)
     sysinfo_print();
     vga_splash(45, "CARGANDO BASIC");
     basic_init();
-    for (i = 50; i <= 100; i += 2) {
-        vga_splash(i, i < 80 ? "PREPARANDO SISTEMA" : "LISTO");
-        delay_ms(25);
-    }
-    delay_ms(300);
+    vga_splash(100, "LISTO");
+    vga_splash_wait(3600);                  /* que se vea la bandera y se alcancen a leer los mensajes (una tecla la salta) */
     vga_splash_end();
     keyb_boot();
     basic_banner();
+    audio_tune_boot();                      /* tonada de bienvenida al llegar a la terminal */
 
     for (;;) {
         kbd_readline(line, sizeof line);

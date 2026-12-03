@@ -114,3 +114,4 @@ Cadena de Render: hoja (P-256) <- WE1 (P-256) <- **GTS Root R4** (P-384), con fi
 - Opcionales: suavizado/scanlines en Doom, reproductor de video (`PLAY.APP`), volumen separado musica/efectos, prueba con DOOM2.WAD.
 
 - **KAPI v13 / .BIN reubicables:** los programas de la tienda cargan en RAM dinámica (`K->binload`, `binload.c`, `tools/mkreloc`); se pueden abrir varios a la vez y cerrar liberando sus bancos.
+- **Pantalla de arranque nueva:** la B de BASIC-OS ondeando como bandera sobre fondo negro, con los creditos y mensajes que rotan. Dura al menos 3.6 s y una tecla la salta (`vga_splash_wait` en `kernel.c`, mensajes en la tabla `spl_msgs` de `vga.c`). El logo vive en `docs/logo.png` y, comprimido, en `splash_logo.h`.

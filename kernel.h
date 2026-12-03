@@ -68,6 +68,8 @@ void vga_init(void);
 void vga_clear(void);
 void vga_splash(int pct, const char *msg);
 void vga_splash_end(void);
+void vga_splash_tick(void);              /* repinta un cuadro de la bandera (si ya pasaron 40 ms) */
+void vga_splash_wait(int min_ms);        /* mantiene la pantalla de carga al menos min_ms; una tecla la salta */
 int vga_vid(int op, const unsigned char *chars, int w, int h);
 void vga_putc(char c);
 void vga_puts(const char *s);
@@ -140,6 +142,7 @@ void  fb_present(int x, int y, int w, int h);
 int   fb_overlay(int op, int *r);
 void  fb_cursor_show(int show);
 void  fb_cursor_move(int x, int y);
+void  fb_cursor_shape(int shape);
 
 /* bios.c: INT 13h desde modo largo */
 struct bregs { u16 ax, bx, cx, dx, si; };

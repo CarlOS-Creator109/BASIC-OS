@@ -313,41 +313,17 @@ void vga_clear(void)
 }
 
 
-/* ---- pantalla de carga "BOS. BASIC OS": gabinete de torre de PC beige amarillento ---- */
+/* ---- pantalla de carga "BOS - BASIC OS": la B de BASIC-OS ondeando como una bandera sobre fondo negro, y debajo
+ * los creditos y unos mensajes que van cambiando mientras el sistema arranca ---- */
+#include "splash_logo.h"
+#define SPL_RAM_ALLOC 0                     /* = RAM_ALLOC / RAM_FREE de kapi.h (no se incluye aqui: choca con los macros de esta unidad) */
+#define SPL_RAM_FREE  1
 
 static void sp_rect(int x, int y, int w, int h, int r, int g, int b)
 {
     if (w <= 0 || h <= 0)
         return;
     fill_rect((u32)x, (u32)y, (u32)w, (u32)h, rgb((u8)r, (u8)g, (u8)b));
-}
-
-static void sp_screw(int cx, int cy, int rad, int cross)
-{
-    int x, y;
-    for (y = -rad; y <= rad; y++)
-        for (x = -rad; x <= rad; x++) {
-            int d = x * x + y * y;
-            if (d > rad * rad)
-                continue;
-            if (d > (rad - 1) * (rad - 1))
-                sp_rect(cx + x, cy + y, 1, 1, 90, 82, 60);                 /* aro oscuro */
-            else if (x + y < -rad / 2)
-                sp_rect(cx + x, cy + y, 1, 1, 214, 214, 218);              /* brillo */
-            else
-                sp_rect(cx + x, cy + y, 1, 1, 160, 160, 166);
-        }
-    sp_rect(cx - rad + 2, cy - 1, 2 * rad - 3, 2, 60, 56, 50);              /* ranura */
-    if (cross)
-        sp_rect(cx - 1, cy - rad + 2, 2, 2 * rad - 3, 60, 56, 50);
-}
-
-static void sp_plate(int x, int y, int w, int h, int u)
-{
-    sp_rect(x, y, w, h, 96, 96, 102);
-    sp_rect(x + u, y + u, w - 2 * u, h - 2 * u, 168, 168, 174);
-    sp_rect(x + u, y + u, w - 2 * u, u, 214, 214, 220);
-    sp_rect(x + u, y + h - 2 * u, w - 2 * u, u, 120, 120, 126);
 }
 
 static void sp_text(int x, int y, const char *t, int s, int r, int g, int b)
@@ -364,82 +340,181 @@ static void sp_text(int x, int y, const char *t, int s, int r, int g, int b)
 
 static int sp_len(const char *t) { int n = 0; while (t[n]) n++; return n; }
 
+#define SPL_MAXD 1400
+static u8 *spl_img;                                 /* el logo descomprimido: una clase (0..2) por pixel, en un banco de RAM */
+static u32 spl_t0, spl_last;
+static int spl_x0, spl_y0, spl_d, spl_a, spl_msgy, spl_msgx, spl_bs;
+static s16 spl_dy[SPL_MAXD];
+static u32 spl_col[SPL_MAXD][3];
+
+/* mensajes que rotan (cada uno con sus puntos que van creciendo) */
+static const char *const spl_msgs[] = {
+    "Booting",
+    "BASIC-OS es un sistema creado en 2 semanas",
+    "hay comandos que con HELP no podrias ver",
+    "si el sistema fuese un CD, lo seguirias usando?",
+    "cuando tu utilizas el sistema tu dispositivo dice \"IMBOS\" en la red",
+};
+#define SPL_NMSG ((int)(sizeof spl_msgs / sizeof spl_msgs[0]))
+#define SPL_MSG_MS 1100
+
+static int spl_sin(int a)                           /* a en 0..255 = una vuelta; devuelve -127..127 */
+{
+    int i = a & 63, q = (a >> 6) & 3;
+    int v = (q & 1) ? spl_sinq[64 - i] : spl_sinq[i];
+    return q >= 2 ? -v : v;
+}
+
+static void spl_wrap(const char *t, int x, int y, int ncols, int s)
+{
+    int n = sp_len(t), pos = 0;
+    while (pos < n) {
+        int len = n - pos > ncols ? ncols : n - pos, k;
+        if (pos + len < n) {                        /* cortar en un espacio */
+            for (k = len; k > 0 && t[pos + k] != ' '; k--)
+                ;
+            if (k > 0) len = k;
+        }
+        {
+            char line[200];
+            int i;
+            for (i = 0; i < len && i < 199; i++) line[i] = t[pos + i];
+            line[i] = 0;
+            sp_text(x, y, line, s, 108, 86, 214);
+        }
+        pos += len;
+        while (pos < n && t[pos] == ' ') pos++;
+        y += 16 * s;
+    }
+}
+
+static void spl_decode(void)
+{
+    int n = 0, i, k = 0;
+    if (spl_img)
+        return;
+    spl_img = (u8 *)(unsigned long)ram_api(SPL_RAM_ALLOC, 0, 1, "SPLASH");
+    if (!spl_img)
+        return;
+    for (i = 0; i < SPL_N && n < SPL_W * SPL_H; i++) {
+        int c = spl_rle[i] >> 6, run = spl_rle[i] & 63;
+        for (k = 0; k < run && n < SPL_W * SPL_H; k++)
+            spl_img[n++] = (u8)c;
+    }
+}
+
+/* un cuadro de la bandera: cada columna sube o baja segun una onda que crece desde el asta (a la izquierda) y se
+ * oscurece o aclara con la pendiente, como tela */
+static void spl_frame(u32 t)
+{
+    int D = spl_d, A = spl_a, x, yy;
+    u32 bytes = bpp / 8, black = rgb(0, 0, 0);
+    u32 scale = (u32)(((u64)SPL_H << 16) / (u32)D), xs;
+    int phase = (int)((t * 256u / 1800u) & 255u);
+
+    for (x = 0; x < D; x++) {
+        int ramp = x * 256 / D;
+        int ang = ((x * 320 / D) - phase) & 255;
+        int s = spl_sin(ang), sh = spl_sin((ang + 64) & 255), f, k;
+        spl_dy[x] = (s16)(A * ramp / 256 * s / 127);
+        f = 256 + 56 * ramp / 256 * sh / 127;
+        for (k = 0; k < 3; k++) {
+            int r = spl_pal[k][0] * f / 256, g = spl_pal[k][1] * f / 256, b = spl_pal[k][2] * f / 256;
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (b > 255) b = 255;
+            spl_col[x][k] = rgb((u8)r, (u8)g, (u8)b);
+        }
+    }
+    xs = (u32)(((u64)SPL_W << 16) / (u32)D);
+    vgpu_dirty(spl_x0, spl_y0 - A, D, D + 2 * A);
+    for (yy = -A; yy < D + A; yy++) {
+        u8 *drow = (u8 *)fb + (u32)(spl_y0 + yy) * pitch + (u32)spl_x0 * bytes;
+        for (x = 0; x < D; x++) {
+            int sy = (int)(((u32)(yy - spl_dy[x]) * scale) >> 16);
+            u32 v = black;
+            if (yy - spl_dy[x] >= 0 && yy - spl_dy[x] < D && sy < SPL_H)
+                v = spl_col[x][spl_img[sy * SPL_W + (int)(((u32)x * xs) >> 16)]];
+            if (bytes == 4) ((volatile u32 *)drow)[x] = v;
+            else px_put((volatile u8 *)drow + x * bytes, v);
+        }
+    }
+}
+
+static void spl_msg_line(u32 t)
+{
+    int idx = (int)((t / SPL_MSG_MS) % SPL_NMSG);
+    int dots = (int)((t % SPL_MSG_MS) * 40 / SPL_MSG_MS);
+    char line[160];
+    int n = 0, i;
+    for (i = 0; spl_msgs[idx][i] && n < 100; i++) line[n++] = spl_msgs[idx][i];
+    for (i = 0; i < dots && n < 150; i++) line[n++] = '.';
+    line[n] = 0;
+    sp_rect(spl_msgx, spl_msgy, scr_w - 2 * spl_msgx, 16 * spl_bs, 0, 0, 0);
+    sp_text(spl_msgx, spl_msgy, line, spl_bs, 108, 86, 214);
+}
+
+void vga_splash_tick(void)
+{
+    u32 now = plat_ms_now();
+    if (!splash_on || !spl_img)
+        return;
+    if (now - spl_last < 40)
+        return;
+    spl_last = now;
+    spl_frame(now - spl_t0);
+    spl_msg_line(now - spl_t0);
+}
+
 void vga_splash(int pct, const char *msg)
 {
     int W = (int)scr_w, H = (int)scr_h;
-    int u = H / 360 < 1 ? 1 : H / 360;
-    int bw = W * 6 / 10, bh = 14 * u, bx = (W - bw) / 2, by = H * 62 / 100;
-    int i, n, ts = 3 * u, tw, px, py;
+    int bs = H / 500 < 1 ? 1 : H / 500, ts = H / 190 < 2 ? 2 : H / 190, tw, ccols;
+    const char *credits =
+        "BASIC OS - Cosmos. GPLv2 or later, BOS es una recreacion de el sistema de las C64 que por puro accidente "
+        "termino siendo esto, agradecemos a: \"Nomura\" - El primer seguidor del proyecto en la comunidad de fcuba.net, "
+        "\"Carlos J.\" Creador del proyecto, y al equipo de GNU Public License (GPL) por la licencia del sistema. Muchas Gracias";
+    int ptop;
 
+    (void)pct; (void)msg;
     if (!gfx)
         return;
     splash_on = 1;
     if (!splash_init) {
         splash_init = 1;
-        sp_rect(0, 0, W, H, 218, 208, 164);                                  /* chapa beige */
-        sp_rect(0, 0, W, 5 * u, 238, 230, 192);                              /* biseles del marco */
-        sp_rect(0, 0, 5 * u, H, 238, 230, 192);
-        sp_rect(0, H - 5 * u, W, 5 * u, 160, 150, 108);
-        sp_rect(W - 5 * u, 0, 5 * u, H, 160, 150, 108);
-        sp_rect(8 * u, 8 * u, W - 16 * u, u, 176, 166, 124);                 /* panel interior */
-        sp_rect(8 * u, H - 9 * u, W - 16 * u, u, 176, 166, 124);
-        sp_rect(8 * u, 8 * u, u, H - 16 * u, 176, 166, 124);
-        sp_rect(W - 9 * u, 8 * u, u, H - 16 * u, 176, 166, 124);
-
-        sp_screw(16 * u, 16 * u, 5 * u, 1);                                  /* tornillos de esquina */
-        sp_screw(W - 16 * u, 16 * u, 5 * u, 0);
-        sp_screw(16 * u, H - 16 * u, 5 * u, 0);
-        sp_screw(W - 16 * u, H - 16 * u, 5 * u, 1);
-
-        for (i = 0; i < 9; i++)                                              /* rejilla de ventilacion */
-            sp_rect(W / 2 - 40 * u, 14 * u + i * 4 * u, 80 * u, 2 * u, 120, 110, 80);
-
-        sp_plate(10 * u, H / 2 - 30 * u, 14 * u, 60 * u, u);                 /* chapas laterales */
-        sp_screw(17 * u, H / 2 - 20 * u, 3 * u, 1);
-        sp_screw(17 * u, H / 2 + 20 * u, 3 * u, 0);
-        sp_plate(W - 24 * u, H / 2 - 30 * u, 14 * u, 60 * u, u);
-        sp_screw(W - 17 * u, H / 2 - 20 * u, 3 * u, 0);
-        sp_screw(W - 17 * u, H / 2 + 20 * u, 3 * u, 1);
-
-        sp_rect(W - 90 * u, H - 40 * u, 66 * u, 20 * u, 150, 140, 100);      /* bahia de disquete */
-        sp_rect(W - 88 * u, H - 38 * u, 62 * u, 16 * u, 200, 190, 148);
-        sp_rect(W - 82 * u, H - 32 * u, 40 * u, 3 * u, 40, 36, 30);
-        sp_rect(W - 34 * u, H - 32 * u, 4 * u, 3 * u, 60, 200, 60);           /* LED */
-        sp_plate(24 * u, H - 36 * u, 40 * u, 12 * u, u);                     /* chapa con remaches */
-        sp_screw(30 * u, H - 30 * u, 2 * u, 0);
-        sp_screw(58 * u, H - 30 * u, 2 * u, 1);
-
-        tw = 13 * 8 * ts;                                                    /* titulo */
-        px = (W - tw) / 2;
-        py = H * 28 / 100;
-        sp_text(px + u * 2, py + u * 2, "BOS. BASIC OS", ts, 246, 240, 214);
-        sp_text(px, py, "BOS. BASIC OS", ts, 74, 58, 36);
-        n = sp_len("PC BASIC " PCB_VERSION " (" BITS_STR ")");
-        sp_text((W - n * 8 * u) / 2, py + 16 * ts + 6 * u, "PC BASIC " PCB_VERSION " (" BITS_STR ")", u, 110, 96, 64);
-
-        sp_plate(bx - 16 * u, by - 8 * u, bw + 32 * u, bh + 16 * u, u);      /* marco de la barra */
-        sp_screw(bx - 8 * u, by + bh / 2, 3 * u, 1);
-        sp_screw(bx + bw + 8 * u, by + bh / 2, 3 * u, 0);
-        sp_rect(bx - 2 * u, by - 2 * u, bw + 4 * u, bh + 4 * u, 70, 62, 44);
-        sp_rect(bx, by, bw, bh, 236, 230, 204);
+        spl_decode();
+        sp_rect(0, 0, W, H, 0, 0, 0);
+        spl_bs = bs;
+        spl_d = H * 52 / 100;
+        if (spl_d > SPL_MAXD) spl_d = SPL_MAXD;
+        spl_a = spl_d / 25;
+        spl_x0 = (W - spl_d) / 2;
+        spl_y0 = H * 21 / 100;
+        tw = sp_len("BOS  - BASIC OS") * 8 * ts;
+        sp_text((W - tw) / 2, H * 3 / 100, "BOS  - BASIC OS", ts, 109, 88, 214);
+        spl_msgx = 12 * bs;
+        ccols = (W - 2 * spl_msgx) / (8 * bs);
+        ptop = spl_y0 + spl_d + spl_a + 12 * bs;
+        spl_msgy = H - 28 * bs;
+        if (ptop + 16 * bs * ((sp_len(credits) / (ccols > 1 ? ccols : 1)) + 2) < spl_msgy)   /* si cabe */
+            spl_wrap(credits, spl_msgx, ptop, ccols, bs);
+        spl_t0 = plat_ms_now();
+        spl_last = 0;
     }
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    n = (bw - 2 * u) / (8 * u);                                              /* segmentos */
-    for (i = 0; i < n * pct / 100; i++)
-        sp_rect(bx + u + i * 8 * u, by + 2 * u, 6 * u, bh - 4 * u, 52, 64, 96);
-    if (msg) {
-        char num[8];
-        int k = 0, v = pct;
-        sp_rect(bx - 16 * u, by + bh + 12 * u, bw + 32 * u, 18 * u, 218, 208, 164);
-        sp_text(bx, by + bh + 14 * u, msg, u, 90, 76, 48);
-        if (v >= 100) num[k++] = '1', num[k++] = '0', num[k++] = '0';
-        else {
-            if (v >= 10) num[k++] = (char)('0' + v / 10);
-            num[k++] = (char)('0' + v % 10);
-        }
-        num[k++] = '%'; num[k] = 0;
-        sp_text(bx + bw - k * 8 * u, by + bh + 14 * u, num, u, 90, 76, 48);
+    if (spl_img)
+        vga_splash_tick();
+}
+
+/* deja la pantalla de carga al menos min_ms (la bandera ondea y se leen los mensajes); una tecla la salta */
+void vga_splash_wait(int min_ms)
+{
+    if (!splash_on)
+        return;
+    while (plat_ms_now() - spl_t0 < (u32)min_ms) {
+        vga_splash_tick();
+        if (kbd_inkey())
+            break;
+        __asm__ volatile("hlt");
     }
 }
 
@@ -449,6 +524,10 @@ void vga_splash_end(void)
         return;
     splash_on = 0;
     splash_init = 0;
+    if (spl_img) {
+        ram_api(SPL_RAM_FREE, (u64)(unsigned long)spl_img, 0, 0);
+        spl_img = 0;
+    }
     paint_border();
     repaint_all();
     refresh();
