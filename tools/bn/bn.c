@@ -678,6 +678,68 @@ static int tcp_connect(u32 ip, u16 port)
     }
     return 1;
 }
+
+/* ---- barra de progreso: "Bajando [#######.........] 45%  120/266 KB" ----
+ * El ancho sale de las columnas de la consola de ese momento (cambia con LETRA y con la resolucion). Solo se dibuja
+ * en transferencias de >= 32 KB (la lista del hub son unos pocos KB) y nunca en modo raw (la pantalla es del programa). */
+#define BAR_MIN 32768u
+static u32 bar_last, bar_shown;
+static void bar(const char *label, u32 done, u32 total, int final)
+{
+    int cols = 80, rows = 25, w, fill, i, pct, k = 0;
+    char line[200];
+    u32 now;
+    if (quiet) return;
+    if (total && total < BAR_MIN) return;
+    now = K->ms();
+    if (!final && !(total && done >= total) && bar_shown && now - bar_last < 150) return;     /* ~6 repintados por segundo bastan */
+    bar_last = now; bar_shown = 1;
+    if (K->ver >= 12 && K->con_size) K->con_size(&cols, &rows);
+    if (cols < 20) cols = 20;
+    if (cols > 190) cols = 190;
+    { const char *l = label; line[k++] = '\r'; while (*l && k < 14) line[k++] = *l++; line[k++] = ' '; }
+    if (total) {
+        int fixed = k + 2 + 5 + 14;                              /* [ ]  100%  nnnn/nnnn KB */
+        w = cols - fixed - 1;
+        if (w < 8) w = 8;
+        pct = (int)((unsigned long long)done * 100 / total);
+        if (pct > 100) pct = 100;
+        fill = (int)((unsigned long long)done * (unsigned)w / total);
+        if (fill > w) fill = w;
+        line[k++] = '[';
+        for (i = 0; i < w; i++) line[k++] = i < fill ? '#' : (char)0xFA;   /* 0xFA = punto medio en CP437 */
+        line[k++] = ']';
+        line[k++] = ' ';
+        if (pct >= 100) line[k++] = '1', line[k++] = '0', line[k++] = '0';
+        else { if (pct >= 10) line[k++] = (char)('0' + pct / 10); else line[k++] = ' '; line[k++] = (char)('0' + pct % 10); }
+        line[k++] = '%'; line[k++] = ' ';
+    }
+    { char t[24]; int n = 0, j; u32 kb = done >> 10, tk = total >> 10;
+      char r[12]; int m = 0; if (!kb) r[m++] = '0'; while (kb) { r[m++] = (char)('0' + kb % 10); kb /= 10; } while (m) t[n++] = r[--m];
+      if (total) { t[n++] = '/'; if (!tk) r[m++] = '0'; while (tk) { r[m++] = (char)('0' + tk % 10); tk /= 10; } while (m) t[n++] = r[--m]; }
+      t[n++] = ' '; t[n++] = 'K'; t[n++] = 'B';
+      for (j = 0; j < n && k < 198; j++) line[k++] = t[j]; }
+    line[k] = 0;
+    K->print(line);
+    if (final) K->print("\n");
+}
+static void bar_end(void) { if (bar_shown) { K->print("\n"); bar_shown = 0; } }
+/* Content-Length de lo ya recibido en httpbuf (0 si aun no llego la cabecera o no la hay) y donde empieza el cuerpo */
+static u32 hdr_total(int got)
+{
+    int i, hs = -1;
+    for (i = 0; i + 3 < got && i < 4096; i++)
+        if (httpbuf[i] == '\r' && httpbuf[i+1] == '\n' && httpbuf[i+2] == '\r' && httpbuf[i+3] == '\n') { hs = i + 4; break; }
+    if (hs < 0) return 0;
+    for (i = 0; i + 16 < hs; i++) {
+        static const char *k = "content-length:"; int j = 0;
+        while (k[j] && ((httpbuf[i + j] | 0x20) == k[j])) j++;
+        if (!k[j]) { u32 v = 0; i += j; while (i < hs && httpbuf[i] == ' ') i++;
+                     while (i < hs && httpbuf[i] >= '0' && httpbuf[i] <= '9') v = v * 10 + (u32)(httpbuf[i++] - '0');
+                     return v + (u32)hs; }
+    }
+    return 0;
+}
 static int tcp_send(const u8 *data, int n)
 {
     int sl;
@@ -702,6 +764,7 @@ static int tcp_recv(u8 *out, int max)
             memcpy(out + got, tcpseg + thl, dn);
             got += dn; t_rcv += (sl - thl);
             tcp_out(0x10, 0, 0, 0);                 /* ACK */
+            if (out == httpbuf) bar("Bajando", (u32)got, hdr_total(got), 0);
         } else if (dn > 0) {
             tcp_out(0x10, 0, 0, 0);                 /* fuera de orden: re-ACK */
         }
@@ -883,9 +946,11 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
               int c = blen - off; if (c > 8192) c = 8192;
               if (tls_write(&tlsc, body + off, c)) { pr("BN: fallo al enviar el cuerpo (TLS)\n"); tcp_close(); return 1; }
               off += c;
+              bar("Subiendo", (u32)off, (u32)blen, 0);
           } }
+        bar_end();
         bodyn = 0;
-        for (;;) { int r = tls_read(&tlsc, httpbuf + bodyn, HTTPMAX - 1 - bodyn); if (r <= 0) break; bodyn += r; if (bodyn >= (int)HTTPMAX - 1) break; }
+        for (;;) { int r = tls_read(&tlsc, httpbuf + bodyn, HTTPMAX - 1 - bodyn); if (r <= 0) break; bodyn += r; bar("Bajando", (u32)bodyn, hdr_total(bodyn), 0); if (bodyn >= (int)HTTPMAX - 1) break; }
     } else {
         if (tcp_send((u8 *)req, rl)) { pr("BN: fallo al enviar\n"); tcp_close(); return 1; }
         { int off = 0;
@@ -893,9 +958,12 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
               int c = blen - off; if (c > 8192) c = 8192;
               if (tcp_send((u8 *)body + off, c)) { pr("BN: fallo al enviar el cuerpo\n"); tcp_close(); return 1; }
               off += c;
+              bar("Subiendo", (u32)off, (u32)blen, 0);
           } }
+        bar_end();
         bodyn = tcp_recv(httpbuf, HTTPMAX - 1);
     }
+    if (bar_shown) { u32 t = hdr_total(bodyn); bar("Bajando", (u32)bodyn, t ? t : (u32)bodyn, 1); bar_shown = 0; }
     tcp_close();
     if (bodyn <= 0) { pr("BN: sin respuesta\n"); return 1; }
     httpbuf[bodyn] = 0;
