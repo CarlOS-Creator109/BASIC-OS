@@ -130,6 +130,19 @@ void exc_handler(struct xframe *f)
     }
     if (f->rip >= 0x9000000ull && f->rip < 0xB000000ull)
         vga_puts("\n(EL FALLO FUE EN UN PROGRAMA DE LA TIENDA)");
+    else if (f->rip >= 0xB000000ull && f->rip < 0x80000000ull) {
+        u64 st = 0;
+        const char *who = ram_owner(f->rip, &st);
+        if (who && *who) {                      /* .BIN reubicable: decir cual y su direccion "de enlace" para addr2line */
+            vga_puts("\n(EL FALLO FUE EN EL PROGRAMA ");
+            vga_puts(who);
+            vga_puts(", CARGADO EN ");
+            hex(b, st); vga_puts(b);
+            vga_puts("; PARA addr2line: ");
+            hex(b, f->rip - st + 0x9000000ull); vga_puts(b);
+            vga_puts(")");
+        }
+    }
     vga_puts("\n\nPULSA UNA TECLA PARA REINICIAR\n");
     fb_flush();
     vgpu_flush_now();                           /* con virtio-gpu la pantalla solo cambia si se la mandamos a QEMU */

@@ -271,7 +271,8 @@ const struct kapi kernel_api = {
     api_saved,
     basic_do, basic_eval, vga_col,
     fb_overlay, ram_api, task_api, api_fsop,
-    fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again
+    fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again,
+    bin_api
 };
 
 static int is_gui(const char *n)
@@ -333,6 +334,23 @@ int plat_runbin(const char *spec)
     int (*entry)(const struct kapi *);
     if (vga_gui_active())
         return MODERR_BUSY;
+    {   /* .BIN reubicable: a sus propios bancos, con el nombre del archivo */
+        unsigned long long o[3];
+        char own[12];
+        int i, k = 0;
+        for (i = 0; spec[i]; i++) if (spec[i] == '/' || spec[i] == ':') k = i + 1;
+        for (i = 0; spec[k + i] && spec[k + i] != '.' && i < 11; i++) own[i] = spec[k + i];
+        own[i] = 0;
+        r = (int)bin_api(0, spec, 0, 0, own, o);
+        if (r < 0)
+            return r;
+        if (r == 0) {
+            entry = (int (*)(const struct kapi *))(unsigned long)o[2];
+            r = entry(&kernel_api);
+            bin_api(1, 0, 0, 0, 0, o);          /* sus tareas y sus bancos se van con el */
+            return r == MOD_WINAPP ? MODERR_BADHDR : 0;
+        }
+    }
     n = fs_read(spec, (char *)(unsigned long)RB_BASE, (int)RB_MAX, &total);
     if (n < 0)
         return MODERR_NOFILE;

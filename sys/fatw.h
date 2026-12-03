@@ -72,6 +72,11 @@ static int fw_flush_fat(void)
 }
 static u32 clus_lba(u32 c) { return fw.data_lba + (c - 2) * fw.spc; }
 
+/* La marca del disco de BASIC-OS: un archivo en la raiz de la particion BFS. Se busca primero este, asi se
+ * encuentra la USB de arranque aunque la BIOS la ponga como HD1 o no la marque como de arranque. */
+#define PUNTER_FILE "THEPUNTER.TXT"
+#define PUNTER_SIG  "BASIC-OS File Punther"
+
 static void fw_init(void)
 {
     static u8 s0[512], bs[512];
@@ -85,12 +90,13 @@ static void fw_init(void)
     fw.ok = 0;
     /* Que disco usar: no basta la marca de arranque de la BIOS (en una PC con disco SATA propio, la USB
      * puede salir como HD1, o sin la marca). Se busca por contenido, en este orden:
+     *   0) el disco BFS que tenga /THEPUNTER.TXT con la firma "BASIC-OS File Punther" (la marca del sistema)
      *   1) el de arranque que ademas tenga una particion BFS
-     *   2) cualquier disco escribible con una particion BFS (el de BASIC-OS, este donde este)
+     *   2) cualquier disco escribible con una particion BFS
      *   3) el de arranque aunque no tenga BFS (la ruta de siempre: FAT16 de la BIOS) */
     {
         int pass;
-        for (pass = 1; pass <= 3 && !nd; pass++)
+        for (pass = 0; pass <= 3 && !nd; pass++)
             for (ndev = 0; ndev < 16 && !nd; ndev++) {
                 char line[64];
                 int k = 0, fl;
@@ -105,8 +111,24 @@ static void fw_init(void)
                 if (pass == 1 && !(fl & 1))
                     continue;
                 if (!K->blk(name, 0, 0, 1, s0) && s0[510] == 0x55 && s0[511] == 0xAA)
-                    for (i = 0; i < 4; i++)
-                        if (s0[0x1BE + 16 * i + 4] == 0xB0) { nd = 1; break; }
+                    for (i = 0; i < 4; i++) {
+                        if (s0[0x1BE + 16 * i + 4] != 0xB0) continue;
+                        if (pass == 0) {                     /* ademas tiene que estar la marca */
+                            char spec[40], mark[64];
+                            unsigned tot = 0;
+                            int q = 0, j, n;
+                            for (j = 0; name[j]; j++) spec[q++] = name[j];
+                            spec[q++] = '.'; spec[q++] = (char)('1' + i); spec[q++] = ':'; spec[q++] = '/';
+                            for (j = 0; PUNTER_FILE[j]; j++) spec[q++] = PUNTER_FILE[j];
+                            spec[q] = 0;
+                            n = K->read(spec, mark, (int)sizeof mark - 1, &tot);
+                            if (n < (int)sizeof PUNTER_SIG - 1) continue;
+                            for (j = 0; PUNTER_SIG[j] && mark[j] == PUNTER_SIG[j]; j++) ;
+                            if (PUNTER_SIG[j]) continue;
+                        }
+                        nd = 1;
+                        break;
+                    }
             }
     }
     if (!nd)

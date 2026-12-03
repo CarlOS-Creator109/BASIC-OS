@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 12
+#define KAPI_VER 13
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -215,6 +215,13 @@ struct kapi {
     void (*con_size)(int *cols, int *rows);
     /* v12: pide un BREAK como si se pulsara ESC (el escritorio lo usa al cerrar con la X una ventana que corre BASIC) */
     void (*esc_raise)(void);
+    /* v13: programas de la tienda REUBICABLES (binload.c): cada .BIN con tabla de reubicacion va a sus propios bancos.
+     *   op 0: carga spec (del disco) o buf/len (de memoria) con dueno owner -> out[0] = base, out[1] = bytes prestados,
+     *         out[2] = mod_main. Devuelve 0 listo, 1 = .BIN de los de antes (va a 0x9000000), <0 = MODERR_*
+     *   op 1: lo suelta: quita sus tareas y devuelve sus bancos (out[0] = base, out[1] = bytes)
+     *   op 2: su mod_main dio MOD_WINAPP: buf = la struct wapp de K->wm_take(), out = lo de op 0. Devuelve (como long) una
+     *         copia de la wapp para wm_publish/abrir la ventana; al cerrarla el kernel quita sus tareas y sus bancos solo */
+    long (*binload)(int op, const char *spec, const void *buf, unsigned len, const char *owner, unsigned long long *out);
 };
 
 /* codigos de retorno de mod_main */

@@ -561,6 +561,34 @@ static int launch(const char *name, u32 n)
         pr("PKG: no es un modulo de BASIC-OS valido para la tienda (debe enlazarse a 0x9000000)\n");
         return 0;
     }
+    if (K->ver >= 13 && K->binload) {               /* reubicable: a sus propios bancos; 0x9000000 queda libre */
+        unsigned long long mem[3];
+        char own[12];
+        int i, r;
+        for (i = 0; name[i] && name[i] != '.' && i < 11; i++) own[i] = name[i];
+        own[i] = 0;
+        r = (int)K->binload(0, 0, (const void *)(unsigned long)APP_BASE, n, own, mem);
+        if (r < 0) {
+            pr("PKG: no pude cargarlo (sin RAM o archivo danado).\n");
+            return 0;
+        }
+        if (r == 0) {
+            pr("Ejecutando "); pr(name); pr(" ...\n\n");
+            if (((int (*)(const struct kapi *))(unsigned long)mem[2])(K) == MOD_WINAPP) {
+                const struct wapp *a = K->wm_take();
+                const struct wapp *pub = a ? (const struct wapp *)(unsigned long)K->binload(2, 0, a, 0, 0, mem) : 0;
+                if (pub) {
+                    K->wm_publish(pub);
+                    win_opened = 1;
+                    pr("(PKG) "); pr(name); pr(" abre una ventana en el escritorio.\n");
+                    return 1;
+                }
+            }
+            K->binload(1, 0, 0, 0, 0, mem);
+            pr("\n(PKG) el programa termino.\n");
+            return 1;
+        }
+    }
     memset((void *)(unsigned long)(APP_BASE + n), 0, h->end - (APP_BASE + n));
     pr("Ejecutando "); pr(name); pr(" ...\n\n");
     entry = (int (*)(const struct kapi *))(unsigned long)h->entry;

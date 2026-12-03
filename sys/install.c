@@ -548,7 +548,7 @@ static int bfs_install(const char *tn, u32 tsect, u8 ptype, const char *fsname)
     pr("\nDando formato "); pr(fsname); pr(" ");
     mkspec(spec, sizeof spec, tn, "");
     spec[slen(spec) - 1] = 0;                       /* "HD1.1:" */
-    if ((r = K->fsop(FSOP_FORMAT, spec, "BASIC-OS", 0, 0))) { prnum((u32)-r); fail(" no pude dar formato"); return 0; }
+    if ((r = K->fsop(FSOP_FORMAT, spec, ptype == 0xB0 ? "Boot Disk BFS" : "BASIC-OS", 0, 0))) { prnum((u32)-r); fail(" no pude dar formato"); return 0; }
     pr("\nCopiando "); prnum(files_n); pr(" archivos ");
     for (i = 0; i < (u32)nfl; i++) {
         struct fl *f = &P_LIST[i];
@@ -558,6 +558,11 @@ static int bfs_install(const char *tn, u32 tsect, u8 ptype, const char *fsname)
         if (r) { pr("\n"); pr(spec); fail(r == -8 ? ": el disco se lleno" : ": no pude escribirlo"); return 0; }
         done += f->size;
         if (done >= next_dot) { pr("."); next_dot = done + 4ull * 1024 * 1024; }
+    }
+    if (ptype == 0xB0) {                            /* la marca del disco de BASIC-OS (ver sys/fatw.h) */
+        static const char punter[] = "BASIC-OS File Punther for Boot USB\n";
+        mkspec(spec, sizeof spec, tn, "THEPUNTER.TXT");
+        if (K->fsop(FSOP_WRITE, spec, punter, sizeof punter - 1, 0)) { pr("\n"); pr(spec); fail(": no pude escribirlo"); return 0; }
     }
     pr("\nComprobando ");
     for (i = 0; i < (u32)nfl; i++) {                /* releer cada archivo y compararlo con lo de la RAM */

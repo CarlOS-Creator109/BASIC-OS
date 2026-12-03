@@ -116,6 +116,11 @@ MODLD="ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segment
 mkdir -p store
 $MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W/nsres.o" "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
 objcopy -O binary "$W/netsurf.elf" store/NETSURF.BIN
+# segundo enlace a 0x19000000 -> BIN reubicable (carga en RAM dinamica, como los ELF)
+[ -x tools/mkreloc ] || gcc -O2 -Wall -o tools/mkreloc tools/mkreloc.c
+${MODLD/0x9000000/0x19000000} "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W/nsres.o" "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.hi.elf"
+objcopy -O binary "$W/netsurf.hi.elf" "$W/netsurf.hi"
+tools/mkreloc store/NETSURF.BIN "$W/netsurf.hi" store/NETSURF.BIN.new && mv store/NETSURF.BIN.new store/NETSURF.BIN
 
 rm -rf store/NETSURF                                # ya no hace falta: los recursos van dentro del .BIN
 

@@ -235,11 +235,22 @@ static int used_home;
 #define NEXT(b)   ((struct blk *)((char *)(b) + HDR + BSIZE(b)))
 #define PREV(b)   ((struct blk *)((char *)(b) - HDR - (b)->prev))
 
-/* Los programas de la tienda viven en el banco 0 (TIENDA, 0x9000000-0xB000000), que ya es suyo entero.
- * El primer heap es lo que sobra de ese banco tras el programa: un programa normal no gasta otro banco. */
-#define HOME_LO 0x9000000ul
-#define HOME_HI 0xB000000ul
+/* El programa vive en sus bancos: el banco TIENDA (0x9000000) si es de los de antes, o los que le presto el kernel si es
+ * reubicable (binload.c). El primer heap es lo que sobra de esos bancos tras el programa: uno normal no gasta otro. */
 extern char __mod_end[] __attribute__((weak));  /* lo define mod.ld; si no existe vale 0 */
+extern char __mod_base[] __attribute__((weak)); /* inicio del programa (mod.ld); se corrige al reubicar */
+
+/* las arenas que pedimos al sistema: se devuelven una por una al terminar (no RAM_FREEALL: puede haber otros
+ * programas con libc abiertos a la vez, cada uno con las suyas) */
+#define MAXARENA 128
+static unsigned long arenas[MAXARENA];
+static int narenas;
+static void arena_forget(unsigned long a)
+{
+    int i;
+    for (i = 0; i < narenas; i++)
+        if (arenas[i] == a) { arenas[i] = arenas[--narenas]; return; }
+}
 
 static int bin_of(size_t n) { int b = 63 - __builtin_clzll((unsigned long long)n); return b >= NBINS ? NBINS - 1 : b; }
 
@@ -276,16 +287,19 @@ static int new_arena(size_t need)
     size_t nb;
     if (!used_home) {
         unsigned long lo = ((unsigned long)__mod_end + 15) & ~15ul;
+        unsigned long home_lo = __mod_base ? (unsigned long)__mod_base : 0x9000000ul;
+        unsigned long home_hi = home_lo + ((lo - home_lo + ARENA - 1) / ARENA) * ARENA;   /* fin de su ultimo banco */
         used_home = 1;
-        if (__mod_end && lo >= HOME_LO && lo < HOME_HI && HOME_HI - lo >= need + 3 * HDR) {
-            make_arena(lo, HOME_HI - lo, F_HOME);
+        if (__mod_end && lo >= home_lo && lo < home_hi && home_hi - lo >= need + 3 * HDR) {
+            make_arena(lo, home_hi - lo, F_HOME);
             return 1;
         }
     }
-    if (!K || K->ver < 7 || !K->ram) return 0;
+    if (!K || K->ver < 7 || !K->ram || narenas >= MAXARENA) return 0;
     nb = (size_t)((need + 2 * HDR + ARENA - 1) / ARENA);
     a = K->ram(RAM_ALLOC, 0, (unsigned)nb, "LIBC");
     if (!a) return 0;
+    arenas[narenas++] = (unsigned long)a;
     make_arena((unsigned long)a, nb * ARENA, 0);
     return 1;
 }
@@ -343,6 +357,7 @@ void free(void *p)
     }
     nx = NEXT(b);
     if ((b->size & F_START) && !(b->size & F_HOME) && BSIZE(nx) == 0 && K && K->ram) {
+        arena_forget((unsigned long)b);
         K->ram(RAM_FREE, (unsigned long long)(unsigned long)b, 0, 0);   /* la arena quedo vacia: al sistema */
         return;
     }
@@ -640,9 +655,10 @@ int vsnprintf(char *s, size_t n, const char *f, va_list ap)
         case 0:   f--; break;                                 /* el formato termina en '%' */
         case 'f': case 'F': case 'e': case 'E': case 'g': case 'G':
 #ifdef __x86_64__
-            if (libc_fmt_double) {                            /* coma flotante: la formatea libm.o (con SSE) */
+            int (*volatile fmtd)(char *, size_t, va_list, int, int, int, int, int) = libc_fmt_double;   /* por puntero: un call a un debil ausente (=0) seria relativo y cambiaria con la base */
+            if (fmtd) {                            /* coma flotante: la formatea libm.o (con SSE) */
                 char tmp[352];
-                int l = libc_fmt_double(tmp, sizeof tmp, ap, *f, prec, plus, space, alt), k = 0;
+                int l = fmtd(tmp, sizeof tmp, ap, *f, prec, plus, space, alt), k = 0;
                 if (l < 0) l = 0;
                 if (!left && zero && l && (tmp[0] == '-' || tmp[0] == '+' || tmp[0] == ' ')) { put(&o, tmp[0]); k = 1; width--; }
                 if (!left) put_pad(&o, zero && tmp[k] >= '0' && tmp[k] <= '9' ? '0' : ' ', width - (l - k));
@@ -1633,7 +1649,9 @@ void libc_fini(void)
     int i;
     while (natexit > 0) atexit_fns[--natexit]();
     for (i = 0; i < FOPEN_MAX_; i++) if (files[i].kind == F_FD) fclose(&files[i]);
-    if (K && K->ver >= 7 && K->ram) K->ram(RAM_FREEALL, 0, 0, "LIBC");   /* toda la memoria de malloc */
+    if (K && K->ver >= 7 && K->ram)                     /* toda la memoria de malloc (solo la nuestra) */
+        while (narenas > 0) K->ram(RAM_FREE, (unsigned long long)arenas[--narenas], 0, 0);
+    narenas = 0;
     memset(bins, 0, sizeof bins);
     used_home = 0;
     memset(mfd, 0, sizeof mfd);

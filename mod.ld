@@ -3,6 +3,7 @@ ENTRY(mod_main)
 SECTIONS
 {
     . = MODBASE;
+    __mod_base = .;                    /* inicio del modulo (la libc lo usa; en un .BIN reubicable se corrige) */
     .header : { KEEP(*(.header)) KEEP(*(.header.icon)) }
     .text   : { *(.text) *(.text.*) }
     .rodata : ALIGN(4) { *(.rodata) *(.rodata.*) }

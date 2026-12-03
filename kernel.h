@@ -230,6 +230,8 @@ u32 pci_read32(int bus, int dev, int fn, int off);
 void pci_write32(int bus, int dev, int fn, int off, u32 v);
 int pci_find(int class, int sub, int prog, int nth, int *bus, int *dev, int *fn);
 void *map_mmio(u64 phys, u32 size);   /* mmio.c */
+const char *ram_owner(u64 addr, u64 *start);   /* ram.c */
+long bin_api(int op, const char *spec, const void *buf, unsigned len, const char *owner, unsigned long long *out);   /* binload.c */
 /* vgpu.c: virtio-gpu (QEMU -vga virtio): cualquier resolucion */
 int  vgpu_present(void);
 int  vgpu_active(void);

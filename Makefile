@@ -35,7 +35,7 @@ endif
 LDFLAGS := -m $(LDEMU) -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
 OBJS := $(ENTRYO) kernel.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
-        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o
+        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o
 
 # todas las versiones; la de video solo si hay un .BVC (make VIDEO=mi.bvc)
 VIDEO ?= VIDEO.BVC
@@ -201,12 +201,26 @@ tools/mkbashimg: tools/mkbashimg.c
 
 # ---- la tienda: programas para el hub (PKG.APP los baja por HTTPS). Un programa = apps/NOMBRE.c -> store/NOMBRE.BIN,
 #      enlazado a 0x9000000. Sube store/ a tu repo de GitHub; hub/server.py lo sirve (ver hub/README.md) ----
+tools/mkreloc: tools/mkreloc.c
+	cc -O2 -Wall -o $@ $<
+
+# RELOCAR: enlaza el mismo programa otra vez a 0x19000000 y deja en el .BIN la tabla de direcciones a corregir
+# (tools/mkreloc). El .BIN sigue valiendo en 0x9000000 en un sistema viejo; en el nuevo va a RAM dinamica (binload.c).
+# uso: $(call RELOC,salida.BIN,"comando ld sin -o y sin MODBASE")
+define RELOC
+	$(2) --defsym=MODBASE=0x19000000 -o $(1).hi.elf
+	objcopy -O binary $(1).hi.elf $(1).hi
+	tools/mkreloc $(1) $(1).hi $(1).tmp && mv $(1).tmp $(1)
+	rm -f $(1).hi $(1).hi.elf
+endef
+
 STOREAPPS := hello demowin
 define STOREAPP
-store/$(shell echo $(1) | tr a-z A-Z).BIN: apps/$(1).c kapi.h mod_head.h sys/ui.h sys/wtk.h $(LIBO) mod.ld
+store/$(shell echo $(1) | tr a-z A-Z).BIN: apps/$(1).c kapi.h mod_head.h sys/ui.h sys/wtk.h $(LIBO) mod.ld tools/mkreloc
 	$(CC) $(CFLAGS) -w -I. -c apps/$(1).c -o apps/$(1).o
 	$(MODLD) --defsym=MODBASE=0x9000000 apps/$(1).o $(LIBO) -o apps/$(1).elf
 	objcopy -O binary apps/$(1).elf $$@
+	$$(call RELOC,$$@,$(MODLD) apps/$(1).o $(LIBO))
 endef
 $(foreach a,$(STOREAPPS),$(eval $(call STOREAPP,$(a))))
 
@@ -226,10 +240,11 @@ libc: libc/libc.o libc/inflate.o libc/libm.o
 # programas de la tienda en C estandar, con main() de verdad (ver libc/include/bos.h): apps/NOMBRE.c -> store/NOMBRE.BIN
 STORECAPPS := holac
 define STORECAPP
-store/$(shell echo $(1) | tr a-z A-Z).BIN: apps/$(1).c libc/libc.o kapi.h mod_head.h $(LIBO) mod.ld
+store/$(shell echo $(1) | tr a-z A-Z).BIN: apps/$(1).c libc/libc.o kapi.h mod_head.h $(LIBO) mod.ld tools/mkreloc
 	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -w -I. $(LIBC_INC) -c apps/$(1).c -o apps/$(1).o
 	$(MODLD) --defsym=MODBASE=0x9000000 apps/$(1).o libc/libc.o $(LIBO) -o apps/$(1).elf
 	objcopy -O binary apps/$(1).elf $$@
+	$$(call RELOC,$$@,$(MODLD) apps/$(1).o libc/libc.o $(LIBO))
 endef
 $(foreach a,$(STORECAPPS),$(eval $(call STORECAPP,$(a))))
 

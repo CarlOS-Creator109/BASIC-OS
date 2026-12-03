@@ -1,0 +1,175 @@
+nasm -f bin -DKERNEL_SECTORS=224                        boot.asm -o boot.bin
+nasm -f bin stage2.asm -o stage2.bin
+nasm -f bin thunk.asm -o thunk.bin
+nasm -f elf64 entry.asm -o entry.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c kernel.c -o kernel.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c vga.c -o vga.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c kbd.c -o kbd.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c lib.c -o lib.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c sysinfo.c -o sysinfo.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c basic.c -o basic.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c store.c -o store.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c pci.c -o pci.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c mouse.c -o mouse.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c bios.c -o bios.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c blk.c -o blk.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c fs.c -o fs.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c mmio.c -o mmio.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c usb.c -o usb.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c hda.c -o hda.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c ac97.c -o ac97.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c audio.c -o audio.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c atapi.c -o atapi.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c cd.c -o cd.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c sys.c -o sys.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c module.c -o module.o
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -c fb.c -o fb.o
+ld -m elf_x86_64 -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments entry.o kernel.o vga.o kbd.o lib.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o audio.o atapi.o cd.o sys.o module.o fb.o -o kernel.elf
+objcopy -O binary kernel.elf kernel.bin
+kernel.bin: 82764 bytes (maximo 114688)
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/gui.c -o sys/gui.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x300000 sys/gui.o lib.o -o sys/gui.elf
+objcopy -O binary sys/gui.elf sys/GUI.SYS
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/pong.c -o sys/pong.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x400000 sys/pong.o lib.o -o sys/pong.elf
+objcopy -O binary sys/pong.elf sys/PONG.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/calc.c -o sys/calc.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x480000 sys/calc.o lib.o -o sys/calc.elf
+objcopy -O binary sys/calc.elf sys/CALC.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/files.c -o sys/files.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x500000 sys/files.o lib.o -o sys/files.elf
+objcopy -O binary sys/files.elf sys/FILES.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/yaai.c -o sys/yaai.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x580000 sys/yaai.o lib.o -o sys/yaai.elf
+objcopy -O binary sys/yaai.elf sys/YAAI.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/bashterm.c -o sys/bashterm.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x600000 sys/bashterm.o lib.o -o sys/bashterm.elf
+objcopy -O binary sys/bashterm.elf sys/BASHTERM.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/tinycore.c -o sys/tinycore.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x680000 sys/tinycore.o lib.o -o sys/tinycore.elf
+objcopy -O binary sys/tinycore.elf sys/TINYCORE.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/net.c -o sys/net.o
+sys/net.c: In function 'mod_main':
+sys/net.c:57:18: warning: cast to pointer from integer of different size [-Wint-to-pointer-cast]
+   57 |     for (u8 *p = (u8 *)(NET_BASE + (unsigned)n); p < (u8 *)h->end; p++)
+      |                  ^
+sys/net.c:57:54: warning: cast to pointer from integer of different size [-Wint-to-pointer-cast]
+   57 |     for (u8 *p = (u8 *)(NET_BASE + (unsigned)n); p < (u8 *)h->end; p++)
+      |                                                      ^
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6F0000 sys/net.o lib.o -o sys/net.elf
+objcopy -O binary sys/net.elf sys/NET.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/doomapp.c -o sys/doomapp.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6A0000 sys/doomapp.o lib.o -o sys/doomapp.elf
+objcopy -O binary sys/doomapp.elf sys/DOOM.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/pkg.c -o sys/pkg.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6B0000 sys/pkg.o lib.o -o sys/pkg.elf
+objcopy -O binary sys/pkg.elf sys/PKG.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/install.c -o sys/install.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6C0000 sys/install.o lib.o -o sys/install.elf
+objcopy -O binary sys/install.elf sys/INSTALL.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -I. -c sys/play.c -o sys/play.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6D0000 sys/play.o lib.o -o sys/play.elf
+objcopy -O binary sys/play.elf sys/PLAY.APP
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -msse2 -mfpmath=sse -fno-math-errno -fno-strict-aliasing -mstackrealign -I. -c sys/say.c -o sys/say.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6E0000 sys/say.o lib.o -o sys/say.elf
+objcopy -O binary sys/say.elf sys/SAY.APP
+dd if=/dev/zero of=pc-basic.img bs=512 count=2880 status=none
+dd if=boot.bin   of=pc-basic.img conv=notrunc status=none
+dd if=stage2.bin of=pc-basic.img bs=512 seek=1 conv=notrunc status=none
+dd if=kernel.bin of=pc-basic.img bs=512 seek=5 conv=notrunc status=none
+python3 tools/mksys.py pc-basic.img GUI.SYS=sys/GUI.SYS PONG.APP=sys/PONG.APP CALC.APP=sys/CALC.APP FILES.APP=sys/FILES.APP YAAI.APP=sys/YAAI.APP BASHTERM.APP=sys/BASHTERM.APP TINYCORE.APP=sys/TINYCORE.APP NET.APP=sys/NET.APP DOOM.APP=sys/DOOM.APP PKG.APP=sys/PKG.APP INSTALL.APP=sys/INSTALL.APP PLAY.APP=sys/PLAY.APP SAY.APP=sys/SAY.APP PONG.BAS=sys/pong.bas BAS.ICB=icons/bas.icb CALC.ICB=icons/calc.icb CD.ICB=icons/cd.icb DIR.ICB=icons/dir.icb DOOM.ICB=icons/doom.icb DRIVE.ICB=icons/drive.icb FILE.ICB=icons/file.icb FILES.ICB=icons/files.icb PONG.ICB=icons/pong.icb TERM.ICB=icons/term.icb
+/SYS: 24 archivos, 253 de 276 sectores
+Imagen lista: pc-basic.img
+rm -rf build32 && mkdir build32
+tar cf - --exclude='*.o' --exclude='*.elf' --exclude='*.bin' --exclude='*.APP' --exclude='*.SYS' --exclude='*.img' \
+    --exclude='./build32' --exclude='./tools/linux' --exclude='./tools/net' --exclude='./tools/doom' --exclude='./DOOM.BIN' . | tar xf - -C build32
+make -C build32 ARCH=32 pc-basic.img
+make[1]: Entering directory '/home/claude/pbwork/pc-basic/build32'
+nasm -f bin -DKERNEL_SECTORS=224                        boot.asm -o boot.bin
+nasm -f bin stage2.asm -o stage2.bin
+nasm -f bin thunk32.asm -o thunk32.bin
+nasm -f elf32 entry32.asm -o entry32.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c kernel.c -o kernel.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c vga.c -o vga.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c kbd.c -o kbd.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c lib.c -o lib.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c lib32.c -o lib32.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c sysinfo.c -o sysinfo.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c basic.c -o basic.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c store.c -o store.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c pci.c -o pci.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c mouse.c -o mouse.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c bios.c -o bios.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c blk.c -o blk.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c fs.c -o fs.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c mmio.c -o mmio.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c usb.c -o usb.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c hda.c -o hda.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c ac97.c -o ac97.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c audio.c -o audio.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c atapi.c -o atapi.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c cd.c -o cd.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c sys.c -o sys.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c module.c -o module.o
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -c fb.c -o fb.o
+ld -m elf_i386 -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments entry32.o kernel.o vga.o kbd.o lib.o lib32.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o audio.o atapi.o cd.o sys.o module.o fb.o -o kernel.elf
+objcopy -O binary kernel.elf kernel.bin
+kernel.bin: 82828 bytes (maximo 114688)
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I. -c sys/gui.c -o sys/gui.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x300000 sys/gui.o lib.o lib32.o -o sys/gui.elf
+objcopy -O binary sys/gui.elf sys/GUI.SYS
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I. -c sys/pong.c -o sys/pong.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x400000 sys/pong.o lib.o lib32.o -o sys/pong.elf
+objcopy -O binary sys/pong.elf sys/PONG.APP
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I. -c sys/calc.c -o sys/calc.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x480000 sys/calc.o lib.o lib32.o -o sys/calc.elf
+objcopy -O binary sys/calc.elf sys/CALC.APP
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I. -c sys/files.c -o sys/files.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x500000 sys/files.o lib.o lib32.o -o sys/files.elf
+objcopy -O binary sys/files.elf sys/FILES.APP
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I. -c sys/yaai.c -o sys/yaai.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x580000 sys/yaai.o lib.o lib32.o -o sys/yaai.elf
+objcopy -O binary sys/yaai.elf sys/YAAI.APP
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I. -c sys/pkg.c -o sys/pkg.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6B0000 sys/pkg.o lib.o lib32.o -o sys/pkg.elf
+objcopy -O binary sys/pkg.elf sys/PKG.APP
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I. -c sys/install.c -o sys/install.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6C0000 sys/install.o lib.o lib32.o -o sys/install.elf
+objcopy -O binary sys/install.elf sys/INSTALL.APP
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -I. -c sys/play.c -o sys/play.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6D0000 sys/play.o lib.o lib32.o -o sys/play.elf
+objcopy -O binary sys/play.elf sys/PLAY.APP
+gcc -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast -msse2 -mfpmath=sse -fno-math-errno -fno-strict-aliasing -mstackrealign -I. -c sys/say.c -o sys/say.o
+ld -m elf_i386 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x6E0000 sys/say.o lib.o lib32.o -o sys/say.elf
+objcopy -O binary sys/say.elf sys/SAY.APP
+dd if=/dev/zero of=pc-basic.img bs=512 count=2880 status=none
+dd if=boot.bin   of=pc-basic.img conv=notrunc status=none
+dd if=stage2.bin of=pc-basic.img bs=512 seek=1 conv=notrunc status=none
+dd if=kernel.bin of=pc-basic.img bs=512 seek=5 conv=notrunc status=none
+python3 tools/mksys.py pc-basic.img GUI.SYS=sys/GUI.SYS PONG.APP=sys/PONG.APP CALC.APP=sys/CALC.APP FILES.APP=sys/FILES.APP YAAI.APP=sys/YAAI.APP PKG.APP=sys/PKG.APP INSTALL.APP=sys/INSTALL.APP PLAY.APP=sys/PLAY.APP SAY.APP=sys/SAY.APP PONG.BAS=sys/pong.bas BAS.ICB=icons/bas.icb CALC.ICB=icons/calc.icb CD.ICB=icons/cd.icb DIR.ICB=icons/dir.icb DOOM.ICB=icons/doom.icb DRIVE.ICB=icons/drive.icb FILE.ICB=icons/file.icb FILES.ICB=icons/files.icb PONG.ICB=icons/pong.icb TERM.ICB=icons/term.icb
+/SYS: 20 archivos, 244 de 276 sectores
+Imagen lista: pc-basic.img
+make[1]: Leaving directory '/home/claude/pbwork/pc-basic/build32'
+cp build32/pc-basic.img pc-basic32.img
+Imagen lista: pc-basic32.img  (QEMU: qemu-system-i386 -drive format=raw,file=pc-basic32.img,if=floppy; web: v86)
+gcc -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra -w -I. -Itools/doom -c sys/doom.c -o sys/doom.o
+ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x4000000 sys/doom.o lib.o -o sys/doom.elf
+objcopy -O binary sys/doom.elf DOOM.BIN
+DOOM.BIN: 437876 bytes
+cc -O2 -o tools/mkbashimg tools/mkbashimg.c
+tools/mkbashimg pc-basic-doom.img pc-basic.img tools/linux/BZIMAGE tools/linux/INITRD.GZ \
+  --copy DOOM.BIN=DOOM.BIN --copy tools/doom/doom1.wad=DOOM1.WAD \
+  $( [ -f tools/net/NET.BIN ] && echo --copy tools/net/NET.BIN=NET.BIN ) \
+  $( [ -n "" ] && { echo "" > HUB.CFG; echo --copy HUB.CFG=HUB.CFG; } ) --mib 64
+preparando DOOM.BIN -> DOOM.BIN ...
+preparando tools/doom/doom1.wad -> DOOM1.WAD ...
+preparando tools/net/NET.BIN -> NET.BIN ...
+escribiendo BZIMAGE ...
+escribiendo INITRD.GZ ...
+escribiendo DOOM.BIN ...
+escribiendo DOOM1.WAD ...
+escribiendo NET.BIN ...
+pc-basic-doom.img: 64 MiB, particion FAT16 en LBA 4096 (126976 sectores, cluster 1024 B, 9489/63224 clusters usados)
+Imagen lista: pc-basic-doom.img  (QEMU: qemu-system-x86_64 -drive format=raw,file=pc-basic-doom.img,if=ide -m 128)
+Listo: pc-basic.img pc-basic32.img pc-basic-doom.img 
+(sin pc-basic-video.img: no existe VIDEO.BVC; usa make VIDEO=archivo.bvc)

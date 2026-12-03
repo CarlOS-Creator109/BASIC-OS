@@ -15,6 +15,10 @@ services:
         value: main
       - key: GH_PATH
         value: store
+      - key: STORES
+        value: store,liberty,plugins   # varias tiendas en un mismo hub (la primera es la principal)
+      - key: OPEN_STORES
+        value: liberty             # tiendas que aceptan subidas SIN clave (anarquico: cualquiera sube, cualquiera pisa)
       - key: GITHUB_TOKEN
         sync: false            # necesario para SUBIR (Contents: Read and write); recomendado para leer
       - key: HUB_KEY

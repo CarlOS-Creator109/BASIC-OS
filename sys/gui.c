@@ -961,6 +961,51 @@ static void bw_stop(struct wctx *c)
     binwin_clear();
 }
 
+/* ---- programas de la tienda REUBICABLES (kapi 13, binload.c): cada uno en sus bancos, varios a la vez ---- */
+static int same_name(const char *a, const char *b)
+{
+    for (; *a && (*a & ~32) == (*b & ~32); a++, b++) ;
+    return !*a && !*b;
+}
+
+/* 1 = era reubicable y ya se atendio; 0 = es de los de antes (seguir con 0x9000000) */
+static int launch_rbin(const char *spec, const char *name)
+{
+    unsigned long long mem[3];
+    char own[12];
+    int i, r;
+    if (K->ver < 13 || !K->binload)
+        return 0;
+    for (i = 0; i < MAXW; i++)                      /* ya abierto (el doble clic llega 2 veces): al frente */
+        if (wins[i].used && !wins[i].term && same_name(wins[i].appname, name)) {
+            set_focus(i);
+            return 1;
+        }
+    for (i = 0; name[i] && name[i] != '.' && i < 11; i++)
+        own[i] = name[i];
+    own[i] = 0;
+    r = (int)K->binload(0, spec, 0, 0, own, mem);
+    if (r == 1)
+        return 0;
+    if (r < 0)
+        return 1;
+    r = ((int (*)(const struct kapi *))(unsigned long)mem[2])(K);
+    if (r == MOD_WINAPP) {
+        const struct wapp *a = K->wm_take();
+        const struct wapp *pub = a ? (const struct wapp *)(unsigned long)K->binload(2, 0, a, 0, 0, mem) : 0;
+        if (pub) {
+            if (win_new(0, pub, name) < 0)          /* no hubo ventana: se cierra como si se cerrara */
+                pub->stop(0);
+            return 1;
+        }
+    }
+    K->binload(1, 0, 0, 0, 0, mem);                 /* termino (o fue de pantalla completa): todo de vuelta */
+    K->set_tick(wm_hook);
+    desk_dirty(0, 0, SW, SH);
+    K->esc();
+    return 1;
+}
+
 /* .BIN de bas2bin: su runtime lleva la extension 'B2BP' (empaquetado) o 'B2BN' (nativo) en los primeros 8 KB */
 static int is_b2b(const u8 *b, int n)
 {
@@ -1012,6 +1057,8 @@ static void launch_bin(const char *spec)
     for (i = 0; spec[k + i] && i < 15; i++)
         name[i] = spec[k + i];
     name[i] = 0;
+    if (launch_rbin(spec, name))                    /* reubicable: a sus propios bancos, sin tocar 0x9000000 */
+        return;
     if (busy) {                                     /* ya hay uno abierto: si es el mismo, al frente */
         for (i = 0; i < MAXW; i++)
             if (wins[i].used && wins[i].app == BW_PUB) {

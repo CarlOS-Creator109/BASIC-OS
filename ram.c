@@ -179,6 +179,19 @@ u64 ram_api(int op, u64 a, unsigned n, const char *who)
     return 0;
 }
 
+/* de quien es la direccion: nombre del dueno y principio de su prestamo (para la pantalla de error) */
+const char *ram_owner(u64 addr, u64 *start)
+{
+    int i;
+    if (addr < BANK_BASE) return 0;
+    i = (int)((addr - BANK_BASE) / BANK_SIZE);
+    if (i >= nbanks) return 0;
+    while (i > 0 && state[i] == B_CONT) i--;
+    if (state[i] != B_USED && state[i] != B_SYS) return 0;
+    if (start) *start = BANK_BASE + (u64)i * BANK_SIZE;
+    return owner[i];
+}
+
 /* 1 si la direccion es RAM mapeada (para PEEK/POKE) */
 int ram_ok(u64 addr)
 {
