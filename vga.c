@@ -348,6 +348,7 @@ static s16 spl_dy[SPL_MAXD];
 static u32 spl_col[SPL_MAXD][3];
 
 /* mensajes que rotan (cada uno con sus puntos que van creciendo) */
+static u8 spl_order[16];                            /* orden al azar de los mensajes (el primero, "Booting", siempre abre) */
 static const char *const spl_msgs[] = {
     "Booting",
     "BASIC-OS es un sistema creado en 2 semanas",
@@ -443,7 +444,7 @@ static void spl_frame(u32 t)
 
 static void spl_msg_line(u32 t)
 {
-    int idx = (int)((t / SPL_MSG_MS) % SPL_NMSG);
+    int idx = spl_order[(int)((t / SPL_MSG_MS) % SPL_NMSG)];
     int dots = (int)((t % SPL_MSG_MS) * 40 / SPL_MSG_MS);
     char line[160];
     int n = 0, i;
@@ -498,6 +499,16 @@ void vga_splash(int pct, const char *msg)
         spl_msgy = H - 28 * bs;
         if (ptop + 16 * bs * ((sp_len(credits) / (ccols > 1 ? ccols : 1)) + 2) < spl_msgy)   /* si cabe */
             spl_wrap(credits, spl_msgx, ptop, ccols, bs);
+        {   /* mezclar los mensajes (Fisher-Yates con el contador de ciclos como semilla) */
+            u32 seed = (u32)(rdtsc() ^ (rdtsc() >> 17));
+            int i, j;
+            for (i = 0; i < SPL_NMSG; i++) spl_order[i] = (u8)i;
+            for (i = SPL_NMSG - 1; i > 1; i--) {
+                seed = seed * 1664525u + 1013904223u;
+                j = 1 + (int)((seed >> 16) % (u32)i);
+                { u8 tmp = spl_order[i]; spl_order[i] = spl_order[j]; spl_order[j] = tmp; }
+            }
+        }
         spl_t0 = plat_ms_now();
         spl_last = 0;
     }

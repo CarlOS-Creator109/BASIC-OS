@@ -831,6 +831,7 @@ void kmain(void)
     irq_init();
     vga_init();
     vga_splash(0, "INICIANDO...");
+    audio_tune_boot();                      /* suena desde que aparece la B (no bloquea; sin tarjeta de sonido no hace nada) */
     mouse_init();
     vga_splash(15, "DETECTANDO HARDWARE");
     vga_puts("\nPC BASIC " PCB_VERSION " (" BITS_STR ")\n\n");
@@ -838,11 +839,10 @@ void kmain(void)
     vga_splash(45, "CARGANDO BASIC");
     basic_init();
     vga_splash(100, "LISTO");
-    vga_splash_wait(3600);                  /* que se vea la bandera y se alcancen a leer los mensajes (una tecla la salta) */
+    vga_splash_wait(5000);                  /* que se vea la bandera y se alcancen a leer los mensajes (una tecla la salta) */
     vga_splash_end();
     keyb_boot();
     basic_banner();
-    audio_tune_boot();                      /* tonada de bienvenida al llegar a la terminal */
 
     for (;;) {
         kbd_readline(line, sizeof line);

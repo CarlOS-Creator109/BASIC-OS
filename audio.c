@@ -150,6 +150,10 @@ static void voice_start_raw(int kind, int hz, int arg, int ms)
         v->f256 = (hz >= 20 ? hz : 440) * 256;
         v->step = hz_step(v->f256);
         if (ms <= 0) ms = 200;
+        if (kind == SND_BELL || kind == SND_PAD) {
+            v->amp = arg > 0 ? arg * 50 : 6000;
+            v->extra = 1 << 24;                 /* campana: amplitud en Q24 que decae */
+        }
         break;
     }
     if (ms > 3600000)
@@ -205,6 +209,14 @@ static int voice_frame(struct voice *v)         /* una muestra mono */
         s = (int)(p < 32768 ? p : 65535 - p) * 2 - 32767;
         break;
     case SND_SAW:    s = (int)(v->phase >> 16) - 32768; break;
+    case SND_BELL:                                      /* fundamental + 2.o y 3.er armonico, y se apaga sola */
+        s = (sin4096(v->phase >> 20) * 10 + sin4096((v->phase * 2u) >> 20) * 4 + sin4096((v->phase * 3u) >> 20) * 2) / 16;
+        v->extra -= v->extra >> 14;
+        s = (int)((long)s * (v->extra >> 9) >> 15);
+        break;
+    case SND_PAD:
+        s = (sin4096(v->phase >> 20) * 12 + sin4096((v->phase * 2u) >> 20) * 4) / 16;
+        break;
     case SND_KICK:
         s = sin4096(v->phase >> 20);
         v->extra -= v->extra / 1100;
@@ -239,8 +251,11 @@ static int voice_frame(struct voice *v)         /* una muestra mono */
         return 0;
     }
     v->phase += v->step;
-    g = v->age < 96 ? (int)(v->age * 256 / 96) : 256;           /* ataque 2 ms: sin clics */
-    e2 = v->left < 240 ? (int)(v->left * 256 / 240) : 256;      /* y fin 5 ms */
+    {
+        u32 atk = v->kind == SND_PAD ? 28800u : 96u, rel = v->kind == SND_PAD ? 48000u : 240u;
+        g = v->age < atk ? (int)(v->age * 256 / atk) : 256;     /* ataque 2 ms (el colchon, 0.6 s): sin clics */
+        e2 = v->left < rel ? (int)(v->left * 256 / rel) : 256;  /* y fin 5 ms (el colchon, 1 s) */
+    }
     if (e2 < g)
         g = e2;
     v->left--;
@@ -518,18 +533,21 @@ int audio_stream_ctl(int op, const void *data, u32 n)
 }
 
 /* ---- tonada de arranque: la toca el propio mezclador, cuadro a cuadro (no bloquea nada y no depende de relojes) ---- */
-struct tnote { u16 ms; u8 kind; u16 hz, dur; };
+struct tnote { u16 ms; u8 kind; u16 hz, dur; u8 arg; };
+/* Tonada de arranque, original (no copia ninguna): un colchon de acorde de Mi bemol mayor con novena que entra despacio,
+ * campanas que suben en arpegio, una frase que baja y vuelve a subir, y un destello final que se desvanece con la pantalla */
 static const struct tnote boot_tune[] = {
-    /* bajo (seno): Do - Fa - Sol - Do */
-    {    0, SND_SINE,     131, 1700 }, { 1800, SND_SINE,     175, 1300 },
-    { 3100, SND_SINE,     196,  350 }, { 3200, SND_SINE,     131, 2000 },
-    /* melodia (triangulo): Mi Sol La | Sol Mi | Fa La Do' | Si Sol | Do' largo */
-    {    0, SND_TRIANGLE, 659,  260 }, {  300, SND_TRIANGLE, 784,  260 }, {  600, SND_TRIANGLE, 880,  480 },
-    { 1200, SND_TRIANGLE, 784,  260 }, { 1500, SND_TRIANGLE, 659,  480 },
-    { 1800, SND_TRIANGLE, 698,  260 }, { 2100, SND_TRIANGLE, 880,  260 }, { 2400, SND_TRIANGLE, 1047, 320 },
-    { 2800, SND_TRIANGLE, 988,  200 }, { 3000, SND_TRIANGLE, 784,  200 }, { 3200, SND_TRIANGLE, 1047, 1500 },
-    /* brillo final (cuadrada suave, una octava arriba, como un eco) */
-    { 3320, SND_SINE,    2093,  900 }
+    /* colchon: Mib3 Sib3 Sol4, despues Re5 y Fa5 */
+    {    0, SND_PAD,  156, 5600, 100 }, {    0, SND_PAD,  233, 5600,  80 }, {    0, SND_PAD,  392, 5400,  60 },
+    {  800, SND_PAD,  587, 4600,  40 }, { 1600, SND_PAD,  698, 3800,  30 },
+    /* campanas: arpegio que sube */
+    {    0, SND_BELL, 466,  900, 110 }, {  250, SND_BELL, 622,  900, 110 }, {  500, SND_BELL, 784,  900, 110 },
+    {  750, SND_BELL, 932,  900, 110 }, { 1100, SND_BELL, 1245, 1200, 100 },
+    /* frase */
+    { 1700, SND_BELL, 831,  900, 110 }, { 2000, SND_BELL, 784,  900, 110 }, { 2300, SND_BELL, 932,  900, 110 },
+    /* final: el Mib agudo y su destello */
+    { 2900, SND_BELL, 1245, 2000, 120 }, { 3000, SND_BELL, 1568, 1200,  70 },
+    { 3100, SND_BELL, 1865, 1200,  50 }, { 3250, SND_BELL, 2489, 1500,  35 }
 };
 #define NTUNE ((int)(sizeof boot_tune / sizeof boot_tune[0]))
 static int tune_on, tune_i;
@@ -551,7 +569,7 @@ void audio_tune_boot(void)
 static void tune_step(void)
 {
     while (tune_i < NTUNE && tune_t >= (u32)boot_tune[tune_i].ms * (RATE / 1000)) {
-        voice_start_raw(boot_tune[tune_i].kind, boot_tune[tune_i].hz, 0, boot_tune[tune_i].dur);
+        voice_start_raw(boot_tune[tune_i].kind, boot_tune[tune_i].hz, boot_tune[tune_i].arg, boot_tune[tune_i].dur);
         tune_i++;
     }
     tune_t++;

@@ -12,6 +12,8 @@
 #define SND_SNARE    6
 #define SND_DRUMKIT  7
 #define SND_OFF      8
+#define SND_BELL     9     /* campana: seno con armonicos que se apaga solo (arg = volumen, 1..160) */
+#define SND_PAD      10    /* colchon: seno que entra y sale despacio (0.6 s y 1 s) (arg = volumen) */
 
 /* drivers de tarjeta (hda.c, ac97.c) */
 int  hda_open(void);
