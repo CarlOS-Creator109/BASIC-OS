@@ -18,7 +18,7 @@ El kernel carga el módulo (PCBM plano o ELF, ver `ELF-LOADER.md`), y llama a `m
 Dentro no hay libc: nada de `printf`, `malloc`, `memcpy`… solo `K`. Si necesitas memoria, pídela con
 `K->ram`. Si necesitas copiar bytes, escribe tu propio bucle.
 
-**Versión actual: `KAPI_VER 13`** (campo `K->ver`). Los campos se agregan al final entre versiones;
+**Versión actual: `KAPI_VER 14`** (campo `K->ver`). Los campos se agregan al final entre versiones;
 los viejos no se mueven, así que un módulo viejo sigue cargando. Comprueba `K->ver >= N` antes de usar
 algo de una versión nueva.
 
@@ -37,6 +37,12 @@ Carga un `.BIN` de la tienda (PCBM enlazado a 0x9000000) en bancos de RAM dinám
 
 Límites: la base debe quedar bajo 2 GB (los inmediatos son de 32 bits con signo, `-mcmodel=small`), máximo 64 bancos de 32 MB.
 Dentro del programa no cambia nada: `__mod_base` marca su inicio y la libc arma su heap a partir de ahí.
+
+## Forma del puntero: `K->cursor_shape` *(v14)*
+
+`void cursor_shape(int shape)`: `0` flecha, `1` ↔ (borde derecho), `2` ↕ (borde de abajo), `3` esquina diagonal. El escritorio la usa al pasar sobre
+el borde o la esquina de una ventana redimensionable y mientras se arrastra; un programa de pantalla completa puede usarla para sus propias zonas.
+Los punteros de redimensionar tienen el punto caliente en el centro; la flecha, en la punta.
 
 ## Códigos de retorno de `mod_main`
 

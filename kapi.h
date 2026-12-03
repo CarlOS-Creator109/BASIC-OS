@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 13
+#define KAPI_VER 14
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -222,6 +222,8 @@ struct kapi {
      *   op 2: su mod_main dio MOD_WINAPP: buf = la struct wapp de K->wm_take(), out = lo de op 0. Devuelve (como long) una
      *         copia de la wapp para wm_publish/abrir la ventana; al cerrarla el kernel quita sus tareas y sus bancos solo */
     long (*binload)(int op, const char *spec, const void *buf, unsigned len, const char *owner, unsigned long long *out);
+    /* v14: forma del puntero del raton: 0 flecha, 1 <-> (borde derecho), 2 ^v (borde de abajo), 3 esquina (diagonal) */
+    void (*cursor_shape)(int shape);
 };
 
 /* codigos de retorno de mod_main */

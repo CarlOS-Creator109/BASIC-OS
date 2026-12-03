@@ -1269,9 +1269,9 @@ static int hit_part(const struct win *w, int px, int py)
     if (w->resizable && inside(rx, ry, w->w - BD - 36, BD + 2, 16, 16))
         return P_MAX;
     if (w->resizable && !w->maxed) {
-        if (rx >= w->w - 10 && ry >= w->h - 10) return P_RC;
-        if (rx >= w->w - 4 && ry >= BD + TH) return P_RR;
-        if (ry >= w->h - 4) return P_RB;
+        if (rx >= w->w - 14 && ry >= w->h - 14) return P_RC;
+        if (rx >= w->w - 6 && ry >= BD + TH) return P_RR;
+        if (ry >= w->h - 6) return P_RB;
     }
     if (ry < BD + TH)
         return P_TITLE;
@@ -1443,6 +1443,13 @@ static void wm_mouse(void)
             if (old >= 0) { icon_pos(old, &x, &y); desk_dirty(x, y, ICON_W, ICON_H); }
             if (hit >= 0) { icon_pos(hit, &x, &y); desk_dirty(x, y, ICON_W, ICON_H); }
         }
+    }
+    if (K->ver >= 14 && K->cursor_shape) {      /* puntero de redimensionar sobre bordes y esquina (o mientras se arrastra) */
+        static int last_shape;
+        int wi = win_at(mx, my);
+        int part = (mode == M_RESIZE) ? rs_part : (mode == M_NONE && wi >= 0) ? hit_part(&wins[wi], mx, my) : P_NONE;
+        int sh = part == P_RR ? 1 : part == P_RB ? 2 : part == P_RC ? 3 : 0;
+        if (sh != last_shape) { last_shape = sh; K->cursor_shape(sh); }
     }
     pmb = nb;
 }

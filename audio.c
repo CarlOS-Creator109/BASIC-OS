@@ -517,6 +517,48 @@ int audio_stream_ctl(int op, const void *data, u32 n)
     return 0;
 }
 
+/* ---- tonada de arranque: la toca el propio mezclador, cuadro a cuadro (no bloquea nada y no depende de relojes) ---- */
+struct tnote { u16 ms; u8 kind; u16 hz, dur; };
+static const struct tnote boot_tune[] = {
+    /* bajo (seno): Do - Fa - Sol - Do */
+    {    0, SND_SINE,     131, 1700 }, { 1800, SND_SINE,     175, 1300 },
+    { 3100, SND_SINE,     196,  350 }, { 3200, SND_SINE,     131, 2000 },
+    /* melodia (triangulo): Mi Sol La | Sol Mi | Fa La Do' | Si Sol | Do' largo */
+    {    0, SND_TRIANGLE, 659,  260 }, {  300, SND_TRIANGLE, 784,  260 }, {  600, SND_TRIANGLE, 880,  480 },
+    { 1200, SND_TRIANGLE, 784,  260 }, { 1500, SND_TRIANGLE, 659,  480 },
+    { 1800, SND_TRIANGLE, 698,  260 }, { 2100, SND_TRIANGLE, 880,  260 }, { 2400, SND_TRIANGLE, 1047, 320 },
+    { 2800, SND_TRIANGLE, 988,  200 }, { 3000, SND_TRIANGLE, 784,  200 }, { 3200, SND_TRIANGLE, 1047, 1500 },
+    /* brillo final (cuadrada suave, una octava arriba, como un eco) */
+    { 3320, SND_SINE,    2093,  900 }
+};
+#define NTUNE ((int)(sizeof boot_tune / sizeof boot_tune[0]))
+static int tune_on, tune_i;
+static u32 tune_t;
+
+void audio_tune_boot(void)
+{
+    unsigned long fl;
+    if (!audio_open())
+        return;
+    fl = irq_save();
+    tune_i = 0;
+    tune_t = 0;
+    tune_on = 1;
+    irq_restore(fl);
+    audio_service();                            /* arranca el flujo */
+}
+
+static void tune_step(void)
+{
+    while (tune_i < NTUNE && tune_t >= (u32)boot_tune[tune_i].ms * (RATE / 1000)) {
+        voice_start_raw(boot_tune[tune_i].kind, boot_tune[tune_i].hz, 0, boot_tune[tune_i].dur);
+        tune_i++;
+    }
+    tune_t++;
+    if (tune_i >= NTUNE)
+        tune_on = 0;                            /* las ultimas voces siguen sonando solas hasta apagarse */
+}
+
 static int any_voice(void)
 {
     int i;
@@ -528,7 +570,7 @@ static int any_voice(void)
 
 int audio_busy(void)
 {
-    return any_voice() || cd_on || pcm_on || st_on;
+    return any_voice() || tune_on || cd_on || pcm_on || st_on;
 }
 
 static void mix_chunk(s16 *out, int frames)
@@ -536,6 +578,8 @@ static void mix_chunk(s16 *out, int frames)
     int f, i;
     for (f = 0; f < frames; f++) {
         int l = 0, r = 0;
+        if (tune_on)
+            tune_step();
         for (i = 0; i < NVOICE; i++)
             if (vox[i].on) {
                 int s = voice_frame(&vox[i]);
@@ -659,6 +703,7 @@ void audio_stop(void)
     unsigned long fl = irq_save();
     for (i = 0; i < NVOICE; i++)
         vox[i].on = 0;
+    tune_on = 0;
     cd_on = 0;
     pcm_on = 0;
     st_on = 0;

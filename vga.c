@@ -485,11 +485,11 @@ void vga_splash(int pct, const char *msg)
         spl_decode();
         sp_rect(0, 0, W, H, 0, 0, 0);
         spl_bs = bs;
-        spl_d = H * 52 / 100;
+        spl_d = H * 60 / 100;
         if (spl_d > SPL_MAXD) spl_d = SPL_MAXD;
         spl_a = spl_d / 25;
         spl_x0 = (W - spl_d) / 2;
-        spl_y0 = H * 21 / 100;
+        spl_y0 = H * 19 / 100;
         tw = sp_len("BOS  - BASIC OS") * 8 * ts;
         sp_text((W - tw) / 2, H * 3 / 100, "BOS  - BASIC OS", ts, 109, 88, 214);
         spl_msgx = 12 * bs;
@@ -518,10 +518,93 @@ void vga_splash_wait(int min_ms)
     }
 }
 
+/* mezcla dos pixeles de 32 bits: k = 0..256 (0 = a, 256 = b) */
+static u32 spl_mix(u32 a, u32 b, u32 k)
+{
+    u32 rb = (((a & 0xFF00FFu) * (256 - k) + (b & 0xFF00FFu) * k) >> 8) & 0xFF00FFu;
+    u32 g  = (((a & 0x00FF00u) * (256 - k) + (b & 0x00FF00u) * k) >> 8) & 0x00FF00u;
+    return rb | g;
+}
+
+/* El negro de la pantalla de carga se difumina con el morado de la terminal, barriendo en diagonal desde la esquina
+ * inferior derecha hasta la superior izquierda. Hace falta una copia de lo que habia (A) y de lo que va a quedar (T). */
+static void spl_wipe(void)
+{
+    int W = (int)scr_w, H = (int)scr_h, y, x, soft = (W + H) / 6, dmax = W + H - 2;
+    u32 bytes = (u32)pitch * (u32)H, nb = (2 * bytes + 0x1FFFFFFu) >> 25;
+    u32 *A, *T;
+    u32 t0, now, dur = 900;
+    int prev = -soft;
+    u64 mem;
+
+    if (bpp != 32 || !(pitch & 3))
+        if (bpp != 32) return;
+    mem = ram_api(SPL_RAM_ALLOC, 0, nb, "SPLASH");
+    if (!mem)
+        return;
+    A = (u32 *)(unsigned long)mem;
+    T = A + bytes / 4;
+    for (y = 0; y < H; y++) {                                  /* A = lo que se ve ahora */
+        volatile u32 *src = (volatile u32 *)(fb + (u32)y * pitch);
+        u32 *dst = A + (u32)y * (pitch / 4);
+        for (x = 0; x < W; x++) dst[x] = src[x];
+    }
+    splash_on = 0;
+    splash_init = 0;
+    paint_border();                                            /* T = lo que va a quedar: la terminal */
+    repaint_all();
+    refresh();
+    for (y = 0; y < H; y++) {
+        volatile u32 *src = (volatile u32 *)(fb + (u32)y * pitch);
+        u32 *dst = T + (u32)y * (pitch / 4);
+        for (x = 0; x < W; x++) dst[x] = src[x];
+    }
+    for (y = 0; y < H; y++) {                                  /* y volver a poner la pantalla de carga debajo */
+        volatile u32 *dst = (volatile u32 *)(fb + (u32)y * pitch);
+        u32 *src = A + (u32)y * (pitch / 4);
+        for (x = 0; x < W; x++) dst[x] = src[x];
+    }
+    vgpu_dirty(0, 0, W, H);
+    t0 = plat_ms_now();
+    for (;;) {
+        int pos, dlo, dhi;
+        now = plat_ms_now() - t0;
+        if (now > dur) now = dur;
+        pos = (int)((u64)now * (u32)(dmax + soft) / dur) - soft;      /* hasta donde el morado ya es del todo */
+        dlo = prev < 0 ? 0 : prev;
+        dhi = pos + soft > dmax ? dmax : pos + soft;
+        for (y = 0; y < H; y++) {
+            int dr = H - 1 - y, x0 = W - 1 - (dhi - dr), x1 = W - 1 - (dlo - dr);
+            volatile u32 *dst = (volatile u32 *)(fb + (u32)y * pitch);
+            const u32 *a = A + (u32)y * (pitch / 4), *t = T + (u32)y * (pitch / 4);
+            if (x0 < 0) x0 = 0;
+            if (x1 > W - 1) x1 = W - 1;
+            for (x = x0; x <= x1; x++) {
+                int d = (W - 1 - x) + dr;
+                int k = d <= pos ? 256 : d >= pos + soft ? 0 : (pos + soft - d) * 256 / soft;
+                dst[x] = k >= 256 ? t[x] : k <= 0 ? a[x] : spl_mix(a[x], t[x], (u32)k);
+            }
+        }
+        vgpu_dirty(0, 0, W, H);
+        prev = pos;
+        if (now >= dur)
+            break;
+        __asm__ volatile("hlt");
+    }
+    for (y = 0; y < H; y++) {                                  /* por si algun redondeo dejo un pixel */
+        volatile u32 *dst = (volatile u32 *)(fb + (u32)y * pitch);
+        const u32 *t = T + (u32)y * (pitch / 4);
+        for (x = 0; x < W; x++) dst[x] = t[x];
+    }
+    ram_api(SPL_RAM_FREE, mem, 0, 0);
+}
+
 void vga_splash_end(void)
 {
     if (!splash_on)
         return;
+    if (spl_img)
+        spl_wipe();
     splash_on = 0;
     splash_init = 0;
     if (spl_img) {

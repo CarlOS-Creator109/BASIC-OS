@@ -37,6 +37,53 @@ static const char *const cur_img[CUR_H] = {
     "X#X.X##X...", "XX..X##X...", "X....X##X..", ".....XXXX.."
 };
 
+/* Punteros para redimensionar ventanas (mismo recuadro 11x16; cada uno con su "punto caliente" en el centro) */
+static const char *const spr_h[CUR_H] = {         /* <-> borde derecho */
+    "...........", "...........", "...X...X...", "..XX...XX..",
+    ".X#X...X#X.", "X##XXXXX##X", "X#########X", "X##XXXXX##X",
+    ".X#X...X#X.", "..XX...XX..", "...X...X...", "...........",
+    "...........", "...........", "...........", "..........."
+};
+static const char *const spr_v[CUR_H] = {         /* ^ v borde de abajo */
+    ".....X.....", "....X#X....", "...X###X...", "..X#####X..",
+    ".XXXX#XXXX.", "....X#X....", "....X#X....", "....X#X....",
+    "....X#X....", "....X#X....", ".XXXX#XXXX.", "..X#####X..",
+    "...X###X...", "....X#X....", ".....X.....", "..........."
+};
+static char diag_buf[CUR_H][CUR_W + 1];           /* esquina: se arma una vez (diagonal con dos puntas en L) */
+static const char *diag_rows[CUR_H];
+static const char *const *cur_spr = cur_img;
+static int cur_hx, cur_hy, cur_shape;             /* punto caliente dentro del recuadro; 0 flecha 1 <-> 2 ^v 3 esquina */
+#define ORGX (cur_x - cur_hx)
+#define ORGY (cur_y - cur_hy)
+
+static void build_diag(void)
+{
+    char fill[CUR_H][CUR_W];
+    int i, j, a, b;
+    for (j = 0; j < CUR_H; j++)
+        for (i = 0; i < CUR_W; i++)
+            fill[j][i] = 0;
+    for (i = 3; i <= 7; i++) fill[i][i] = 1;                       /* cuerpo */
+    for (i = 1; i <= 4; i++) { fill[1][i] = 1; fill[i][1] = 1; }   /* punta arriba-izquierda */
+    for (i = 6; i <= 9; i++) { fill[9][i] = 1; fill[i][9] = 1; }   /* punta abajo-derecha */
+    for (j = 0; j < CUR_H; j++) {
+        for (i = 0; i < CUR_W; i++) {
+            char c = '.';
+            if (fill[j][i]) c = '#';
+            else
+                for (b = -1; b <= 1; b++)
+                    for (a = -1; a <= 1; a++) {
+                        int x = i + a, y = j + b;
+                        if (x >= 0 && x < CUR_W && y >= 0 && y < CUR_H && fill[y][x]) c = 'X';
+                    }
+            diag_buf[j][i] = c;
+        }
+        diag_buf[j][CUR_W] = 0;
+        diag_rows[j] = diag_buf[j];
+    }
+}
+
 static u64 usable_end(void)
 {
     const struct bootinfo *bi = BOOTINFO;
@@ -146,7 +193,7 @@ static void restore_under(void)
     for (j = 0; j < CUR_H; j++)
         for (i = 0; i < CUR_W; i++) {
             int x = ux + i, y = uy + j;
-            if (cur_img[j][i] == '.' || x < 0 || x >= lw || y < 0 || y >= lh || !in_hole(x, y))
+            if (cur_spr[j][i] == '.' || x < 0 || x >= lw || y < 0 || y >= lh || !in_hole(x, y))
                 continue;
             for (l = 0; l < sc; l++) {
                 volatile u8 *p = g.fb + (u32)(g.y0 + y * sc + l) * g.pitch + (u32)(g.x0 + x * sc) * bytes;
@@ -159,16 +206,16 @@ static void restore_under(void)
 static void draw_cursor(void)
 {
     int i, j, k, l, sc = g.scale, row = CUR_W * g.scale, any = 0;
-    int fresh = !under_ok || ux != cur_x || uy != cur_y;
+    int fresh = !under_ok || ux != ORGX || uy != ORGY;
     u32 bytes = g.bpp / 8, mask = g.bpp == 32 ? 0xFFFFFFFFu : g.bpp == 24 ? 0xFFFFFFu : 0xFFFFu;
-    vgpu_dirty(g.x0 + cur_x * sc, g.y0 + cur_y * sc, CUR_W * sc, CUR_H * sc);
+    vgpu_dirty(g.x0 + ORGX * sc, g.y0 + ORGY * sc, CUR_W * sc, CUR_H * sc);
     for (j = 0; j < CUR_H; j++) {
-        int y = cur_y + j;
+        int y = ORGY + j;
         if (y < 0 || y >= lh)
             continue;
         for (i = 0; i < CUR_W; i++) {
-            int x = cur_x + i, hole;
-            char ch = cur_img[j][i];
+            int x = ORGX + i, hole;
+            char ch = cur_spr[j][i];
             u32 v;
             if (x < 0 || x >= lw)
                 continue;
@@ -192,8 +239,8 @@ static void draw_cursor(void)
         }
     }
     under_ok = any;
-    ux = cur_x;
-    uy = cur_y;
+    ux = ORGX;
+    uy = ORGY;
 }
 
 /* Mezcla las capas en el rectangulo (coordenadas logicas) y lo escribe en pantalla */
@@ -262,7 +309,7 @@ void fb_present(int x, int y, int w, int h)
             }
         }
     }
-    if (cur_on && x < cur_x + CUR_W && x + w > cur_x && y < cur_y + CUR_H && y + h > cur_y)
+    if (cur_on && x < ORGX + CUR_W && x + w > ORGX && y < ORGY + CUR_H && y + h > ORGY)
         draw_cursor();
 }
 
@@ -306,7 +353,7 @@ int fb_overlay(int op, int *r)
     if (op == 2) {
         if (hx1 > hx0)                          /* la app pinto en el hueco */
             vgpu_dirty(g.x0 + hx0 * g.scale, g.y0 + hy0 * g.scale, (hx1 - hx0) * g.scale, (hy1 - hy0) * g.scale);
-        if (cur_on && hx1 > hx0 && hx0 < cur_x + CUR_W && hx1 > cur_x && hy0 < cur_y + CUR_H && hy1 > cur_y)
+        if (cur_on && hx1 > hx0 && hx0 < ORGX + CUR_W && hx1 > ORGX && hy0 < ORGY + CUR_H && hy1 > ORGY)
             draw_cursor();
         return 0;
     }
@@ -344,13 +391,13 @@ void fb_cursor_show(int show)
         draw_cursor();
     else {
         restore_under();
-        fb_present(cur_x, cur_y, CUR_W, CUR_H);
+        fb_present(ORGX, ORGY, CUR_W, CUR_H);
     }
 }
 
 void fb_cursor_move(int x, int y)
 {
-    int ox = cur_x, oy = cur_y;
+    int ox = ORGX, oy = ORGY;
     if (x == cur_x && y == cur_y)
         return;
     cur_x = x;
@@ -365,4 +412,26 @@ void fb_cursor_move(int x, int y)
         cur_on = was;
         draw_cursor();
     }
+}
+
+/* Forma del puntero: 0 flecha, 1 <-> (borde derecho), 2 ^v (borde de abajo), 3 esquina. Lo pide el escritorio al pasar
+ * sobre el borde o la esquina de una ventana que se puede redimensionar. */
+void fb_cursor_shape(int shape)
+{
+    int ox, oy;
+    if (shape < 0 || shape > 3) shape = 0;
+    if (shape == cur_shape)
+        return;
+    ox = ORGX; oy = ORGY;
+    if (opened && cur_on) {
+        restore_under();                    /* quitar el dibujo viejo con su forma vieja */
+        fb_present(ox, oy, CUR_W, CUR_H);
+    }
+    cur_shape = shape;
+    if (shape == 3 && !diag_rows[0]) build_diag();
+    cur_spr = shape == 1 ? spr_h : shape == 2 ? spr_v : shape == 3 ? (const char *const *)diag_rows : cur_img;
+    cur_hx = shape == 0 ? 0 : 5;
+    cur_hy = shape == 0 ? 0 : shape == 3 ? 5 : 7;
+    if (opened && cur_on)
+        draw_cursor();
 }

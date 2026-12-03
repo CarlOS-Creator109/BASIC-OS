@@ -33,6 +33,7 @@ void audio_irq(void);                   /* desde el reloj: rellena el anillo si 
 void audio_service(void);               /* llenar el anillo: llamar seguido */
 int  audio_busy(void);                  /* 1 = suena algo */
 void audio_stop(void);
+void audio_tune_boot(void);             /* tonada corta de arranque (no bloquea; si no hay tarjeta, no hace nada) */
 
 /* CD de audio: lee n sectores crudos de 2352 bytes desde lba. 0 = bien */
 typedef int (*cd_read_fn)(unsigned int lba, int n, void *buf);
