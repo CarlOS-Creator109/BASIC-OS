@@ -11,7 +11,7 @@
 #   make test     prueba el interprete en el host (sin arrancar el SO)
 #   make clean
 
-KSECT   := 300                       # sectores reservados para el kernel (150 KB); max 306 (/SYS empieza en el LBA 312)
+KSECT   := 306                       # sectores reservados para el kernel (150 KB); max 306 (/SYS empieza en el LBA 312)
 # ARCH=64 (por defecto): PC BASIC de 64 bits.  ARCH=32: variante de 32 bits (modo protegido, sin paginacion);
 # corre en cualquier CPU i686 y en emuladores x86 de 32 bits (v86, en el navegador). 'make 32' la arma en build32/
 # con el mismo codigo, sin tocar los .o de 64 bits.
@@ -71,7 +71,7 @@ entry.o: entry.asm thunk.bin
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
 # de Arch, hacen el codigo mas grande con -O2). Lo que corre siempre (BASIC, VGA, audio, teclado, reloj) sigue en -O2.
-KOS      := vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
+KOS      := binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
 
 kernel.elf: $(OBJS) linker.ld
@@ -81,7 +81,7 @@ kernel.bin: kernel.elf
 	objcopy -O binary $< $@
 	@size=$$(stat -c %s $@); max=$$(( $(KSECT) * 512 )); \
 	 echo "kernel.bin: $$size bytes (maximo $$max)"; \
-	 [ $$size -le $$max ] || { echo "El kernel no cabe: sube KSECT (max 226) o pasa mas archivos a KOS (-Os)"; exit 1; }
+	 [ $$size -le $$max ] || { echo "El kernel no cabe: sube KSECT (max 306) o pasa mas archivos a KOS (-Os)"; exit 1; }
 
 # ---- modulos de /SYS: el escritorio y las apps NO van en el kernel, van como archivos dentro de la imagen ----
 MODLD := ld -m $(LDEMU) -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments
