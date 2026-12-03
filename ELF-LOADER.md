@@ -66,3 +66,11 @@ cargar algo roto.
 
 `tools/elf/elftest.c` carga un ELF con `elf64_load` y llama a su `mod_main` con un kapi de juguete.
 Compila el driver de prueba PIE y debe imprimir y devolver 60.
+
+## Los .BIN de la tienda también van a RAM dinámica
+
+Desde KAPI v13 los `.BIN` PCBM usan el mismo reparto de RAM que los ELF: `binload.c` pide bancos con `ram_api`, copia la imagen y aplica
+una tabla de reubicación (formato `RLOC`: `{u32 'RLOC', count, bytes, img}` tras el programa, offsets en LEB128 de cada u32 a corregir).
+La tabla la genera `tools/mkreloc` comparando dos enlaces del mismo programa (0x9000000 y 0x19000000). A diferencia del ELF PIE no hay
+`R_X86_64_RELATIVE`: las direcciones son inmediatos de 32 bits (`-mcmodel=small`), así que la base debe ser < 2 GB.
+Cuidado al escribir código: una llamada a un símbolo débil ausente (=0) es relativa y cambia con la base; llámalo por puntero.

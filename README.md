@@ -487,6 +487,14 @@ Los programas son modulos PCBM enlazados a **0x9000000**; `make store` compila `
 La direccion del hub va en `HUB.CFG` (`make pc-basic-doom.img HUB_URL=https://...`) o se escribe con la tecla `U`; no hay una por defecto a proposito.
 Guia completa de despliegue y seguridad: [`hub/README.md`](hub/README.md).
 
+### Programas reubicables (RAM dinámica, KAPI v13)
+Los `.BIN` de la tienda ya no tienen que vivir en 0x9000000: el Makefile enlaza cada programa **dos veces** (a `0x9000000` y a `0x19000000`) y
+`tools/mkreloc A.BIN B.BIN SALIDA.BIN` compara ambos: cada u32 que cambia exactamente `0x10000000` es una dirección. Esas posiciones se guardan
+(LEB128) en una cola `RLOC` al final del `.BIN`. `binload.c` reserva bancos con `ram_api`, copia la imagen, suma el desplazamiento y pone a cero el bss.
+Efectos: NetSurf, un juego y PKG pueden estar abiertos a la vez; al cerrar la ventana los bancos se liberan (míralo con `RAM`); un fallo muestra
+el nombre del programa y la dirección para `addr2line`. Un `.BIN` viejo (sin cola) y un sistema viejo (que ignora la cola, está dentro del bss) siguen funcionando.
+Para tus programas: `make store/NOMBRE.BIN` ya lo hace; para NetSurf, `tools/netsurf/build.sh`. Uso desde C: ver `K->binload` en [`KAPI.md`](KAPI.md).
+
 ## Bancos de RAM ("salto de RAM", comando RAM)
 La memoria alta se reparte en **bancos de 32 MB** a partir de `0x9000000`. Un programa pide N bancos seguidos y el kernel le da
 los primeros que estén libres; si ya están ocupados salta a los siguientes, hasta que se acabe la RAM. Al terminar los devuelve.

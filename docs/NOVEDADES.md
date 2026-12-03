@@ -112,3 +112,5 @@ Cadena de Render: hoja (P-256) <- WE1 (P-256) <- **GTS Root R4** (P-384), con fi
 - Probar INSTALL en un USB real (BIOS/legacy).
 - Escritura en USB nativo (EHCI).
 - Opcionales: suavizado/scanlines en Doom, reproductor de video (`PLAY.APP`), volumen separado musica/efectos, prueba con DOOM2.WAD.
+
+- **KAPI v13 / .BIN reubicables:** los programas de la tienda cargan en RAM dinámica (`K->binload`, `binload.c`, `tools/mkreloc`); se pueden abrir varios a la vez y cerrar liberando sus bancos.

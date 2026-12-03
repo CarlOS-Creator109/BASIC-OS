@@ -18,9 +18,25 @@ El kernel carga el módulo (PCBM plano o ELF, ver `ELF-LOADER.md`), y llama a `m
 Dentro no hay libc: nada de `printf`, `malloc`, `memcpy`… solo `K`. Si necesitas memoria, pídela con
 `K->ram`. Si necesitas copiar bytes, escribe tu propio bucle.
 
-**Versión actual: `KAPI_VER 12`** (campo `K->ver`). Los campos se agregan al final entre versiones;
+**Versión actual: `KAPI_VER 13`** (campo `K->ver`). Los campos se agregan al final entre versiones;
 los viejos no se mueven, así que un módulo viejo sigue cargando. Comprueba `K->ver >= N` antes de usar
 algo de una versión nueva.
+
+## Programas reubicables: `K->binload` *(v13)*
+
+`long binload(int op, const char *spec, const void *buf, unsigned len, const char *owner, unsigned long long *out)`
+
+Carga un `.BIN` de la tienda (PCBM enlazado a 0x9000000) en bancos de RAM dinámica, como un ELF PIE. Solo funciona si el
+`.BIN` lleva la tabla de reubicación que añade `tools/mkreloc`; si no, devuelve 1 y hay que usar el camino viejo (0x9000000).
+
+| `op` | Qué hace |
+|---|---|
+| 0 | Carga. `spec` = ruta de archivo, o `buf`/`len` = imagen ya en memoria. `owner` = nombre que sale en `RAM`. Devuelve `0` listo (`out[0]`=base, `out[1]`=bytes, `out[2]`=entrada para llamar con `K`), `1` = `.BIN` viejo sin tabla, `<0` = `MODERR_*`. |
+| 1 | Libera: mata las tareas del programa (`TASK_KILLRANGE`) y devuelve sus bancos. `out[0]`/`out[1]` = base/bytes. |
+| 2 | Adopta una ventana: dado el `wapp` de `wm_take()` (en `buf`), devuelve otro `wapp` cuyo `stop` termina las tareas, llama al `stop` del programa y libera los bancos. Úsalo cuando `mod_main` devuelve `MOD_WINAPP`. |
+
+Límites: la base debe quedar bajo 2 GB (los inmediatos son de 32 bits con signo, `-mcmodel=small`), máximo 64 bancos de 32 MB.
+Dentro del programa no cambia nada: `__mod_base` marca su inicio y la libc arma su heap a partir de ahí.
 
 ## Códigos de retorno de `mod_main`
 
