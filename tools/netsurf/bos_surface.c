@@ -258,8 +258,15 @@ static int bos_fini(nsfb_t *nsfb)
     return 0;
 }
 
+int  bos_play_prepare(void);                           /* bos_download.c: un video .BVC bajado, listo para PLAY */
+static void blit(nsfb_t *nsfb, int x0, int y0, int x1, int y1);
+
 static bool bos_input(nsfb_t *nsfb, nsfb_event_t *ev, int timeout)
 {
+    if (!bos_win && bos_play_prepare()) {              /* pantalla completa: PLAY aqui mismo y luego repintar todo */
+        K->exec("PLAY.APP");
+        blit(nsfb, 0, 0, nsfb->width, nsfb->height);
+    }
     unsigned end = K->ms() + (unsigned)(timeout < 0 ? 0 : timeout);
     (void)nsfb;
     for (;;) {

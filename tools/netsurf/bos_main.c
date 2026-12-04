@@ -46,6 +46,9 @@ void bos_win_lost(void);
 void bos_win_mouse(int x, int y, int btn, int prev);
 void bos_win_resize(int w, int h);
 void bos_win_key(int k);
+int  bos_play_pending(void);
+int  bos_play_prepare(void);
+extern int bos_win_mode;
 
 struct bootinfo_wh { unsigned magic; unsigned short w, h; } __attribute__((packed));
 
@@ -149,6 +152,10 @@ static void w_frame(struct wctx *c)
         if (!closed) { closed = 1; c->close(c); }
         return;
     }
+    if (bos_play_pending() && bos_play_prepare()) {    /* video .BVC bajado: PLAY a pantalla completa, como COSMOS */
+        c->launch("PLAY.APP");
+        bos_win_lost();                                 /* el escritorio repinta todo despues */
+    }
     bos_win_paint(c);
 }
 static void w_key(struct wctx *c, int k) { (void)c; bos_win_key(k); }
@@ -171,6 +178,7 @@ int mod_main(const struct kapi *k)
     if (k->ver >= 8 && k->task && k->wm_publish && k->scr_w && k->scr_w() > 0) {
         int w = k->scr_w(), h = k->scr_h();
         libc_boot(k);
+        bos_win_mode = 1;
         if (load_res() <= 0) { libc_fini(); return 1; }
         bos_win_setup(k);
         app.w = w * 3 / 4; app.h = h * 3 / 4;

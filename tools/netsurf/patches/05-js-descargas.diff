@@ -1,0 +1,27 @@
+--- a/netsurf/frontends/framebuffer/gui.c	2026-12-03 19:08:20.140522887 -0600
++++ b/netsurf/frontends/framebuffer/gui.c	2026-12-03 19:12:56.382599915 -0600
+@@ -557,6 +557,8 @@
+ static nserror set_defaults(struct nsoption_s *defaults)
+ {
+ 	/* Set defaults for absent option strings */
++	/* BASIC-OS: JavaScript (Duktape) encendido */
++	nsoption_set_bool(enable_javascript, true);
+ 	nsoption_setnull_charp(cookie_file, strdup("~/.netsurf/Cookies"));
+ 	nsoption_setnull_charp(cookie_jar, strdup("~/.netsurf/Cookies"));
+ 
+@@ -2185,6 +2187,7 @@
+ 	nsurl *url;
+ 	nserror ret;
+ 	nsfb_t *nsfb;
++	extern struct gui_download_table *bos_download_table __attribute__((weak));   /* tools/netsurf/bos_download.c */
+ 	struct netsurf_table framebuffer_table = {
+ 		.misc = &framebuffer_misc_table,
+ 		.window = &framebuffer_window_table,
+@@ -2193,6 +2196,7 @@
+ 		.utf8 = framebuffer_utf8_table,
+ 		.bitmap = framebuffer_bitmap_table,
+ 		.layout = framebuffer_layout_table,
++		.download = &bos_download_table ? bos_download_table : NULL,
+ 	};
+ 
+         ret = netsurf_register(&framebuffer_table);

@@ -5,11 +5,11 @@
 # 2. Compila bibliotecas y navegador en Linux: eso genera los .c que salen de perl/gperf y dice con que opciones se
 #    compila cada archivo.
 # 3. Vuelve a compilar esas mismas fuentes con la libc de BASIC-OS (-nostdinc + libc/include) y enlaza:
-#      store/NETSURF.BIN       el navegador, con sus recursos dentro (Messages, CSS, welcome.html...) y su icono:
+#      store/NETSURF.BIN       (descargas: bos_download.c) el navegador, con sus recursos dentro (Messages, CSS, welcome.html...) y su icono:
 #                              en la carpeta APPS sale en el escritorio y abre en ventana; se puede subir con PKG
 #      store/NSDUMP.BIN, NSCSS.BIN, TEST.HTM   pruebas sueltas de libdom/hubbub y libcss
-# http/https por BN (bos_fetch.c), PNG/JPEG con stb_image (bos_image.c), GIF/BMP con libnsgif/libnsbmp. Sin JavaScript. Fuente interna de NetSurf.
-# Necesita: gcc, make, perl, gperf, curl, patch  (Arch: sudo pacman -S --needed gperf perl curl patch)
+# http/https por BN (bos_fetch.c), PNG/JPEG con stb_image (bos_image.c), GIF/BMP con libnsgif/libnsbmp. JavaScript con Duktape (nsgenbind genera el DOM). Fuente interna de NetSurf.
+# Necesita: gcc, make, perl, gperf, curl, patch, flex, bison, m4  (Arch: sudo pacman -S --needed gperf perl curl patch)
 set -e
 cd "$(dirname "$0")/../.."
 PB=$(pwd)
@@ -23,7 +23,7 @@ NS=$W/netsurf-all-$VER
 H=$W/host
 TGZ=$W/netsurf-all-$VER.tar.gz                       # se guarda: rehacer las fuentes no vuelve a bajar nada
 # solo estos parches (si quedo uno viejo en la carpeta, se ignora)
-PARCHES="01-fetch-bos.diff 02-config-basic-os.diff 03-image-bos.diff 04-teclas-bos.diff"
+PARCHES="01-fetch-bos.diff 02-config-basic-os.diff 03-image-bos.diff 04-teclas-bos.diff 05-js-descargas.diff"
 SUMA=$(cd tools/netsurf/patches && cat $PARCHES | cksum | cut -d' ' -f1)
 if [ "$(cat "$NS/.parches-basic-os" 2>/dev/null)" != "$SUMA" ]; then
     # fuentes sin parchear, con otros parches o a medias: siempre se parte de fuentes limpias
@@ -50,8 +50,10 @@ for l in $LIBS; do
         NSFB_SDL_AVAILABLE=no NSFB_XCB_AVAILABLE=no NSFB_VNC_AVAILABLE=no NSFB_WLD_AVAILABLE=no \
         > "$W/host_$l.log" 2>&1 || { echo "fallo $l en Linux:"; grep -m5 -E "error|Error" "$W/host_$l.log"; exit 1; }
 done
+export PATH=$H/bin:$PATH      # nsgenbind: genera el pegamento DOM <-> JavaScript
+make -C "$NS/nsgenbind" install PREFIX="$H" > "$W/host_nsgenbind.log" 2>&1 || { echo "fallo nsgenbind (necesita flex y bison)"; exit 1; }
 NSOPT="TARGET=framebuffer NETSURF_FB_FRONTEND=ram NETSURF_USE_CURL=NO NETSURF_USE_OPENSSL=NO NETSURF_USE_JPEG=NO
- NETSURF_USE_PNG=NO NETSURF_USE_WEBP=NO NETSURF_USE_JPEGXL=NO NETSURF_USE_DUKTAPE=NO NETSURF_USE_LIBICONV_PLUG=YES
+ NETSURF_USE_PNG=NO NETSURF_USE_WEBP=NO NETSURF_USE_JPEGXL=NO NETSURF_USE_DUKTAPE=YES NETSURF_USE_LIBICONV_PLUG=YES
  NETSURF_USE_NSLOG=NO NETSURF_USE_NSSVG=NO NETSURF_USE_ROSPRITE=NO PREFIX=$H NSSHARED=$H/share/netsurf-buildsystem"
 make -C "$NS/netsurf" $NSOPT WARNFLAGS=-w -j"$(nproc)" > "$W/host_netsurf.log" 2>&1 || { echo "fallo NetSurf en Linux:"; grep -m5 -E "error|Error" "$W/host_netsurf.log"; exit 1; }
 make -C "$NS/netsurf" $NSOPT -n -B Q= 2>/dev/null | grep -E " -c " > "$W/cc_cmds.txt"
@@ -91,6 +93,7 @@ while IFS= read -r line; do
         -e "s#'-DNETSURF_FB_RESPATH=[^']*'#'-DNETSURF_FB_RESPATH=\"/NETSURF\"'#" \
         -e "s#'-DNETSURF_FB_FONTPATH=[^']*'#'-DNETSURF_FB_FONTPATH=\"/NETSURF/fonts\"'#")
     case "$src" in frontends/framebuffer/gui.c) cmd="$cmd -Dmain=ns_main";; esac
+    case "$src" in *duktape*) cmd="$cmd -U__linux__ -U__linux -Ulinux -U__unix__ -U__unix -U__gnu_linux__";; esac   # Duktape: plataforma generica
     if eval "$cmd" >> "$W/bos_netsurf.log" 2>&1; then ok=$((ok+1)); else echo "FALLA netsurf/$src"; exit 1; fi
 done < "$W/cc_cmds.txt"
 cd "$PB"
@@ -100,6 +103,7 @@ gcc $CF -c tools/netsurf/bos_main.c -o "$W/obj/bos_main.o"
 gcc $CF -I "$NS/netsurf" -I "$NS/netsurf/include" -I "$NS/netsurf/frontends" -I tools/bn -c tools/netsurf/bos_fetch.c -o "$W/obj/bos_fetch.o"
 gcc $CF -I "$NS/netsurf" -I "$NS/netsurf/include" -I "$NS/netsurf/content/handlers" -I "$NS/netsurf/frontends" \
     -I tools/netsurf -c tools/netsurf/bos_image.c -o "$W/obj/bos_image.o"
+gcc $CF -I "$NS/netsurf" -I "$NS/netsurf/include" -I "$NS/netsurf/frontends" -c tools/netsurf/bos_download.c -o "$W/obj/bos_download.o"
 
 # recursos dentro del .BIN: (u16 largo del nombre, nombre, u32 largo, datos) por archivo, todo en gzip
 R=$NS/netsurf/frontends/framebuffer/res
@@ -114,11 +118,11 @@ ld -r -o tools/netsurf/NSLIBS.o "$W"/obj/lib{wapcaplet,parserutils,hubbub,css,do
 LIBCO="libc/libc.o libc/inflate.o libc/libm.o lib.o"
 MODLD="ld -m elf_x86_64 -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments --defsym=MODBASE=0x9000000"
 mkdir -p store
-$MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W/nsres.o" "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
+$MODLD "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W"/obj/bos_download.o "$W/nsres.o" "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.elf"
 objcopy -O binary "$W/netsurf.elf" store/NETSURF.BIN
 # segundo enlace a 0x19000000 -> BIN reubicable (carga en RAM dinamica, como los ELF)
 [ -x tools/mkreloc ] || gcc -O2 -Wall -o tools/mkreloc tools/mkreloc.c
-${MODLD/0x9000000/0x19000000} "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W/nsres.o" "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.hi.elf"
+${MODLD/0x9000000/0x19000000} "$W"/obj/bos_main.o "$W"/obj/bos_surface.o "$W"/obj/bos_fetch.o "$W"/obj/bos_image.o "$W"/obj/bos_download.o "$W/nsres.o" "$W"/obj/netsurf/*.o "$W"/obj/lib*.o $LIBCO -o "$W/netsurf.hi.elf"
 objcopy -O binary "$W/netsurf.hi.elf" "$W/netsurf.hi"
 tools/mkreloc store/NETSURF.BIN "$W/netsurf.hi" store/NETSURF.BIN.new && mv store/NETSURF.BIN.new store/NETSURF.BIN
 

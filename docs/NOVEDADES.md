@@ -115,3 +115,15 @@ Cadena de Render: hoja (P-256) <- WE1 (P-256) <- **GTS Root R4** (P-384), con fi
 
 - **KAPI v13 / .BIN reubicables:** los programas de la tienda cargan en RAM dinámica (`K->binload`, `binload.c`, `tools/mkreloc`); se pueden abrir varios a la vez y cerrar liberando sus bancos.
 - **Pantalla de arranque nueva:** la B de BASIC-OS ondeando como bandera sobre fondo negro, con los creditos y mensajes que rotan. Dura al menos 3.6 s y una tecla la salta (`vga_splash_wait` en `kernel.c`, mensajes en la tabla `spl_msgs` de `vga.c`). El logo vive en `docs/logo.png` y, comprimido, en `splash_logo.h`.
+
+## JavaScript: DUK y QJS, bos-gcc y bosrun
+
+- `tools/bos-gcc`: compila un `.c` con `main()` normal a un `.BIN` reubicable, desde Linux.
+- `DUK.BIN` (Duktape) y `QJS.BIN` (QuickJS) como programas de la tienda; `tools/js/build.sh` los construye. Ver `docs/JS.md`.
+- `tools/bosrun`: corre un `.BIN` en Linux para probar rapido.
+- La libc gana `setjmp.h`, `localtime_r`, `malloc_usable_size`, `alloca`, mas funciones de `math.h` y `lrint`.
+
+## NetSurf con JavaScript y descargas
+
+- NetSurf corre scripts con Duktape + nsgenbind (`<script>`, DOM, `innerHTML`...).
+- Descargas: `/get/X.BIN` del hub a `/APPS`, `.BVC` a `/VIDEOS` y se reproduce con PLAY, el resto a `/DOWNLOADS`. Ver `docs/JS.md`.
