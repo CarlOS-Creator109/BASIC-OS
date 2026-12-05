@@ -185,6 +185,31 @@ int  mouse_raw_get(int *dx, int *dy);
 
 /* ram.c: bancos de RAM de 32 MB */
 void ram_init(void);
+/* ---- mapa de la memoria alta, en un solo sitio ----
+ * Debajo de los bancos hay zonas talladas a mano, cada una en el .c de su dueno. La suma de lo que
+ * piden es MAS que el espacio que hay, asi que no se pisan solo porque los que no caben juntos nunca
+ * corren juntos (DOOM y PLAY son de pantalla completa). Lo unico que SI crece segun la pantalla es el
+ * pool de fb.c, y por eso tiene un techo propio: sin el, a 1920x1080 con varias ventanas abiertas las
+ * superficies del escritorio se metian en DOOM.BIN, en BN.BIN y en el monticulo de iPXE.
+ *
+ *   0x0700000  NET.BIN (iPXE), hasta 0xF00000                  sys/net.c
+ *   0x1000000  capas del framebuffer y superficies de ventanas  fb.c  <- hasta FB_POOL_TOP
+ *   0x4000000  DOOM.BIN / BN.BIN (nunca a la vez)               sys/doomapp.c, sys/bnapp.c
+ *   0x4100000  monticulo de las descargas de iPXE               tools/net/overlay/.../basicos.c
+ *   0x4200000  monticulo, metadatos y WAD de DOOM               sys/doom.c
+ *   0x6000000  copia de la pantalla de PLAY                     sys/play.c
+ *   0x6400000  copia de la pantalla de DOOM                     sys/doom.c
+ *   0x7000000  COSMOS.BIN (ventana, se queda residente)         sys/cosmosapp.c
+ *   0x8000000  tablas y buffer de video de PLAY                 sys/play.c
+ *   0x8F00000  copia limpia de NET.BIN que guarda COSMOS        tools/cosmos/cosmosmm.c
+ *   0xA000000  buffers de SAY (dentro del banco TIENDA)         sys/say.c
+ *   RAM_BANK_BASE  bancos de 32 MB que reparte el kernel        ram.c (K->ram)
+ *
+ * Lo que pida un banco con K->ram nunca choca con nada de arriba: eso es lo que hay que usar en el
+ * codigo nuevo en vez de anadir otra direccion fija a esta lista. */
+#define FB_POOL_TOP   0x4000000ull      /* fb.c no reparte de aqui para arriba (empieza DOOM/BN/iPXE) */
+#define RAM_BANK_BASE 0x9000000ull      /* ram.c reparte de aqui al final de la RAM */
+
 u64  ram_api(int op, u64 a, unsigned n, const char *who);
 int  ram_line(int i, char *out);
 int  ram_ok(u64 addr);

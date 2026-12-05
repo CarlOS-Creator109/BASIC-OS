@@ -16,7 +16,8 @@
 #include "kernel.h"
 
 #define NL 5
-#define POOL_BASE 0x1000000u            /* 16 MB: sobre los modulos y el bss del kernel */
+#define POOL_BASE 0x1000000u            /* 16 MB: sobre los modulos y el bss del kernel.
+                                         * El pool llega hasta FB_POOL_TOP (ver el mapa en kernel.h). */
 
 static u8 *lay[NL];
 static u8 on[NL];
@@ -100,6 +101,8 @@ static u64 usable_end(void)
     }
     if (end > 0x40000000ull)
         end = 0x40000000ull;            /* la memoria mapeada con identidad llega a 1 GB */
+    if (end > FB_POOL_TOP)
+        end = FB_POOL_TOP;              /* de aqui para arriba no es nuestro: ver el mapa en kernel.h */
     return end;
 }
 

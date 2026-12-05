@@ -1,6 +1,8 @@
 /* bnraw.h - pedir una URL a BN desde un programa ("@bnm raw 0x<direccion de struct bnraw>").
  * BN escribe la respuesta COMPLETA (cabeceras + cuerpo, ya sin "chunked") en buf, sin imprimir nada, y deja la IP
- * del DHCP en la caché: si el programa la vuelve a pasar, BN no repite el DHCP. Solo BN (no hay reserva por iPXE).
+ * del DHCP en la caché: si el programa la vuelve a pasar, BN no repite el DHCP.
+ * Si BN no da servicio (sin tarjeta, sin DHCP o no pudo con la peticion), BNM pasa a iPXE de reserva igual que
+ * en "@bnm fetch", copia el cuerpo a buf y deja hdrlen = 0 y status = 200 (iPXE no entrega las cabeceras).
  * Los punteros van como u64 para que la estructura sea igual en 32 y 64 bits. */
 #ifndef BNRAW_H
 #define BNRAW_H

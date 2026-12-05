@@ -1127,6 +1127,38 @@ static u64 hexval(const char *a)
     return v;
 }
 
+/* Reserva de iPXE para el modo raw. Hasta ahora el modo raw era "solo BN": si BN no daba servicio, el
+ * programa que lo usa (NetSurf, COSMOS, el anillo 3 por el syscall 402) se quedaba sin red aunque iPXE si
+ * pudiera con la peticion, mientras que PKG y FORO si tenian reserva. Ahora todos pasan por la misma.
+ * El resultado se copia al buffer del PROGRAMA, asi que la zona fija de bosstash es solo un sitio de paso
+ * y no se queda ocupada despues de la llamada (es lo que hacia que dos ventanas se pisaran). */
+static int raw_ipxe(struct bnraw *r)
+{
+    struct mbox *m = (struct mbox *)(unsigned long)MBOX_ADDR;
+    const char *url = (const char *)(unsigned long)r->url;
+    u32 n;
+    if (!url || !r->buf || !r->cap)
+        return 1;
+    if (r->method && ieq((const char *)(unsigned long)r->method, "POST")) {
+        if (!r->body || !r->bodylen || r->bodylen > APP_MAX)
+            return 1;
+        memcpy((u8 *)(unsigned long)APP_BASE, (const u8 *)(unsigned long)r->body, r->bodylen);
+        m->spare = r->bodylen;
+        if (ipxe_post(url))
+            return 1;
+    } else if (ipxe_run("list", url, 0))
+        return 1;
+    n = m->list_len;
+    if (!n)
+        return 1;
+    if (n > r->cap) { n = r->cap; r->err = BNRAW_SMALL; } else r->err = BNRAW_OK;
+    memcpy((u8 *)(unsigned long)r->buf, (const u8 *)(unsigned long)LIST_ADDR, n);
+    r->len = n;
+    r->hdrlen = 0;                       /* iPXE entrega el cuerpo ya sin cabeceras */
+    r->status = 200;
+    return 0;
+}
+
 static int bnm_raw(const char *a)
 {
     struct bnraw *r = (struct bnraw *)(unsigned long)hexval(a);
@@ -1138,7 +1170,10 @@ static int bnm_raw(const char *a)
     if (nic_resume(r->nicbank)) {
         if (r->nicbank) { K->ram(RAM_FREE, r->nicbank, 0, 0); r->nicbank = 0; }   /* el banco viejo ya no sirve */
         r->gwmac_ok = 0;                             /* tarjeta reiniciada: la cache de ARP puede no valer */
-        if (nic_init()) { r->err = BNRAW_NONIC; return 1; }
+        if (nic_init()) {                        /* sin tarjeta para BN: que lo intente iPXE */
+            if (raw_ipxe(r) == 0) return 0;
+            r->err = BNRAW_NONIC; return 1;
+        }
         r->nicbank = net_bank;
     }
     r->ms_nic = K->ms() - t0;
@@ -1147,7 +1182,11 @@ static int bnm_raw(const char *a)
         gw_known = r->gwmac_ok;
         if (gw_known) memcpy(gw_mac, r->gwmac, 6);
     }
-    else if (do_dhcp()) { r->err = BNRAW_NODHCP; nic_save(); return 1; }
+    else if (do_dhcp()) {                        /* BN sin servicio (sin DHCP / sin enlace) */
+        nic_save();
+        if (raw_ipxe(r) == 0) return 0;
+        r->err = BNRAW_NODHCP; return 1;
+    }
     r->ip = my_ip; r->mask = my_mask; r->gw = my_gw; r->dns = my_dns;
     req_ctype = r->ctype ? (const char *)(unsigned long)r->ctype : 0;
     t1 = K->ms();
@@ -1157,7 +1196,11 @@ static int bnm_raw(const char *a)
     if (gw_known) { memcpy(r->gwmac, gw_mac, 6); r->gwmac_ok = 1; }
     r->ms_http = K->ms() - t1;
     r->ms_total = K->ms() - t0;
-    if (rc || tot <= 0) { r->err = BNRAW_FAIL; nic_save(); return 1; }
+    if (rc || tot <= 0) {                        /* BN no pudo con esta peticion (TLS, timeout...) */
+        nic_save();
+        if (raw_ipxe(r) == 0) return 0;
+        r->err = BNRAW_FAIL; return 1;
+    }
     r->status = status;
     r->hdrlen = (u32)bs;
     r->len = (u32)tot > r->cap ? r->cap : (u32)tot;

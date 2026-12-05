@@ -62,3 +62,7 @@ tools/bn/x509test
 THEPUNTER.TXT
 tools/netsurf/work/
 tools/netsurf/NSLIBS.o
+
+# arbol de la variante de 32 bits (lo rehace 'make 32') y copias viejas por un tar mal extraido
+build32/
+pc-basic/

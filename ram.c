@@ -15,7 +15,7 @@
 #include "kernel.h"
 #include "kapi.h"
 
-#define BANK_BASE  0x9000000ull
+#define BANK_BASE  RAM_BANK_BASE          /* la frontera con fb.c esta en kernel.h */
 #define BANK_SIZE  0x2000000ull
 #define MAXBANKS   4096                     /* 128 GB */
 #define B_FREE     0

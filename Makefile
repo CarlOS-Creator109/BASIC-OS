@@ -118,39 +118,49 @@ $(SYSDIR)/GUI.SYS: $(SYSDIR)/gui.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x300000 $(SYSDIR)/gui.o $(LIBO) -o $(SYSDIR)/gui.elf
 	objcopy -O binary $(SYSDIR)/gui.elf $@
 
-# cada app de ventana se enlaza a su propia direccion para poder estar abierta a la vez
+# Cada app de ventana se enlaza a su propia direccion para poder estar abierta a la vez.
+# La ranura de cada una tiene que ser MAS GRANDE que su span (codigo + datos + bss): si el bss de
+# una llega a donde se carga otra, al cargar la segunda se le borran las variables a la primera.
+# 'make layout' muestra el mapa y 'tools/layout.py' lo revisa solo antes de armar la imagen.
+# Reparto actual (0x400000-0x580000; iPXE se carga en 0x700000, no pasar de 0x6F0000):
 define APP
 $(SYSDIR)/$(1).APP: $(SYSDIR)/$(2).o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=$(3) $(SYSDIR)/$(2).o $(LIBO) -o $(SYSDIR)/$(2).elf
 	objcopy -O binary $(SYSDIR)/$(2).elf $$@
 endef
 $(eval $(call APP,PONG,pong,0x400000))
-$(eval $(call APP,CALC,calc,0x480000))
-$(eval $(call APP,FILES,files,0x500000))
-$(eval $(call APP,YAAI,yaai,0x580000))
-$(eval $(call APP,BASHTERM,bashterm,0x600000))
-$(eval $(call APP,TINYCORE,tinycore,0x680000))
-$(eval $(call APP,NET,net,0x6F0000))
-$(eval $(call APP,DOOM,doomapp,0x6A0000))
-$(eval $(call APP,PKG,pkg,0x6B0000))
-$(eval $(call APP,FORO,foro,0x4C0000))
+$(eval $(call APP,CALC,calc,0x410000))
+$(eval $(call APP,FILES,files,0x420000))
+$(eval $(call APP,YAAI,yaai,0x440000))
+$(eval $(call APP,BASHTERM,bashterm,0x450000))
+$(eval $(call APP,TINYCORE,tinycore,0x460000))
+$(eval $(call APP,NET,net,0x470000))
+$(eval $(call APP,DOOM,doomapp,0x480000))
+$(eval $(call APP,PKG,pkg,0x490000))
+$(eval $(call APP,FORO,foro,0x4D0000))
 $(eval $(call APP,IA,ia,0x4E0000))
-$(eval $(call APP,INSTALL,install,0x6C0000))
-$(eval $(call APP,PLAY,play,0x6D0000))
-$(eval $(call APP,SAY,say,0x6E0000))
-$(eval $(call APP,COSMOS,cosmosapp,0x690000))
-$(eval $(call APP,BN,bnapp,0x6D8000))
-$(eval $(call APP,EDITOR,editor,0x700000))
+$(eval $(call APP,INSTALL,install,0x4F0000))
+$(eval $(call APP,PLAY,play,0x500000))
+$(eval $(call APP,SAY,say,0x510000))
+$(eval $(call APP,COSMOS,cosmosapp,0x540000))
+$(eval $(call APP,BN,bnapp,0x550000))
+$(eval $(call APP,EDITOR,editor,0x560000))
 
 # SAY usa SSE2 (el modulo lo activa solo): sin -mgeneral-regs-only y sin libm
 $(SYSDIR)/say.o: $(SYSDIR)/say.c kapi.h mod_head.h
 	$(CC) $(filter-out -mgeneral-regs-only,$(CFLAGS)) -msse2 -mfpmath=sse -fno-math-errno -fno-strict-aliasing -mstackrealign -I. -c $< -o $@
+
+# mapa de memoria de los modulos de /SYS (ver tools/layout.py)
+layout: $(SYSPATHS)
+	python3 tools/layout.py --tabla $(filter %.APP %.SYS,$(SYSPATHS))
+.PHONY: layout
 
 pc-basic.img: boot.bin stage2.bin kernel.bin $(SYSPATHS) tools/mksys.py
 	dd if=/dev/zero of=$@ bs=512 count=2880 status=none
 	dd if=boot.bin   of=$@ conv=notrunc status=none
 	dd if=stage2.bin of=$@ bs=512 seek=1 conv=notrunc status=none
 	dd if=kernel.bin of=$@ bs=512 seek=5 conv=notrunc status=none
+	python3 tools/layout.py $(filter %.APP %.SYS,$(SYSPATHS))
 	python3 tools/mksys.py $(MKSYSL) $@ $(SYSFILES)
 	@echo "Imagen lista: $@"
 
@@ -480,7 +490,7 @@ SRC32 := $(wildcard *.c *.h *.asm *.ld *.py sys/*.c sys/*.h sys/*.bas tools/*.py
 pc-basic32.img: $(SRC32)
 	rm -rf build32 && mkdir build32
 	tar cf - --exclude='*.o' --exclude='*.elf' --exclude='*.bin' --exclude='*.APP' --exclude='*.SYS' --exclude='*.img' \
-	    --exclude='./build32' --exclude='./tools/linux' --exclude='./tools/net' --exclude='./tools/doom' --exclude='./DOOM.BIN' . | tar xf - -C build32
+	    --exclude='./build32' --exclude='./pc-basic' --exclude='./tools/linux' --exclude='./tools/net' --exclude='./tools/doom' --exclude='./DOOM.BIN' . | tar xf - -C build32
 	$(MAKE) -C build32 ARCH=32 pc-basic.img
 	cp build32/pc-basic.img pc-basic32.img
 	@echo "Imagen lista: pc-basic32.img  (QEMU: qemu-system-i386 -drive format=raw,file=pc-basic32.img,if=floppy; web: v86)"

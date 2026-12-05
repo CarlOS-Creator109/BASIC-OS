@@ -16,9 +16,12 @@ void *memcpy(void *dst, const void *src, unsigned long n);
 
 static const struct kapi *K;
 
-#define DATA_ADDR 0x1000000u        /* aqui se lee YAAI.DAT (max 1.4 MB) */
-#define DATA_MAX  0x180000u
-#define VID_ADDR  0x1200000u        /* aqui se descomprime el video */
+/* Memoria: antes esto usaba 0x1000000 y 0x1200000 fijos, que es justo donde fb.c pone las CAPAS del
+ * framebuffer (POOL_BASE): YAAI le borraba la pantalla al escritorio. Ahora pide un banco al kernel
+ * (K->ram) y pone los dos buffers ahi dentro, como hacen PKG, MPLAY y los programas de la tienda. */
+#define DATA_MAX  0x180000u         /* YAAI.DAT: max 1.4 MB */
+#define VID_OFF   0x180000u         /* el video descomprimido va detras (max 2 MB, ver vraw) */
+static unsigned long data_addr, vid_addr;
 #define VCOLS 120
 #define VROWS 45
 
@@ -243,7 +246,8 @@ static u32 rd32(const u8 *p) { return p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16
 
 int mod_main(const struct kapi *api)
 {
-    const u8 *dat = (const u8 *)DATA_ADDR;
+    const u8 *dat;
+    unsigned long bank;
     unsigned total = 0;
     u32 frames, vraw, vz, nsamp, rate, fps10, fi = 0, dur_ms;
     const u8 *vzp, *aud;
@@ -252,9 +256,17 @@ int mod_main(const struct kapi *api)
 
     K = api;
     K->print("\nYAAI - YOU ARE AN IDIOT\nCARGANDO FD1:YAAI.DAT...\n");
-    r = K->read("FD1:YAAI.DAT", (char *)DATA_ADDR, (int)DATA_MAX, &total);
+    if (!K->ram || !(bank = (unsigned long)K->ram(RAM_ALLOC, 0, 1, "YAAI"))) {
+        K->print("NO HAY UN BANCO DE RAM LIBRE PARA YAAI (CIERRA ALGO Y VUELVE A INTENTAR)\n");
+        return 0;
+    }
+    data_addr = bank;
+    vid_addr = bank + VID_OFF;
+    dat = (const u8 *)data_addr;
+    r = K->read("FD1:YAAI.DAT", (char *)data_addr, (int)DATA_MAX, &total);
     if (r < 0 || total > DATA_MAX || r < 28 || dat[0] != 'Y' || dat[1] != 'A' || dat[2] != 'A' || dat[3] != 'I') {
         K->print("NO ENCUENTRO YAAI.DAT EN FD1. PON EL DISCO YAAI.IMG COMO SEGUNDO DISQUETE.\n");
+        K->ram(RAM_FREE, bank, 0, 0);
         return 0;
     }
     frames = rd32(dat + 4); vraw = rd32(dat + 8); vz = rd32(dat + 12);
@@ -264,21 +276,24 @@ int mod_main(const struct kapi *api)
     aud = vzp + vz;
     if (28 + vz + (nsamp + 1) / 2 > (u32)r || vraw > 0x200000u || !fps10) {
         K->print("YAAI.DAT INCOMPLETO\n");
+        K->ram(RAM_FREE, bank, 0, 0);
         return 0;
     }
-    ok = inflate_raw(vzp, vz, (u8 *)VID_ADDR);
+    ok = inflate_raw(vzp, vz, (u8 *)vid_addr);
     if (ok != (int)vraw) {
         K->print("ERROR AL DESCOMPRIMIR EL VIDEO\n");
+        K->ram(RAM_FREE, bank, 0, 0);
         return 0;
     }
     r = K->vid(0, 0, 0, 0);
     if ((r & 0xFFFF) < VCOLS || (r >> 16) < VROWS) {
         K->vid(2, 0, 0, 0);
         K->print("YAAI NECESITA UNA PANTALLA DE AL MENOS 120X45 CARACTERES (1024X768 O MAS)\n");
+        K->ram(RAM_FREE, bank, 0, 0);
         return 0;
     }
     memset(cell, ' ', sizeof cell);
-    vp = (const u8 *)VID_ADDR;
+    vp = (const u8 *)vid_addr;
     dur_ms = (u32)((unsigned long long)frames * 10000 / fps10);
     K->esc();
     has_audio = K->pcm_play(aud, nsamp, rate);
@@ -305,5 +320,6 @@ int mod_main(const struct kapi *api)
     K->pcm_stop();
     K->vid(2, 0, 0, 0);
     K->print("\nYAAI: YOU ARE AN IDIOT.\n");
+    K->ram(RAM_FREE, bank, 0, 0);
     return 0;
 }
