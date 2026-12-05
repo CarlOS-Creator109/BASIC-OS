@@ -1,0 +1,34 @@
+#!/bin/sh
+# bos-user - compila C normal (con main) a un ELF de RING 3 para BASIC-OS (se corre con RUN3 "HD0.1:/BIN/X.ELF").
+#
+#   tools/bos-user hola.c -o HOLA.ELF          uno o varios .c
+#   tools/bos-user -O2 a.c b.c -o PROG.ELF     lo demas se pasa a gcc
+#
+# El programa usa ulibc/ (mini libc sobre SYSCALL, con los numeros de Linux) y se enlaza como PIE sin libc del
+# sistema: el kernel lo carga en su propio espacio de direcciones (0x80_0040_0000) y aplica las reubicaciones.
+set -e
+ROOT=${BOS_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
+CC=${BOS_CC:-gcc}
+OUT=a.ELF; SRCS=""; FLAGS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) shift; OUT=$1 ;;
+        *.c) SRCS="$SRCS $1" ;;
+        -h|--help) sed -n 2,8p "$0"; exit 0 ;;
+        *) FLAGS="$FLAGS $1" ;;
+    esac
+    shift
+done
+[ -n "$SRCS" ] || { echo "bos-user: no hay archivos .c" >&2; exit 1; }
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+CF="-std=gnu17 -m64 -ffreestanding -fPIE -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none -mno-red-zone -Wall -Wextra -Os"
+INC="-nostdinc -isystem $($CC -print-file-name=include) -I$ROOT/ulibc/include"
+OBJS=""
+for s in $SRCS $ROOT/ulibc/ulibc.c; do
+    o=$TMP/$(echo "$s" | tr '/.' '__').o
+    # shellcheck disable=SC2086
+    $CC $CF $INC $FLAGS -c "$s" -o "$o"
+    OBJS="$OBJS $o"
+done
+ld -pie --no-dynamic-linker -z norelro -z noexecstack -z max-page-size=4096 --build-id=none --no-warn-rwx-segments \
+   -e _start -o "$OUT" $OBJS

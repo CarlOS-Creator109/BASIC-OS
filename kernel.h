@@ -195,6 +195,10 @@ int fd_write(int fd, const void *buf, int n);
 int fd_seek(int fd, int off, int whence);
 int fd_close(int fd);
 
+/* user.c: ring 3 (programas ELF con su espacio de direcciones y NPA) */
+int  user_run(const char *spec, const char *args);   /* 0 bien, <0 error */
+int  npa_line(int i, char *out);
+
 /* task.c: tareas cooperativas */
 void task_yield(void);
 int  task_others_ready(void);            /* task.c: hay otra tarea lista (para el reloj) */

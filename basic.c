@@ -2022,6 +2022,33 @@ static void exec_statement(void)
         r = plat_runbin(file);
         if (r < 0)
             exec_fail(r);
+    } else if (kw("RUN3")) {                    /* RUN3 "HD0.1:/BIN/HOLA.ELF","args": programa de ring 3 con su NPA */
+        char file[STR_MAX + 1];
+        int r, i;
+        if (!get_spec())
+            return;
+        for (i = 0; spec[i]; i++) file[i] = spec[i];
+        file[i] = 0;
+        net_args[0] = 0;
+        skip_ws();
+        if (*tp == ',') {
+            tp++;
+            if (!get_spec())
+                return;
+            for (i = 0; spec[i] && i < (int)sizeof net_args - 1; i++)
+                net_args[i] = spec[i];
+            net_args[i] = 0;
+        }
+        r = plat_run3(file, net_args);
+        if (r < 0)
+            exec_fail(r);
+    } else if (kw("NPA")) {                     /* procesos activos: NPA 1-3 son el sistema, los programas desde el 4 */
+        char ln[96];
+        int i;
+        for (i = 0; npa_line(i, ln); i++) {
+            puts_(ln);
+            plat_putc('\n');
+        }
     } else if (kw("DESKTOP")) {
         int r = plat_exec("GUI.SYS");
         if (r < 0)

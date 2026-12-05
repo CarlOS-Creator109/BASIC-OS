@@ -21,6 +21,8 @@ void         plat_poke(unsigned int addr, int val);
 unsigned int plat_seed(void);
 int          plat_pci_line(int i, char *out);
 int          plat_ram_line(int i, char *out);
+int          npa_line(int i, char *out);                      /* user.c: linea i del comando NPA */
+int          plat_run3(const char *spec, const char *args);  /* RUN3: programa ELF en ring 3 */
 int          plat_task_line(int i, char *out);  /* linea i del comando TAREAS, 0 = no hay mas */
 int          plat_drive_line(int i, char *out);  /* linea de DRIVES, 0 = no hay mas */
 const char  *plat_audio_info(void);             /* estado del audio (texto) */

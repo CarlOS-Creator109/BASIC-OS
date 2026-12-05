@@ -142,6 +142,21 @@ static struct gui_download_window *dl_create(download_context *ctx, struct gui_w
     return d;
 }
 
+/* extension por el contenido (nombre sin extension o con una rara): igual que COSMOS */
+static const char *sniff_ext(const unsigned char *v, size_t n)
+{
+    if (n >= 3 && !memcmp(v, "ID3", 3)) return "MP3";
+    if (n >= 2 && v[0] == 0xFF && (v[1] & 0xE0) == 0xE0 && (v[1] & 0x06)) return "MP3";
+    if (n >= 4 && !memcmp(v, "OggS", 4)) return "OGG";
+    if (n >= 4 && !memcmp(v, "fLaC", 4)) return "FLAC";
+    if (n >= 12 && !memcmp(v, "RIFF", 4) && !memcmp(v + 8, "WAVE", 4)) return "WAV";
+    if (n >= 12 && !memcmp(v, "RIFF", 4) && !memcmp(v + 8, "AVI ", 4)) return "AVI";
+    if (n >= 8 && !memcmp(v + 4, "ftyp", 4)) return (n >= 11 && !memcmp(v + 8, "M4A", 3)) ? "M4A" : "MP4";
+    if (n >= 4 && v[0] == 0x1A && v[1] == 0x45 && v[2] == 0xDF && v[3] == 0xA3) return "MKV";
+    if (n >= 3 && !memcmp(v, "FLV", 3)) return "FLV";
+    return 0;
+}
+
 static nserror dl_data(struct gui_download_window *d, const char *data, unsigned int size)
 {
     if (d->len + size > DL_MAX) return NSERROR_NOMEM;
@@ -155,6 +170,11 @@ static nserror dl_data(struct gui_download_window *d, const char *data, unsigned
     }
     memcpy(d->buf + d->len, data, size);
     d->len += size;
+    if (d->parent && guit->window->set_status && (d->len >> 16) != ((d->len - size) >> 16)) {   /* cada 64 KB */
+        char m[160];
+        snprintf(m, sizeof m, "Descargando %s: %lu KB...", d->name, (unsigned long)(d->len >> 10));
+        guit->window->set_status(d->parent, m);
+    }
     return NSERROR_OK;
 }
 
@@ -183,6 +203,16 @@ static void dl_done(struct gui_download_window *d)
     int bvc = (d->len >= 4 && !memcmp(b, "BVC1", 4)) || !strcasecmp(ext, "BVC");
     int pcbm = d->len >= 16 && !memcmp(b, "PCBM", 4);
     int r;
+    if (!bvc && !pcbm && !in_list(ext, media_ext) && strcasecmp(ext, "BIN")) {
+        const char *se = sniff_ext(b, d->len);          /* "amclassical_two" era un MP3: se guarda como MP3 en VIDEOS */
+        if (se) {
+            char *dot = strrchr(d->name, '.');
+            size_t keep = dot ? (size_t)(dot - d->name) : strlen(d->name);
+            if (keep > 8) keep = 8;                     /* el nombre se recorta, la extension NUNCA */
+            snprintf(d->name + keep, sizeof d->name - keep, ".%s", se);
+            ext = ext_of(d->name);
+        }
+    }
 
     if (!d->len) { status(d->parent, "%s: el servidor no mando nada", d->name, 0); dl_free(d); return; }
     if (bvc) dir = "VIDEOS";

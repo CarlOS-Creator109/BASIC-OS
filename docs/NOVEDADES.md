@@ -1,3 +1,12 @@
+# Ring 3, NPA y feedback de Nomura (Main-0002)
+
+* **Ring 3** (`user.c`, `docs/RING3.md`): programas ELF con su espacio de direcciones, syscalls estilo Linux, NPA = PID
+  (1 KERNEL, 2 BASIC, 3 ESCRITORIO, programas desde el 4). `RUN3`, `NPA`, `tools/bos-user`, `ulibc/`, `user/`.
+* De la bitacora "En busca de Bach" de Nomura: MP3/OGG **sin extension** se reconocen por contenido (NetSurf los guarda
+  en /VIDEOS con extension; MPLAY los lista aunque no tengan extension); NetSurf muestra el progreso de la descarga cada
+  64 KB; el aviso de TLS de BN dice por que no esta verificado (falta ROOTS.DER); el arranque ya dice V1.3.
+  (El nombre de 16 caracteres de COSMOS que perdia la extension ya estaba corregido en este arbol.)
+
 # Novedades: instalador, PKG con disco, hub en Render y HTTPS
 
 Resumen de todo lo agregado en esta etapa de BASIC-OS ("PC BASIC").

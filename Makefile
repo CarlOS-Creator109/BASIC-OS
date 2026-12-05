@@ -35,7 +35,7 @@ endif
 LDFLAGS := -m $(LDEMU) -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
 OBJS := $(ENTRYO) kernel.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
-        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o
+        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o
 
 # todas las versiones; la de video solo si hay un .BVC (make VIDEO=mi.bvc)
 VIDEO ?= VIDEO.BVC
@@ -71,7 +71,7 @@ entry.o: entry.asm thunk.bin
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
 # de Arch, hacen el codigo mas grande con -O2). Lo que corre siempre (BASIC, VGA, audio, teclado, reloj) sigue en -O2.
-KOS      := binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
+KOS      := user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
 
 kernel.elf: $(OBJS) linker.ld
@@ -340,6 +340,7 @@ basic-os-bfs.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs $(WAD) $(w
 	printf 'BASIC-OS File Punther for Boot USB\n' > THEPUNTER.TXT && tools/mkbfs meter $@ THEPUNTER.TXT / > /dev/null
 	tools/mkbfs mkdir $@ /APPS && tools/mkbfs meter $@ store/COMETAS.BIN /APPS > /dev/null
 	tools/mkbfs mkdir $@ /VIDEOS
+	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs revisar $@
 	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 512 -nic user,model=e1000)"
 bfs: basic-os-bfs.img
@@ -406,6 +407,7 @@ build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs 
 	printf 'BASIC-OS File Punther for Boot USB\n' > THEPUNTER.TXT && tools/mkbfs meter $@ THEPUNTER.TXT / > /dev/null
 	tools/mkbfs mkdir $@ /APPS && tools/mkbfs meter $@ store/COMETAS.BIN /APPS > /dev/null
 	tools/mkbfs mkdir $@ /VIDEOS
+	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs revisar $@
 else
 build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbashimg $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) Makefile

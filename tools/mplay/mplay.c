@@ -421,9 +421,29 @@ static int is_media(const char *n)
     return 0;
 }
 
+/* archivo SIN extension reconocida (p. ej. "amclassical_two" que bajo COSMOS): se mira el principio, no el nombre */
+static int sniff_media(const char *spec)
+{
+    unsigned char v[16];
+    unsigned total = 0;
+    int n = K->read(spec, (char *)v, (int)sizeof v, &total);
+    if (n < 12) return 0;
+    if (!memcmp(v, "ID3", 3) || !memcmp(v, "OggS", 4) || !memcmp(v, "fLaC", 4) || !memcmp(v, "FLV", 3)) return 1;
+    if (v[0] == 0xFF && (v[1] & 0xE0) == 0xE0 && (v[1] & 0x06)) return 1;                /* MP3 sin ID3 */
+    if (!memcmp(v, "RIFF", 4) && (!memcmp(v + 8, "WAVE", 4) || !memcmp(v + 8, "AVI ", 4))) return 1;
+    if (!memcmp(v + 4, "ftyp", 4)) return 1;
+    return v[0] == 0x1A && v[1] == 0x45 && v[2] == 0xDF && v[3] == 0xA3;
+}
+
 static void scan_cb(const char *name, unsigned size, int isdir)
 {
-    if (isdir || nfiles >= MAXF || !is_media(name)) return;
+    char sp[96];
+    if (isdir || nfiles >= MAXF) return;
+    if (!is_media(name)) {
+        if (!strstr(scan_base, "/VIDEOS/") || size < 64) return;
+        snprintf(sp, sizeof sp, "%s%s", scan_base, name);
+        if (!sniff_media(sp)) return;
+    }
     snprintf(files[nfiles].spec, sizeof files[nfiles].spec, "%s%s", scan_base, name);
     files[nfiles].size = size;
     nfiles++;

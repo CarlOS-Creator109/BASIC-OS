@@ -38,9 +38,13 @@ struct dtr { u16 lim; u64 base; } __attribute__((packed));
 
 static struct idt_e idt[256] __attribute__((aligned(16)));
 static struct tss tss __attribute__((aligned(16)));
-static u64 gdt[5] __attribute__((aligned(16)));
+static u64 gdt[7] __attribute__((aligned(16)));
 static u8 ist1[16384] __attribute__((aligned(16)));    /* reloj */
 static u8 ist2[16384] __attribute__((aligned(16)));    /* excepciones (tambien si la pila se rompio) */
+
+void user_fault(u64 vec, u64 rip, u64 cr2, u64 err);     /* user.c */
+void user_tick(void);
+void irq_set_rsp0(u64 v) { tss.rsp0 = v; }               /* pila del kernel para las interrupciones que llegan de ring 3 */
 
 /* ---- stubs ---- */
 extern void irq0_entry(void), irq_other_m(void), irq_other_s(void), irq_spurious(void), nmi_entry(void);
@@ -104,6 +108,8 @@ void exc_handler(struct xframe *f)
     u64 cr2;
     int i;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    if ((f->cs & 3) == 3)
+        user_fault(f->vec, f->rip, cr2, f->err);    /* un programa de ring 3 fallo: muere el, no el sistema */
     if (vga_gui_active()) {                     /* en el escritorio: volver a la consola del kernel para que se vea */
         vga_con_select(0);
         vga_gui(0);
@@ -176,9 +182,19 @@ static void pit_rate(unsigned div)              /* canal 0, modo 2 */
 }
 #define PIT_DIV 1193                            /* 1193182 / 1193 = 1000.15 Hz */
 
+/* la BIOS (thunk.asm) deja puesta su GDT chica: sin los selectores de usuario ni el TSS, y sysret fallaria */
+static void load_gdt(void)
+{
+    struct dtr d;
+    d.lim = sizeof gdt - 1;
+    d.base = (u64)(unsigned long)gdt;
+    __asm__ volatile("lgdt %0" : : "m"(d));
+}
+
 static void irq_kernel_mode(void)
 {
     struct dtr d;
+    load_gdt();
     pic_remap(0x20, 0x28);
     outb(0x21, 0xFE);                           /* solo IRQ0 (el reloj) */
     outb(0xA1, 0xFF);
@@ -257,6 +273,8 @@ u64 irq0_handler(struct frame *f)
     if (!(irq_ticks & 1))
         audio_irq();                            /* el sonido no depende del bucle del programa */
     vgpu_tick();                                /* virtio-gpu: manda la imagen a QEMU ~40 veces por segundo */
+    if ((f->cs & 3) == 3 && !(irq_ticks & 7))
+        user_tick();                            /* ring 3: ESC detiene el programa */
     if (irq_ticks % SLICE == 0 && f->cs == 0x08 && f->rip >= 0x9000000ull && task_others_ready()) {
         u64 dst = ((f->rsp - 128) & ~15ull) - sizeof(struct frame);
         return dst;                             /* el stub copia el marco ahi y llama a irq_switch() */
@@ -269,20 +287,22 @@ void irq_init(void)
     int i;
     u64 base;
     struct dtr d;
-    /* GDT nueva: las mismas 3 entradas de entry.asm (0x08 codigo, 0x10 datos) y el TSS en 0x18 */
+    /* GDT nueva: 0x08 codigo y 0x10 datos del kernel, 0x18/0x20 datos y codigo de usuario (user.c) y el TSS en 0x28 */
     gdt[0] = 0;
     gdt[1] = 0x00AF9A000000FFFFull;
     gdt[2] = 0x00CF92000000FFFFull;
+    gdt[3] = 0x00CFF2000000FFFFull;             /* 0x18 datos de usuario (ring 3): selector 0x1B */
+    gdt[4] = 0x00AFFA000000FFFFull;             /* 0x20 codigo de usuario de 64 bits: selector 0x23 */
     tss.ist[0] = (u64)(unsigned long)(ist1 + sizeof ist1);
     tss.ist[1] = (u64)(unsigned long)(ist2 + sizeof ist2);
     tss.iomap = sizeof tss;
     base = (u64)(unsigned long)&tss;
-    gdt[3] = (sizeof tss - 1) | ((base & 0xFFFFFF) << 16) | (0x89ull << 40) | (((base >> 24) & 0xFF) << 56);
-    gdt[4] = base >> 32;
+    gdt[5] = (sizeof tss - 1) | ((base & 0xFFFFFF) << 16) | (0x89ull << 40) | (((base >> 24) & 0xFF) << 56);
+    gdt[6] = base >> 32;
     d.lim = sizeof gdt - 1;
     d.base = (u64)(unsigned long)gdt;
     __asm__ volatile("lgdt %0" : : "m"(d));
-    __asm__ volatile("mov $0x18, %%ax; ltr %%ax" : : : "rax");
+    __asm__ volatile("mov $0x28, %%ax; ltr %%ax" : : : "rax");
     for (i = 0; i < 256; i++) set_gate(i, irq_spurious, 0);
     set_gate(0, exc0, 2); set_gate(1, exc1, 2); set_gate(2, nmi_entry, 2); set_gate(3, exc3, 2); set_gate(4, exc4, 2);
     set_gate(5, exc5, 2); set_gate(6, exc6, 2); set_gate(7, exc7, 2); set_gate(8, exc8, 2); set_gate(9, exc9, 2);

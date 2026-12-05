@@ -327,6 +327,12 @@ int plat_exec(const char *name)
  * mismo del escritorio: por eso solo desde la consola. */
 #define RB_BASE 0x9000000u
 #define RB_MAX  0x2000000u
+int plat_run3(const char *spec, const char *args)
+{
+    int r = user_run(spec, args);
+    return r == -2 || r == -5 ? -2 : r == -3 ? -5 : r;      /* a los codigos de exec_fail() de BASIC */
+}
+
 int plat_runbin(const char *spec)
 {
     const struct { u32 magic, end, entry, base; } *h = (const void *)(unsigned long)RB_BASE;
