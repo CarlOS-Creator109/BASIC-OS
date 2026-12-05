@@ -43,7 +43,7 @@ static u8 ist1[16384] __attribute__((aligned(16)));    /* reloj */
 static u8 ist2[16384] __attribute__((aligned(16)));    /* excepciones (tambien si la pila se rompio) */
 
 void user_fault(u64 vec, u64 rip, u64 cr2, u64 err);     /* user.c */
-void user_tick(void);
+void user_tick(u64 *f);
 void irq_set_rsp0(u64 v) { tss.rsp0 = v; }               /* pila del kernel para las interrupciones que llegan de ring 3 */
 
 /* ---- stubs ---- */
@@ -273,8 +273,8 @@ u64 irq0_handler(struct frame *f)
     if (!(irq_ticks & 1))
         audio_irq();                            /* el sonido no depende del bucle del programa */
     vgpu_tick();                                /* virtio-gpu: manda la imagen a QEMU ~40 veces por segundo */
-    if ((f->cs & 3) == 3 && !(irq_ticks & 7))
-        user_tick();                            /* ring 3: ESC detiene el programa */
+    if ((f->cs & 3) == 3)
+        user_tick((u64 *)f);                    /* ring 3: turno de 10 ms o tecla -> al bucle de user.c */
     if (irq_ticks % SLICE == 0 && f->cs == 0x08 && f->rip >= 0x9000000ull && task_others_ready()) {
         u64 dst = ((f->rsp - 128) & ~15ull) - sizeof(struct frame);
         return dst;                             /* el stub copia el marco ahi y llama a irq_switch() */

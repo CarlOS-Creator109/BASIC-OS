@@ -36,6 +36,20 @@ int    usleep(unsigned us);
 unsigned long clock_ms(void);
 void   exit(int code) __attribute__((noreturn));
 void  *sbrk(long inc);
+int    fork(void);                                   /* hijo: 0, padre: NPA del hijo */
+int    execv(const char *path, char *const argv[]);
+int    execve(const char *path, char *const argv[], char *const envp[]);
+int    waitpid(int npa, int *status, int options);   /* npa -1 = cualquier hijo; WNOHANG */
+int    wait(int *status);
+int    kill(int npa, int sig);
+int    sched_yield(void);
+int    npa_line(int i, char *buf96);                 /* propio de BASIC-OS: linea i de la tabla de procesos */
+#define WNOHANG 1
+#define WIFEXITED(s)   (((s) & 0x7F) == 0)
+#define WEXITSTATUS(s) (((s) >> 8) & 0xFF)
+#define WTERMSIG(s)    ((s) & 0x7F)
+#define SIGKILL 9
+#define SIGTERM 15
 
 void  *malloc(size_t n);
 void  *calloc(size_t a, size_t b);

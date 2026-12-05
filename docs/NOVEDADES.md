@@ -2,6 +2,8 @@
 
 * **Ring 3** (`user.c`, `docs/RING3.md`): programas ELF con su espacio de direcciones, syscalls estilo Linux, NPA = PID
   (1 KERNEL, 2 BASIC, 3 ESCRITORIO, programas desde el 4). `RUN3`, `NPA`, `tools/bos-user`, `ulibc/`, `user/`.
+  Fase 2: varios procesos a la vez con planificador, fork/execve/wait4/kill, la shell `SH.ELF` (segundo plano con &,
+  PS, KILL), funciona en la terminal del escritorio y ARCHIVOS abre los .ELF.
 * De la bitacora "En busca de Bach" de Nomura: MP3/OGG **sin extension** se reconocen por contenido (NetSurf los guarda
   en /VIDEOS con extension; MPLAY los lista aunque no tengan extension); NetSurf muestra el progreso de la descarga cada
   64 KB; el aviso de TLS de BN dice por que no esta verificado (falta ROOTS.DER); el arranque ya dice V1.3.

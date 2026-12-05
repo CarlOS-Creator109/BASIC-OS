@@ -32,6 +32,14 @@ void exit(int code)                              { for (;;) SC3(231, code, 0, 0)
 int usleep(unsigned us)                          { long ts[2] = { us / 1000000, (us % 1000000) * 1000 }; return (int)SC3(35, ts, 0, 0); }
 unsigned sleep(unsigned s)                       { usleep(s * 1000000u); return 0; }
 unsigned long clock_ms(void)                     { long ts[2]; SC3(228, 1, ts, 0); return (unsigned long)ts[0] * 1000 + (unsigned long)ts[1] / 1000000; }
+int fork(void)                                   { return (int)SC3(57, 0, 0, 0); }
+int execve(const char *p, char *const a[], char *const e[]) { return (int)SC3(59, p, a, e); }
+int execv(const char *p, char *const a[])        { return execve(p, a, 0); }
+int waitpid(int n, int *st, int o)               { return (int)syscall(61, n, (long)st, o, 0, 0, 0); }
+int wait(int *st)                                { return waitpid(-1, st, 0); }
+int kill(int n, int s)                           { return (int)SC3(62, n, s, 0); }
+int sched_yield(void)                            { return (int)SC3(24, 0, 0, 0); }
+int npa_line(int i, char *b)                     { return (int)SC3(400, i, b, 0); }
 void *sbrk(long inc)
 {
     long cur = SC3(12, 0, 0, 0), want;

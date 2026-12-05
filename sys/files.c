@@ -242,6 +242,18 @@ static void open_entry(struct wctx *c, int i)
         msg = "CARGADO Y EJECUTANDO EN LA TERMINAL";
         return;
     }
+    if (ends_with(e->name, ".ELF")) {             /* programa de ring 3: corre en la terminal con su NPA */
+        char ln[140];
+        int k = 0;
+        const char *p = "RUN3 \"";
+        while (*p) ln[k++] = *p++;
+        for (p = full; *p && k < 136; p++) ln[k++] = *p;
+        ln[k++] = '"';
+        ln[k] = 0;
+        c->run_basic(ln);
+        msg = "EJECUTANDO EN LA TERMINAL (RING 3)";
+        return;
+    }
     if (ends_with(e->name, ".APP") && full[0] == 'S' && full[1] == 'Y' && full[2] == 'S') {
         c->launch(e->name);
         return;

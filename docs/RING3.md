@@ -39,11 +39,33 @@ kernel y muere con FALLO DE SEGMENTACION), DIV0 (ERROR ARITMETICO), SPIN (bucle 
   termina con 139 (SIGSEGV), 136 (SIGFPE) o 132 (SIGILL). **ESC** mata un programa que no responde (130).
 * La GDT ahora trae 0x18/0x20 (datos y codigo de usuario) y el TSS en 0x28; se recarga tras cada llamada a la BIOS.
 
-## Limites de esta primera fase
+## Fase 2: varios procesos, fork / exec / wait y la shell
 
-* **Un proceso de ring 3 a la vez**, lanzado desde la consola (`RUN3`); no desde el escritorio todavia.
-* Sin `fork`/`exec`/`wait`/pipes ni planificador de procesos: es lo siguiente (cada proceso con su pila del kernel
-  y cambio de contexto desde el reloj).
-* Mientras corre, el resto del sistema espera; las teclas que lleguen mientras calcula se pierden (solo ESC se mira).
-* Necesita al menos dos bancos de 32 MB libres (con 256 MB de RAM solo hay uno libre: usa `-m 512` o mas).
-* Los programas de la tienda (.BIN, NetSurf, COSMOS...) siguen en ring 0.
+* **Planificador**: el reloj le quita la CPU a un proceso de ring 3 cada 10 ms (o en cuanto llega una tecla) y vuelve
+  al bucle del kernel (`user_run`), que atiende el teclado, el escritorio y el audio y elige el siguiente proceso
+  (turno rotativo). Cada proceso guarda sus registros, su estado SSE/x87 (fxsave) y su FS.
+* **Llamadas nuevas**: `fork` (copia todas sus paginas a un banco nuevo), `execve`, `wait4` (con WNOHANG),
+  `kill`, `sched_yield`, `clone` (solo como fork) y la propia 400 (`npa_line`, para `PS`).
+* **Esperas sin gastar CPU**: `read` de la consola, `nanosleep` y `wait4` dejan el proceso "esperando" y corren los
+  demas. La linea del teclado la arma el kernel (eco y borrar) y se le entrega al primer proceso que la pidio.
+  Ctrl+D al principio de la linea = fin de archivo.
+* **Huerfanos**: si el padre termina, sus hijos pasan al NPA 1 (el kernel los recoge). Los que nadie espera quedan
+  como ZOMBI hasta el `wait` del padre.
+* **SH.ELF**, la shell de ring 3: `HOLA a b`, `TIC 4 500 &` (segundo plano), `PS`, `KILL n`, `EXIT`. Busca los
+  programas en `HD0.1:/BIN/NOMBRE.ELF` (o una ruta con `:`). ESC mata a todos los procesos y vuelve a BASIC.
+* Ejemplos nuevos: `FORKT` (3 hijos con fork que cuentan en paralelo, cada uno con su copia de las variables, y el
+  padre los espera) y `TIC n ms`.
+* **Escritorio**: `RUN3` funciona en una TERMINAL del escritorio (el escritorio sigue animado mientras corren), y en
+  ARCHIVOS un `.ELF` se abre con doble clic (lo corre en la terminal con su NPA). `NPA` muestra la columna PADRE.
+
+Probado en QEMU: SH -> FORKT, TIC en segundo plano, SPIN en segundo plano mientras la shell responde, KILL, CRASH
+dentro de la shell (muere solo el, la shell sigue), todo tambien dentro de la terminal del escritorio.
+
+## Limites que quedan
+
+* Sin pipes (`|`), redireccion (`>`), `dup2` ni senales de verdad (kill termina el proceso, no hay manejadores).
+* `fork` copia la memoria entera (sin copy-on-write) y cada proceso ocupa un banco de 32 MB: con 512 MB de RAM caben
+  unos 10 procesos a la vez. Con 256 MB no alcanza (usa `-m 512` o mas).
+* Los descriptores de archivo de `fd.c` son 8 para todo el sistema (compartidos entre padre e hijo como en Unix).
+* Mientras hay procesos de ring 3, la terminal que los lanzo espera (RUN3 vuelve cuando terminan todos).
+* NetSurf, COSMOS, MPLAY y los .BIN de la tienda siguen en ring 0.

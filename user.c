@@ -1,20 +1,18 @@
-/* user.c - RING 3: programas de usuario con su propio espacio de direcciones (el primer paso para ser Unix-like)
+/* user.c - RING 3: procesos de usuario con su propio espacio de direcciones (BASIC-OS se vuelve Unix-like)
  *
- * Hasta ahora todo corria en ring 0 con identidad total: un programa mal hecho tumbaba el sistema. Ahora un
- * programa ELF64 (ver tools/bos-user y ulibc/) corre en ring 3:
- *   - cada proceso tiene su propia PML4. La primera entrada (los primeros 512 GB: kernel, RAM, framebuffer) se
- *     comparte y es SOLO de supervisor; el programa vive en la segunda (0x80_0000_0000 en adelante), que solo
- *     existe en su espacio. Si toca memoria del kernel o de otro lado: fallo de pagina -> el proceso muere con
- *     "fallo de segmentacion" y el sistema sigue.
- *   - llega al kernel con la instruccion SYSCALL y los numeros y registros de Linux x86-64 (rax = numero,
- *     rdi rsi rdx r10 r8 r9 = argumentos, resultado en rax, -errno si falla). Asi mas adelante pueden correr
- *     binarios estaticos de Linux casi tal cual.
- *   - memoria: un banco de 32 MB por proceso (pila del kernel de 128 KB, tablas de pagina y paginas del programa
- *     salen de ahi; el archivo ELF se lee al final del banco). Al terminar el banco se devuelve entero.
- *   - NPA (Numero de Proceso Activo = el PID): NPA 1 KERNEL, 2 BASIC, 3 ESCRITORIO; los programas empiezan en el 4.
+ *   - cada proceso tiene su PML4. La primera entrada (los primeros 512 GB: kernel, RAM, framebuffer) se comparte y es
+ *     SOLO de supervisor; el programa vive en la segunda (0x80_0000_0000 en adelante). Si toca memoria del kernel o
+ *     de otro proceso: fallo de pagina -> muere ese proceso ("fallo de segmentacion") y el sistema sigue.
+ *   - llega al kernel con SYSCALL y los numeros/registros de Linux x86-64 (rax = numero, rdi rsi rdx r10 r8 r9).
+ *   - memoria: un banco de 32 MB por proceso (pila del kernel de 128 KB, tablas, paginas; el ELF se lee en +24 MB).
+ *   - NPA (Numero de Proceso Activo = el PID): 1 KERNEL, 2 BASIC, 3 ESCRITORIO; los programas desde el 4.
+ *   - VARIOS procesos a la vez: fork, execve, wait4, kill, nanosleep, sched_yield. El reloj le quita la CPU a un
+ *     proceso cada 10 ms (o cuando llega una tecla) y vuelve al bucle del kernel (user_run), que atiende el teclado,
+ *     el escritorio y el audio y elige el siguiente proceso listo (turno rotativo).
+ *   - las llamadas que esperan (wait4, read de la consola, nanosleep) no se quedan en el kernel: el proceso se marca
+ *     como "esperando" con sus registros guardados y la CPU pasa a otro. wait4 se REINICIA (rip - 2) al despertar.
  *
- * Por ahora: UN proceso de ring 3 a la vez, lanzado de forma bloqueante desde la consola (RUN3 "HD0.1:/BIN/X.ELF").
- * ESC lo mata (la tecla se revisa desde el reloj). Falta: fork/exec/wait y planificador de procesos (siguiente paso).
+ * RUN3 "HD0.1:/BIN/SH.ELF" corre hasta que terminan todos sus procesos (o ESC, que los mata a todos).
  */
 #include "kernel.h"
 #include "fs.h"
@@ -28,17 +26,23 @@
 #define UMMAP     0x8040000000ull
 #define USTACK    0x8080000000ull               /* tope de la pila */
 #define USTK_SZ   0x40000u                      /* 256 KB */
-#define BANK      0x2000000ull
 #define KSTK      0x20000u                      /* pila del kernel de cada proceso */
 #define STAGE_OFF 0x1800000ull                  /* el ELF se lee en bank+24 MB (max 8 MB) */
 #define STAGE_MAX 0x800000u
-#define MAXP      8
+#define MAXP      16
 #define NFD       16
+#define KFD       8                             /* descriptores del kernel (fd.c) */
+
+enum { P_FREE, P_RUN, P_DONE, P_ZOMBIE, P_WAIT, P_SLEEP, P_READ };
+
+struct uregs { u64 r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax, rip, cs, rflags, rsp, ss; };
 
 struct proc {
-    int npa, state, code;                       /* state: 0 libre, 1 corriendo, 2 termino */
+    struct uregs regs;
+    u8 fx[512] __attribute__((aligned(16)));
+    int npa, ppid, state, code;                 /* code: estado para wait (salida << 8, o la senal) */
     char name[12];
-    u64 bank, off, lim, cr3, brk, mmap;
+    u64 bank, off, cr3, brk, mmap, fsbase, wake, rbuf, rlen;
     int fd[NFD];                                /* descriptor del kernel + 1 (0 = libre) */
     char lb[256];
     int lbn, lbp;
@@ -46,24 +50,25 @@ struct proc {
 
 static struct proc P[MAXP];
 static struct proc *cur, *uctx;
-static int next_npa = 4;
+static int next_npa = 4, running, last;
+static u8 kref[KFD];
 u64 kcr3, kctx_rsp, ksp_top, usr_rsp;
 static int sys_ready;
+static char line[256];
+static int linen;
 
 void irq_set_rsp0(u64 v);
 
 /* ---- entrada y salida de ring 3 ---- */
 __asm__(
     ".text\n"
-    /* user_go(cr3, rip, rsp, ksp): guarda el contexto del que llama, cambia de PML4 y entra a ring 3 con iretq */
+    /* user_go(regs, cr3): guarda el contexto del kernel, cambia de PML4 y entra al proceso con sus registros */
     ".globl user_go\nuser_go:\n"
     " pushfq\n push %rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n"
-    " mov %rsp, kctx_rsp(%rip)\n mov %rcx, ksp_top(%rip)\n mov %rdi, %cr3\n"
-    " push $0x1B\n push %rdx\n push $0x202\n push $0x23\n push %rsi\n"
-    " xor %eax,%eax\n xor %ebx,%ebx\n xor %ecx,%ecx\n xor %edx,%edx\n xor %esi,%esi\n xor %edi,%edi\n xor %ebp,%ebp\n"
-    " xor %r8d,%r8d\n xor %r9d,%r9d\n xor %r10d,%r10d\n xor %r11d,%r11d\n xor %r12d,%r12d\n xor %r13d,%r13d\n"
-    " xor %r14d,%r14d\n xor %r15d,%r15d\n iretq\n"
-    /* user_back(status): vuelve (desde un syscall, una excepcion o el reloj) al que llamo a user_go */
+    " cli\n mov %rsp, kctx_rsp(%rip)\n mov %rsi, %cr3\n mov %rdi, %rsp\n"
+    " pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rbp\n pop %rdi\n"
+    " pop %rsi\n pop %rdx\n pop %rcx\n pop %rbx\n pop %rax\n iretq\n"
+    /* user_back(x): vuelve (desde un syscall, una excepcion o el reloj) al bucle del kernel */
     ".globl user_back\nuser_back:\n"
     " cli\n mov kcr3(%rip), %rax\n mov %rax, %cr3\n mov kctx_rsp(%rip), %rsp\n mov %rdi, %rax\n"
     " pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n popfq\n ret\n"
@@ -76,12 +81,13 @@ __asm__(
     " pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbp\n pop %rbx\n pop %r9\n pop %r8\n pop %r10\n pop %rdx\n"
     " pop %rsi\n pop %rdi\n pop %rax\n pop %rcx\n pop %r11\n pop %rsp\n sysretq\n");
 
-u64 user_go(u64 cr3, u64 rip, u64 rsp, u64 ksp);
-void user_back(u64 status) __attribute__((noreturn));
+u64 user_go(struct uregs *r, u64 cr3);
+void user_back(u64 x) __attribute__((noreturn));
 extern void syscall_entry(void);
 
 static void wrmsr(u32 m, u64 v) { __asm__ volatile("wrmsr" : : "c"(m), "a"((u32)v), "d"((u32)(v >> 32))); }
 static u64 rdmsr(u32 m) { u32 lo, hi; __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(m)); return ((u64)hi << 32) | lo; }
+static void load_cr3(u64 v) { __asm__ volatile("mov %0, %%cr3" : : "r"(v) : "memory"); }
 
 static void sys_setup(void)
 {
@@ -97,7 +103,7 @@ static void sys_setup(void)
 static u64 frame(struct proc *p)
 {
     u64 a;
-    if (p->off + 4096 > p->lim) return 0;
+    if (p->off + 4096 > STAGE_OFF) return 0;
     a = p->bank + p->off;
     p->off += 4096;
     memset((void *)(unsigned long)a, 0, 4096);
@@ -133,7 +139,7 @@ static int mappage(struct proc *p, u64 va, int rw)
     return 0;
 }
 
-static int uok(u64 va, u64 n, int w)                /* [va, va+n) es del proceso y esta mapeado? */
+static int uok(u64 va, u64 n, int w)                /* [va, va+n) es del proceso uctx y esta mapeado? */
 {
     u64 a, need = w ? 7 : 5;
     if (va < UBASE || va + n < va || va + n > UTOP) return 0;
@@ -156,18 +162,63 @@ static int ustr(u64 va, char *out, int max)         /* cadena del usuario -> ker
     return 0;
 }
 
+/* espacio nuevo y vacio (solo la parte del kernel) */
+static int new_space(struct proc *p)
+{
+    p->off = KSTK;
+    p->cr3 = frame(p);
+    if (!p->cr3) return -1;
+    ((u64 *)(unsigned long)p->cr3)[0] = ((const u64 *)(unsigned long)(kcr3 & ~0xFFFull))[0];
+    p->brk = 0;
+    p->mmap = UMMAP;
+    return 0;
+}
+
+/* fork: copia todas las paginas del usuario de s a d */
+static int copy_space(struct proc *s, struct proc *d)
+{
+    const u64 *l3 = (const u64 *)(unsigned long)(((const u64 *)(unsigned long)s->cr3)[1] & 0x000FFFFFFFFFF000ull);
+    int i, j, k;
+    if (!(((const u64 *)(unsigned long)s->cr3)[1] & 1)) return 0;
+    for (i = 0; i < 512; i++) {
+        const u64 *l2;
+        if (!(l3[i] & 1)) continue;
+        l2 = (const u64 *)(unsigned long)(l3[i] & 0x000FFFFFFFFFF000ull);
+        for (j = 0; j < 512; j++) {
+            const u64 *l1;
+            if (!(l2[j] & 1)) continue;
+            l1 = (const u64 *)(unsigned long)(l2[j] & 0x000FFFFFFFFFF000ull);
+            for (k = 0; k < 512; k++) {
+                u64 va = UBASE | ((u64)i << 30) | ((u64)j << 21) | ((u64)k << 12), *e;
+                if (!(l1[k] & 1)) continue;
+                if (mappage(d, va, (int)(l1[k] & 2))) return -1;
+                e = pte(d, va, 0);
+                memcpy((void *)(unsigned long)(*e & 0x000FFFFFFFFFF000ull),
+                       (const void *)(unsigned long)(l1[k] & 0x000FFFFFFFFFF000ull), 4096);
+            }
+        }
+    }
+    return 0;
+}
+
 /* ---- ELF ---- */
 struct eh { u8 id[16]; u16 type, machine; u32 ver; u64 entry, phoff, shoff; u32 flags; u16 ehs, phes, phn, shes, shn, shx; };
 struct ph { u32 type, flags; u64 off, vaddr, paddr, filesz, memsz, align; };
 
+static int elf_ok(const u8 *f, unsigned len)
+{
+    const struct eh *e = (const struct eh *)f;
+    return len >= sizeof *e && e->id[0] == 0x7F && e->id[1] == 'E' && e->id[2] == 'L' && e->id[3] == 'F' &&
+           e->id[4] == 2 && e->machine == 62 && (e->type == 2 || e->type == 3) && e->phoff + (u64)e->phn * e->phes <= len;
+}
+
+/* con el cr3 del proceso activo */
 static int load_elf(struct proc *p, const u8 *f, unsigned len, u64 *entry)
 {
     const struct eh *e = (const struct eh *)f;
     u64 min = ~0ull, bias, end = 0;
     int i;
-    if (len < sizeof *e || e->id[0] != 0x7F || e->id[1] != 'E' || e->id[2] != 'L' || e->id[3] != 'F' ||
-        e->id[4] != 2 || e->machine != 62 || (e->type != 2 && e->type != 3) || e->phoff + (u64)e->phn * e->phes > len)
-        return -2;
+    if (!elf_ok(f, len)) return -2;
     for (i = 0; i < e->phn; i++) {
         const struct ph *h = (const struct ph *)(f + e->phoff + (u64)i * e->phes);
         if (h->type == 1 && h->vaddr < min) min = h->vaddr;
@@ -208,58 +259,126 @@ static int load_elf(struct proc *p, const u8 *f, unsigned len, u64 *entry)
 }
 
 /* pila inicial: argc, argv, envp vacio y auxv (AT_PAGESZ), como la deja Linux */
-static u64 push_str(u64 sp, const char *s, int l)
+static u64 build_stack(struct proc *p, int argc, char **argv)
 {
-    sp -= (u64)l + 1;
-    memcpy((void *)(unsigned long)sp, s, (size_t)l + 1);
-    return sp;
-}
-
-static u64 build_stack(struct proc *p, const char *prog, const char *args)
-{
-    u64 sp = USTACK, a, ptr[17], *w;
-    char tmp[100];
-    const char *q = args ? args : "";
-    int n = 0, i, l;
+    u64 sp = USTACK, a, ptr[32], *w;
+    int i, l;
     for (a = USTACK - USTK_SZ; a < USTACK; a += 4096)
         if (mappage(p, a, 1)) return 0;
-    l = (int)strlen(prog);
-    sp = push_str(sp, prog, l);                                 /* argv[0] = nombre del programa */
-    ptr[n++] = sp;
-    while (n < 16) {                                            /* los demas, separados por espacios ("" agrupa) */
-        int quo = 0;
-        while (*q == ' ') q++;
-        if (!*q) break;
-        for (l = 0; *q && (quo || *q != ' ') && l < 99; q++) {
-            if (*q == '"' || *q == '\'') quo ^= 1;          /* "..." o '...' agrupan (en BASIC no se puede escapar ") */
-            else tmp[l++] = *q;
-        }
-        tmp[l] = 0;
-        sp = push_str(sp, tmp, l);
-        ptr[n++] = sp;
+    if (argc > 31) argc = 31;
+    for (i = 0; i < argc; i++) {
+        l = (int)strlen(argv[i]);
+        sp -= (u64)l + 1;
+        memcpy((void *)(unsigned long)sp, argv[i], (size_t)l + 1);
+        ptr[i] = sp;
     }
-    sp -= (u64)(n + 7) * 8;
+    sp -= (u64)(argc + 7) * 8;
     sp &= ~15ull;
     w = (u64 *)(unsigned long)sp;
-    for (i = 0; i < n + 7; i++) w[i] = 0;
-    w[0] = (u64)n;
-    for (i = 0; i < n; i++) w[1 + i] = ptr[i];
-    w[n + 3] = 6;                                               /* AT_PAGESZ */
-    w[n + 4] = 4096;
+    for (i = 0; i < argc + 7; i++) w[i] = 0;
+    w[0] = (u64)argc;
+    for (i = 0; i < argc; i++) w[1 + i] = ptr[i];
+    w[argc + 3] = 6;                                            /* AT_PAGESZ */
+    w[argc + 4] = 4096;
     return sp;
 }
 
-/* ---- NPA ---- */
-static struct proc *new_proc(void)
+static void set_name(struct proc *p, const char *spec)
+{
+    int i, k = 0;
+    for (i = 0; spec[i]; i++) if (spec[i] == '/' || spec[i] == ':') k = i + 1;
+    for (i = 0; spec[k + i] && spec[k + i] != '.' && i < 11; i++) p->name[i] = spec[k + i];
+    p->name[i] = 0;
+}
+
+static void fresh_regs(struct proc *p, u64 entry, u64 sp)
+{
+    memset(&p->regs, 0, sizeof p->regs);
+    memset(p->fx, 0, sizeof p->fx);
+    *(u16 *)p->fx = 0x37F;                      /* FCW por defecto */
+    *(u32 *)(p->fx + 24) = 0x1F80;              /* MXCSR por defecto */
+    p->regs.rip = entry;
+    p->regs.rsp = sp;
+    p->regs.cs = 0x23;
+    p->regs.ss = 0x1B;
+    p->regs.rflags = 0x202;
+    p->fsbase = 0;
+}
+
+/* carga spec en p (que ya tiene banco). El archivo se lee en el area de paso del banco. 0 bien */
+static int exec_into(struct proc *p, const char *spec, int argc, char **argv, int fresh)
+{
+    const u8 *img = (const u8 *)(unsigned long)(p->bank + STAGE_OFF);
+    unsigned total = 0;
+    int n, r;
+    u64 entry = 0, sp;
+    n = fs_read(spec, (char *)(unsigned long)img, (int)STAGE_MAX, &total);
+    if (n < 0) return -1;
+    if (total > STAGE_MAX) return -3;
+    if (!elf_ok(img, (unsigned)n)) return -2;
+    if (!fresh) load_cr3(kcr3);                 /* el espacio viejo se va a pisar */
+    if (new_space(p)) return -3;
+    load_cr3(p->cr3);
+    uctx = p;
+    r = load_elf(p, img, (unsigned)n, &entry);
+    sp = r ? 0 : build_stack(p, argc, argv);
+    load_cr3(cur ? cur->cr3 : kcr3);
+    if (r || !sp) return r ? r : -3;
+    fresh_regs(p, entry, sp);
+    set_name(p, spec);
+    return 0;
+}
+
+/* ---- procesos ---- */
+static struct proc *proc_new(int ppid)
 {
     int i, best = -1;
+    u64 bank;
     for (i = 0; i < MAXP; i++) {
-        if (!P[i].state) { best = i; break; }
-        if (P[i].state == 2 && (best < 0 || P[i].npa < P[best].npa)) best = i;     /* la mas vieja ya terminada */
+        if (P[i].state == P_FREE) { best = i; break; }
+        if (P[i].state == P_DONE && (best < 0 || P[i].npa < P[best].npa)) best = i;    /* la mas vieja ya terminada */
     }
     if (best < 0) return 0;
+    bank = ram_api(RAM_ALLOC, 0, 1, "NPA");
+    if (!bank) return 0;
     memset(&P[best], 0, sizeof P[best]);
+    P[best].bank = bank;
+    P[best].ppid = ppid;
+    P[best].npa = next_npa++;
     return &P[best];
+}
+
+static void fd_drop(int k)
+{
+    if (k > 0 && kref[k - 1] && !--kref[k - 1]) fd_close(k - 1);
+}
+
+static int live(const struct proc *p) { return p->state == P_RUN || p->state >= P_WAIT; }
+
+/* termina p con el estado st (codigo para wait) */
+static void release(struct proc *p, int st)
+{
+    int i;
+    for (i = 3; i < NFD; i++) { fd_drop(p->fd[i]); p->fd[i] = 0; }
+    ram_api(RAM_FREE, p->bank, 0, 0);
+    p->bank = 0;
+    p->code = st;
+    p->state = p->ppid <= 2 ? P_DONE : P_ZOMBIE;
+    for (i = 0; i < MAXP; i++) {
+        if (P[i].ppid != p->npa || P[i].state == P_FREE) continue;
+        P[i].ppid = 1;                          /* los huerfanos pasan al kernel */
+        if (P[i].state == P_ZOMBIE) P[i].state = P_DONE;
+    }
+    for (i = 0; i < MAXP; i++)                  /* el padre que esperaba se despierta (y repite wait4) */
+        if (P[i].npa == p->ppid && P[i].state == P_WAIT) P[i].state = P_RUN;
+}
+
+static struct proc *by_npa(int n)
+{
+    int i;
+    for (i = 0; i < MAXP; i++)
+        if (P[i].state != P_FREE && P[i].npa == n) return &P[i];
+    return 0;
 }
 
 static char *itoa_(char *o, long v)
@@ -272,32 +391,37 @@ static char *itoa_(char *o, long v)
     return o;
 }
 static char *cat_(char *o, const char *s) { while (*s) *o++ = *s++; return o; }
+static char *pad_(char *o, const char *s, int w) { int n = 0; while (*s) { *o++ = *s++; n++; } while (n++ < w) *o++ = ' '; return o; }
 
 /* linea i del comando NPA (0 = no hay mas) */
 int npa_line(int i, char *out)
 {
     static const char *const fixed[3] = { "KERNEL", "BASIC", "ESCRITORIO" };
+    static const char *const st[] = { "", "CORRIENDO", "TERMINO", "ZOMBI", "ESPERA HIJO", "DURMIENDO", "LEE TECLADO" };
     char *o = out;
     int k, n = 0;
-    if (i < 3) {
-        o = itoa_(o, i + 1);
-        o = cat_(o, "  ");
-        o = cat_(o, fixed[i]);
-        for (k = (int)strlen(fixed[i]); k < 12; k++) *o++ = ' ';
-        o = cat_(o, i == 2 && !vga_gui_active() ? "APAGADO" : "VIVO");
+    if (i == 0) { cat_(o, "NPA PADRE NOMBRE      ESTADO")[0] = 0; return 1; }
+    if (i <= 3) {
+        o = itoa_(o, i);
+        o = cat_(o, "   -     ");
+        o = pad_(o, fixed[i - 1], 12);
+        o = cat_(o, i == 3 && !vga_gui_active() ? "APAGADO" : "VIVO");
         *o = 0;
         return 1;
     }
     for (k = 0; k < MAXP; k++) {
         struct proc *p = &P[k];
-        int j;
-        if (!p->state || n++ != i - 3) continue;
-        o = itoa_(o, p->npa);
-        o = cat_(o, "  ");
-        o = cat_(o, p->name);
-        for (j = (int)strlen(p->name); j < 12; j++) *o++ = ' ';
-        if (p->state == 1) o = cat_(o, "CORRIENDO  RING 3");
-        else { o = cat_(o, "TERMINO  CODIGO "); o = itoa_(o, p->code); }
+        if (!p->state || n++ != i - 4) continue;
+        o = pad_(itoa_(o, p->npa), "", 0);
+        while (o - out < 4) *o++ = ' ';
+        o = itoa_(o, p->ppid);
+        while (o - out < 10) *o++ = ' ';
+        o = pad_(o, p->name, 12);
+        o = cat_(o, p == cur ? "CORRIENDO" : st[p->state]);
+        if (p->state == P_DONE || p->state == P_ZOMBIE) {
+            o = cat_(o, (p->code & 0x7F) ? "  SENAL " : "  CODIGO ");
+            o = itoa_(o, (p->code & 0x7F) ? (p->code & 0x7F) : (p->code >> 8) & 0xFF);
+        }
         *o = 0;
         return 1;
     }
@@ -308,13 +432,27 @@ int npa_line(int i, char *out)
 struct sregs { u64 r15, r14, r13, r12, rbp, rbx, r9, r8, r10, rdx, rsi, rdi, rax, rcx, r11, rsp; };
 
 #define E_NOENT  2
+#define E_SRCH   3
+#define E_NOEXEC 8
 #define E_BADF   9
+#define E_CHILD  10
+#define E_AGAIN  11
 #define E_NOMEM  12
 #define E_FAULT  14
 #define E_INVAL  22
 #define E_MFILE  24
 #define E_NOTTY  25
 #define E_NOSYS  38
+
+/* guarda los registros del syscall en cur->regs (para dejar el proceso y seguir despues en rip con rax) */
+static void save_sregs(struct proc *p, const struct sregs *r, u64 rip, u64 rax)
+{
+    struct uregs *u = &p->regs;
+    u->r15 = r->r15; u->r14 = r->r14; u->r13 = r->r13; u->r12 = r->r12; u->rbp = r->rbp; u->rbx = r->rbx;
+    u->r9 = r->r9; u->r8 = r->r8; u->r10 = r->r10; u->rdx = r->rdx; u->rsi = r->rsi; u->rdi = r->rdi;
+    u->r11 = r->r11; u->rcx = r->rcx; u->rax = rax; u->rip = rip;
+    u->cs = 0x23; u->ss = 0x1B; u->rflags = r->r11 | 0x200; u->rsp = r->rsp;
+}
 
 static long do_write(int fd, u64 buf, u64 n)
 {
@@ -325,25 +463,14 @@ static long do_write(int fd, u64 buf, u64 n)
         return (long)n;
     }
     if (fd < 3 || fd >= NFD || !cur->fd[fd]) return -E_BADF;
-    i = (u64)fd_write(cur->fd[fd] - 1, (const void *)(unsigned long)buf, (int)n);
-    return (long)i;
+    return fd_write(cur->fd[fd] - 1, (const void *)(unsigned long)buf, (int)n);
 }
 
-static long do_read(int fd, u64 buf, u64 n)
+static long take_line(struct proc *p, char *dst, u64 n)            /* lo que quede de la linea ya escrita */
 {
-    if (!uok(buf, n, 1)) return -E_FAULT;
-    if (fd == 0) {                              /* consola: por lineas, como una terminal normal */
-        u64 got = 0;
-        if (cur->lbp >= cur->lbn) {
-            cur->lbn = kbd_readline(cur->lb, 255);
-            cur->lb[cur->lbn++] = '\n';
-            cur->lbp = 0;
-        }
-        while (got < n && cur->lbp < cur->lbn) ((char *)(unsigned long)buf)[got++] = cur->lb[cur->lbp++];
-        return (long)got;
-    }
-    if (fd < 3 || fd >= NFD || !cur->fd[fd]) return -E_BADF;
-    return fd_read(cur->fd[fd] - 1, (void *)(unsigned long)buf, (int)n);
+    u64 got = 0;
+    while (got < n && p->lbp < p->lbn) dst[got++] = p->lb[p->lbp++];
+    return (long)got;
 }
 
 static long do_open(u64 path, int flags)
@@ -357,27 +484,36 @@ static long do_open(u64 path, int flags)
     kfd = fd_open(sp, mode);
     if (kfd < 0) return kfd == FDERR_MANY ? -E_MFILE : kfd == FDERR_NOMEM ? -E_NOMEM : -E_NOENT;
     cur->fd[fd] = kfd + 1;
+    kref[kfd] = 1;
     return fd;
 }
 
-static void close_all(struct proc *p)
-{
-    int i;
-    for (i = 3; i < NFD; i++)
-        if (p->fd[i]) { fd_close(p->fd[i] - 1); p->fd[i] = 0; }
-}
+static char xbuf[1024];
+static char *xargv[32];
 
 long sys_handler(struct sregs *r)
 {
     long res = -E_NOSYS;
     u64 a = r->rdi, b = r->rsi, c = r->rdx;
+    uctx = cur;
     __asm__ volatile("sti");
     switch (r->rax) {
-    case 0: res = do_read((int)a, b, c); break;
+    case 0:                                     /* read */
+        if (!uok(b, c, 1)) { res = -E_FAULT; break; }
+        if (a == 0) {                           /* consola: por lineas; si no hay, el proceso espera y otro corre */
+            if (cur->lbp < cur->lbn) { res = take_line(cur, (char *)(unsigned long)b, c); break; }
+            cur->rbuf = b; cur->rlen = c;
+            cur->state = P_READ;
+            save_sregs(cur, r, r->rcx, 0);
+            user_back(1);
+        }
+        if (a < 3 || a >= NFD || !cur->fd[a]) { res = -E_BADF; break; }
+        res = fd_read(cur->fd[a] - 1, (void *)(unsigned long)b, (int)c);
+        break;
     case 1: res = do_write((int)a, b, c); break;
     case 2: res = do_open(a, (int)b); break;
     case 3:
-        if (a >= 3 && a < NFD && cur->fd[a]) { res = fd_close(cur->fd[a] - 1) < 0 ? -E_BADF : 0; cur->fd[a] = 0; }
+        if (a >= 3 && a < NFD && cur->fd[a]) { fd_drop(cur->fd[a]); cur->fd[a] = 0; res = 0; }
         else res = a < 3 ? 0 : -E_BADF;
         break;
     case 8:
@@ -389,8 +525,10 @@ long sys_handler(struct sregs *r)
         if (!(r->r10 & 0x20) || !len || len > 0x1000000) { res = -E_INVAL; break; }
         v = cur->mmap;
         for (m = 0; m < len; m += 4096)
-            if (mappage(cur, v + m, 1)) { res = -E_NOMEM; break; }
-        if (m >= len) { cur->mmap += len; res = (long)v; }
+            if (mappage(cur, v + m, 1)) break;
+        if (m < len) { res = -E_NOMEM; break; }
+        cur->mmap += len;
+        res = (long)v;
         break;
     }
     case 11: res = 0; break;                    /* munmap: la memoria vuelve al terminar el proceso */
@@ -418,24 +556,106 @@ long sys_handler(struct sregs *r)
         res = t;
         break;
     }
-    case 35: {                                  /* nanosleep */
-        u64 t0 = irq_ticks, ms;
+    case 24:                                    /* sched_yield */
+        save_sregs(cur, r, r->rcx, 0);
+        user_back(1);
+    case 35:                                    /* nanosleep: duerme sin gastar CPU; corren los demas */
         if (!uok(a, 16, 0)) { res = -E_FAULT; break; }
-        ms = ((const u64 *)(unsigned long)a)[0] * 1000 + ((const u64 *)(unsigned long)a)[1] / 1000000;
-        while (irq_ticks - t0 < ms) cpu_idle();
+        cur->wake = irq_ticks + ((const u64 *)(unsigned long)a)[0] * 1000 + ((const u64 *)(unsigned long)a)[1] / 1000000;
+        cur->state = P_SLEEP;
+        save_sregs(cur, r, r->rcx, 0);
+        user_back(1);
+    case 39: case 186: res = cur->npa; break;   /* getpid / gettid: el NPA */
+    case 218: res = cur->npa; break;            /* set_tid_address */
+    case 110: res = cur->ppid; break;           /* getppid */
+    case 102: case 104: case 107: case 108: res = 0; break;
+    case 56:                                    /* clone: solo como fork (flags = SIGCHLD) */
+        if ((a & ~0xFFull) || b) break;
+        /* fallthrough */
+    case 57: {                                  /* fork */
+        struct proc *q = proc_new(cur->npa);
+        int i;
+        if (!q) { res = -E_AGAIN; break; }
+        if (new_space(q) || copy_space(cur, q)) { ram_api(RAM_FREE, q->bank, 0, 0); q->state = P_FREE; res = -E_NOMEM; break; }
+        memcpy(q->name, cur->name, sizeof q->name);
+        q->brk = cur->brk;
+        q->mmap = cur->mmap;
+        q->fsbase = cur->fsbase;
+        __asm__ volatile("fxsave64 (%0)" : : "r"(q->fx) : "memory");
+        for (i = 3; i < NFD; i++) if ((q->fd[i] = cur->fd[i])) kref[cur->fd[i] - 1]++;
+        save_sregs(q, r, r->rcx, 0);            /* el hijo sale del fork con 0 */
+        q->state = P_RUN;
+        res = q->npa;
+        break;
+    }
+    case 59: {                                  /* execve(path, argv, envp) */
+        char path[80];
+        int n = 0, k = 0, e;
+        if (ustr(a, path, sizeof path)) { res = -E_FAULT; break; }
+        for (; b && n < 31; n++) {
+            u64 s;
+            int l;
+            if (!uok(b + (u64)n * 8, 8, 0)) { res = -E_FAULT; break; }
+            s = ((const u64 *)(unsigned long)b)[n];
+            if (!s) break;
+            if (ustr(s, xbuf + k, (int)sizeof xbuf - k)) { res = -E_FAULT; break; }
+            xargv[n] = xbuf + k;
+            for (l = 0; xbuf[k + l]; l++) ;
+            k += l + 1;
+            if (k >= (int)sizeof xbuf - 1) break;
+        }
+        if (res == -E_FAULT) break;
+        if (!n) xargv[n++] = path;
+        {   /* que exista y sea ELF antes de tirar el espacio viejo */
+            const u8 *img = (const u8 *)(unsigned long)(cur->bank + STAGE_OFF);
+            unsigned total = 0;
+            int m = fs_read(path, (char *)(unsigned long)img, 64, &total);
+            if (m < 0) { res = -E_NOENT; break; }
+            if (m < 64 || !elf_ok(img, total) || total > STAGE_MAX) { res = -E_NOEXEC; break; }
+        }
+        e = exec_into(cur, path, n, xargv, 0);
+        if (e) { release(cur, 127 << 8); user_back(2); }
+        cur->lbn = cur->lbp = 0;
+        user_back(1);                           /* el bucle lo vuelve a entrar con los registros nuevos */
+    }
+    case 60: case 231:                          /* exit / exit_group */
+        release(cur, (int)((a & 0xFF) << 8));
+        user_back(2);
+    case 61: {                                  /* wait4(pid, *status, options, rusage) */
+        int i, any = 0;
+        for (i = 0; i < MAXP; i++) {
+            struct proc *q = &P[i];
+            if (q->ppid != cur->npa || q->state == P_FREE || q->state == P_DONE) continue;
+            if ((long)a > 0 && q->npa != (int)a) continue;
+            any = 1;
+            if (q->state != P_ZOMBIE) continue;
+            if (b) { if (!uok(b, 4, 1)) { res = -E_FAULT; goto out; } *(int *)(unsigned long)b = q->code; }
+            q->state = P_DONE;
+            res = q->npa;
+            goto out;
+        }
+        if (!any) { res = -E_CHILD; break; }
+        if (c & 1) { res = 0; break; }          /* WNOHANG */
+        cur->state = P_WAIT;
+        save_sregs(cur, r, r->rcx - 2, 61);     /* al despertar se repite el syscall */
+        user_back(1);
+    }
+    case 62: {                                  /* kill(npa, senal) */
+        struct proc *q = by_npa((int)a);
+        if (!q || !live(q)) { res = -E_SRCH; break; }
+        if (!b) { res = 0; break; }
+        release(q, (int)(b & 0x7F));
+        if (q == cur) user_back(2);
         res = 0;
         break;
     }
-    case 39: case 186: case 218: res = cur->npa; break;     /* getpid / gettid / set_tid_address: el NPA */
-    case 110: res = 2; break;                   /* getppid: BASIC (NPA 2) */
-    case 102: case 104: case 107: case 108: res = 0; break;
     case 79:                                    /* getcwd */
         if (!uok(a, 2, 1)) { res = -E_FAULT; break; }
         ((char *)(unsigned long)a)[0] = '/'; ((char *)(unsigned long)a)[1] = 0;
         res = 2;
         break;
     case 158:                                   /* arch_prctl(ARCH_SET_FS) */
-        if (a == 0x1002) { wrmsr(0xC0000100, b); res = 0; } else res = -E_INVAL;
+        if (a == 0x1002) { wrmsr(0xC0000100, b); cur->fsbase = b; res = 0; } else res = -E_INVAL;
         break;
     case 228:                                   /* clock_gettime */
         if (!uok(b, 16, 1)) { res = -E_FAULT; break; }
@@ -443,15 +663,20 @@ long sys_handler(struct sregs *r)
         ((u64 *)(unsigned long)b)[1] = (irq_ticks % 1000) * 1000000;
         res = 0;
         break;
-    case 60: case 231:
-        close_all(cur);
-        user_back((u64)(a & 0xFF));
+    case 400: {                                 /* propio de BASIC-OS: npa_line(i, buf[96]) para "ps" */
+        char ln[96];
+        if (!uok(b, 96, 1)) { res = -E_FAULT; break; }
+        res = npa_line((int)a, ln);
+        if (res) memcpy((void *)(unsigned long)b, ln, strlen(ln) + 1);
+        break;
     }
+    }
+out:
     r->rax = (u64)res;
     return res;
 }
 
-/* ---- fallos y teclado ---- */
+/* ---- fallos y reloj ---- */
 static void hex_(char *o, u64 v)
 {
     int i;
@@ -459,100 +684,143 @@ static void hex_(char *o, u64 v)
     o[16] = 0;
 }
 
-/* desde irq.c: excepcion en ring 3 (la pila del kernel esta intacta, el proceso muere solo) */
+/* desde irq.c: excepcion en ring 3 (muere el proceso, no el sistema) */
 void user_fault(u64 vec, u64 rip, u64 cr2, u64 err)
 {
-    char b[20], n[24];
-    int code = 139;                             /* SIGSEGV */
-    char *o = n;
-    if (vec == 0 || vec == 16 || vec == 19) code = 136;      /* SIGFPE */
-    else if (vec == 6) code = 132;                           /* SIGILL */
-    o = cat_(o, "\n[NPA "); o = itoa_(o, cur->npa); o = cat_(o, "] ");
-    *o = 0;
-    vga_puts(n);
+    char b[24], *o = b;
+    int sig = 11;                               /* SIGSEGV */
+    (void)err;
+    if (!cur) return;
+    if (vec == 0 || vec == 16 || vec == 19) sig = 8;         /* SIGFPE */
+    else if (vec == 6) sig = 4;                              /* SIGILL */
+    o = cat_(o, "\n[NPA "); o = itoa_(o, cur->npa); o = cat_(o, "] "); *o = 0;
+    vga_puts(b);
     vga_puts(cur->name);
-    vga_puts(code == 139 ? ": FALLO DE SEGMENTACION" : code == 136 ? ": ERROR ARITMETICO" : ": INSTRUCCION INVALIDA");
+    vga_puts(sig == 11 ? ": FALLO DE SEGMENTACION" : sig == 8 ? ": ERROR ARITMETICO" : ": INSTRUCCION INVALIDA");
     vga_puts("  RIP "); hex_(b, rip); vga_puts(b);
     if (vec == 14) { vga_puts("  DIR "); hex_(b, cr2); vga_puts(b); }
-    vga_puts("  (EXC "); n[0] = (char)('0' + vec / 10); n[1] = (char)('0' + vec % 10); n[2] = 0; vga_puts(n);
-    (void)err;
-    vga_puts(")\n");
-    close_all(cur);
-    user_back((u64)code);
+    vga_puts("\n");
+    release(cur, sig);
+    user_back(2);
 }
 
-/* desde el reloj, si estaba corriendo ring 3: ESC mata al programa (el teclado se revisa aqui porque el
- * proceso no llama a kbd_poll; las demas teclas que lleguen mientras calcula se pierden) */
-void user_tick(void)
+/* desde el reloj, con ring 3 interrumpido: cada 10 ms o si llego una tecla, el proceso deja la CPU y el bucle del
+ * kernel atiende el teclado, el escritorio y elige el siguiente */
+void user_tick(u64 *f)
 {
-    u8 st, sc;
     if (!cur) return;
-    st = inb(0x64);
-    if (!(st & 1)) return;
-    sc = inb(0x60);
-    if (st & 0x20) { mouse_byte(sc); return; }
-    if (sc == 0x01) {
-        vga_puts("\n[ESC] programa detenido\n");
-        close_all(cur);
-        user_back(130);
+    if (irq_ticks % 10 && !(inb(0x64) & 1)) return;
+    memcpy(&cur->regs, f, sizeof cur->regs);
+    user_back(1);
+}
+
+/* ---- el bucle del kernel ---- */
+static void enter(struct proc *p)
+{
+    cur = p;
+    uctx = p;
+    __asm__ volatile("fxrstor64 (%0)" : : "r"(p->fx) : "memory");
+    wrmsr(0xC0000100, p->fsbase);
+    irq_set_rsp0(p->bank + KSTK);
+    ksp_top = p->bank + KSTK;
+    user_go(&p->regs, p->cr3);
+    __asm__ volatile("fxsave64 (%0)" : : "r"(p->fx) : "memory");
+    cur = 0;
+}
+
+/* teclado para el proceso que espera una linea (eco y borrar, como kbd_readline) */
+static void serve_console(void)
+{
+    struct proc *rd = 0;
+    int i, c;
+    for (i = 0; i < MAXP; i++)
+        if (P[i].state == P_READ && (!rd || P[i].npa < rd->npa)) rd = &P[i];
+    if (!rd) return;
+    while ((c = kbd_inkey()) != 0) {
+        if (c == '\n' || c == '\r') {
+            vga_putc('\n');
+            line[linen++] = '\n';
+            memcpy(rd->lb, line, (size_t)linen);
+            rd->lbn = linen; rd->lbp = 0;
+            linen = 0;
+            load_cr3(rd->cr3);
+            rd->regs.rax = (u64)take_line(rd, (char *)(unsigned long)rd->rbuf, rd->rlen);
+            load_cr3(kcr3);
+            rd->state = P_RUN;
+            return;
+        }
+        if (c == 4 && !linen) {                 /* Ctrl+D al principio: fin de archivo */
+            rd->regs.rax = 0;
+            rd->state = P_RUN;
+            return;
+        }
+        if (c == '\b') { if (linen) { linen--; vga_putc('\b'); } continue; }
+        if (((c >= 32 && c < 127) || c >= 160) && linen < 250) { line[linen++] = (char)c; vga_putc((char)c); }
     }
 }
-
-/* ---- lanzar ---- */
-static void load_cr3(u64 v) { __asm__ volatile("mov %0, %%cr3" : : "r"(v) : "memory"); }
 
 int user_run(const char *spec, const char *args)
 {
     struct proc *p;
-    const u8 *img = 0;
-    unsigned total = 0, n;
-    u64 entry = 0, sp, bank;
-    int i, k, r, code;
-    char *o, msg[48];
-    if (cur) return -4;
-    if (vga_gui_active()) return -4;
-    p = new_proc();
-    if (!p) return -3;
-    bank = ram_api(RAM_ALLOC, 0, 1, "NPA");
-    if (!bank) return -3;
-    p->bank = bank;
-    p->off = KSTK;
-    p->lim = STAGE_OFF;
-    img = (const u8 *)(unsigned long)(bank + STAGE_OFF);
-    n = (unsigned)fs_read(spec, (char *)(unsigned long)img, (int)STAGE_MAX, &total);
-    if ((int)n < 0 || total > STAGE_MAX) { ram_api(RAM_FREE, bank, 0, 0); return (int)n < 0 ? -1 : -2; }
-    p->npa = next_npa++;
-    for (i = 0, k = 0; spec[i]; i++) if (spec[i] == '/' || spec[i] == ':') k = i + 1;
-    for (i = 0; spec[k + i] && spec[k + i] != '.' && i < 11; i++) p->name[i] = spec[k + i];
-    p->name[i] = 0;
-    p->mmap = UMMAP;
-    uctx = p;
+    char tmp[200], *av[16];
+    const char *q = args ? args : "";
+    int n = 0, i, l = 0, r;
+    if (running) return -4;
     __asm__ volatile("mov %%cr3, %0" : "=r"(kcr3));
-    p->cr3 = frame(p);
-    ((u64 *)(unsigned long)p->cr3)[0] = ((const u64 *)(unsigned long)(kcr3 & ~0xFFFull))[0];   /* kernel + RAM: supervisor */
-    load_cr3(p->cr3);
-    r = load_elf(p, img, n, &entry);
-    sp = r ? 0 : build_stack(p, p->name, args);
-    if (r || !sp) {
-        load_cr3(kcr3);
-        ram_api(RAM_FREE, bank, 0, 0);
-        p->state = 0;
-        return r ? r : -3;
+    p = proc_new(2);
+    if (!p) return -3;
+    av[n++] = (char *)spec;
+    while (n < 15) {                            /* argumentos separados por espacios; "..." o '...' agrupan */
+        int quo = 0;
+        while (*q == ' ') q++;
+        if (!*q) break;
+        av[n++] = tmp + l;
+        for (; *q && (quo || *q != ' ') && l < 198; q++) {
+            if (*q == '"' || *q == '\'') quo ^= 1;
+            else tmp[l++] = *q;
+        }
+        tmp[l++] = 0;
+    }
+    r = exec_into(p, spec, n, av, 1);
+    if (r) {
+        ram_api(RAM_FREE, p->bank, 0, 0);
+        p->state = P_FREE;
+        next_npa--;
+        return r;
     }
     sys_setup();
-    wrmsr(0xC0000100, 0);                       /* FS base limpio */
-    irq_set_rsp0(bank + KSTK);
-    p->state = 1;
-    cur = p;
-    code = (int)user_go(p->cr3, entry, sp, bank + KSTK);
-    cur = 0;                                    /* de vuelta en el kernel */
-    p->state = 2;
-    p->code = code;
-    ram_api(RAM_FREE, bank, 0, 0);
-    if (code) {
-        o = cat_(msg, "[NPA "); o = itoa_(o, p->npa); o = cat_(o, "] "); o = cat_(o, p->name);
-        o = cat_(o, " termino con codigo "); o = itoa_(o, code); o = cat_(o, "\n"); *o = 0;
-        vga_puts(msg);
+    p->state = P_RUN;
+    running = 1;
+    linen = 0;
+    for (;;) {
+        int alive = 0;
+        struct proc *nx = 0;
+        if (kbd_esc()) {                        /* ESC: se terminan todos los procesos de ring 3 */
+            vga_puts("\n[ESC] procesos detenidos\n");
+            for (i = 0; i < MAXP; i++) if (live(&P[i])) release(&P[i], 2);
+            for (i = 0; i < MAXP; i++) if (P[i].state == P_ZOMBIE) P[i].state = P_DONE;
+        }
+        serve_console();
+        for (i = 0; i < MAXP; i++) {
+            if (P[i].state == P_SLEEP && irq_ticks >= P[i].wake) P[i].state = P_RUN;
+            alive += live(&P[i]);
+        }
+        if (!alive) break;
+        for (i = 1; i <= MAXP; i++) {           /* turno rotativo */
+            int k = (last + i) % MAXP;
+            if (P[k].state == P_RUN) { nx = &P[k]; last = k; break; }
+        }
+        if (nx) enter(nx);
+        else cpu_idle();
+    }
+    running = 0;
+    if (p->state == P_DONE && p->code) {
+        char m[64], *o = m;
+        o = cat_(o, "[NPA "); o = itoa_(o, p->npa); o = cat_(o, "] "); o = cat_(o, p->name);
+        o = cat_(o, (p->code & 0x7F) ? " termino por la senal " : " termino con codigo ");
+        o = itoa_(o, (p->code & 0x7F) ? (p->code & 0x7F) : (p->code >> 8) & 0xFF);
+        o = cat_(o, "\n"); *o = 0;
+        vga_puts(m);
     }
     return 0;
 }
