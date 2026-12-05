@@ -1,5 +1,6 @@
 /* store.h - almacen de programas SAVE/LOAD sobre sectores crudos de la imagen de arranque
  *
+ * 64 bits: directorio en el LBA 776 y datos desde el 784 (el kernel ocupa hasta el 764). 32 bits, como sigue abajo.
  * Zona reservada dentro de la propia imagen de 1.44 MB (LBA 512..1799), asi que nunca
  * toca otros discos ni particiones:
  *   LBA 512-513  directorio: firma "PCBFS01" + 16 entradas {nombre[16], longitud, reservado}

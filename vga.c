@@ -525,7 +525,7 @@ void vga_splash_wait(int min_ms)
         vga_splash_tick();
         if (kbd_inkey())
             break;
-        __asm__ volatile("hlt");
+        cpu_idle();                             /* hlt solo con reloj (64 bits); en 32 bits no hay interrupciones */
     }
 }
 
@@ -600,7 +600,7 @@ static void spl_wipe(void)
         prev = pos;
         if (now >= dur)
             break;
-        __asm__ volatile("hlt");
+        cpu_idle();
     }
     for (y = 0; y < H; y++) {                                  /* por si algun redondeo dejo un pixel */
         volatile u32 *dst = (volatile u32 *)(fb + (u32)y * pitch);

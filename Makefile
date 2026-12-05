@@ -11,13 +11,16 @@
 #   make test     prueba el interprete en el host (sin arrancar el SO)
 #   make clean
 
-KSECT   := 306                       # sectores reservados para el kernel (150 KB); max 306 (/SYS empieza en el LBA 312)
+# sectores reservados para el kernel. 64 bits: 760 (380 KB; max 760: en memoria va de 0x10000 a 0x6F000 y en 0x70000
+# estan las tablas de pagina), con SAVE en el LBA 776 y /SYS en el 2064. 32 bits: 306 (150 KB, el disquete de siempre).
 # ARCH=64 (por defecto): PC BASIC de 64 bits.  ARCH=32: variante de 32 bits (modo protegido, sin paginacion);
 # corre en cualquier CPU i686 y en emuladores x86 de 32 bits (v86, en el navegador). 'make 32' la arma en build32/
 # con el mismo codigo, sin tocar los .o de 64 bits.
 ARCH    ?= 64
 CC      := gcc
 ifeq ($(ARCH),32)
+KSECT   := 306
+MKSYSL  :=
 CFLAGS  := -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector \
            -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none \
            -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast
@@ -25,6 +28,8 @@ LDEMU   := elf_i386
 ENTRYO  := entry32.o
 LIBO    := lib.o lib32.o
 else
+KSECT   := 760
+MKSYSL  := --l64
 CFLAGS  := -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector \
            -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none \
            -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra
@@ -70,9 +75,12 @@ entry.o: entry.asm thunk.bin
 	$(CC) $(CFLAGS) $(if $(filter $@,$(KOS)),$(KOSFLAGS)) -c $< -o $@
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
-# de Arch, hacen el codigo mas grande con -O2). Lo que corre siempre (BASIC, VGA, audio, teclado, reloj) sigue en -O2.
-KOS      := user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
+# de Arch, hacen el codigo mas grande con -O2). basic.o paso a -Os con ring 3 (ahorra ~11 KB). VGA y audio siguen en -O2.
+KOS      := basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
+
+# basic.o cambio de banderas (-Os) y store/sys de layout: que se rehagan si cambia el Makefile
+basic.o store.o sys.o: Makefile
 
 kernel.elf: $(OBJS) linker.ld
 	ld $(LDFLAGS) $(OBJS) -o $@
@@ -81,7 +89,7 @@ kernel.bin: kernel.elf
 	objcopy -O binary $< $@
 	@size=$$(stat -c %s $@); max=$$(( $(KSECT) * 512 )); \
 	 echo "kernel.bin: $$size bytes (maximo $$max)"; \
-	 [ $$size -le $$max ] || { echo "El kernel no cabe: sube KSECT (max 306) o pasa mas archivos a KOS (-Os)"; exit 1; }
+	 [ $$size -le $$max ] || { echo "El kernel no cabe: pasa mas archivos a KOS (-Os); en 64 bits el maximo es 760 sectores"; exit 1; }
 
 # ---- modulos de /SYS: el escritorio y las apps NO van en el kernel, van como archivos dentro de la imagen ----
 MODLD := ld -m $(LDEMU) -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments
@@ -139,7 +147,7 @@ pc-basic.img: boot.bin stage2.bin kernel.bin $(SYSPATHS) tools/mksys.py
 	dd if=boot.bin   of=$@ conv=notrunc status=none
 	dd if=stage2.bin of=$@ bs=512 seek=1 conv=notrunc status=none
 	dd if=kernel.bin of=$@ bs=512 seek=5 conv=notrunc status=none
-	python3 tools/mksys.py $@ $(SYSFILES)
+	python3 tools/mksys.py $(MKSYSL) $@ $(SYSFILES)
 	@echo "Imagen lista: $@"
 
 # ---- DOOM: el motor (PureDOOM) no cabe en /SYS: DOOM.BIN va en la particion FAT con el WAD (ver tools/doom/README.txt) ----
@@ -392,7 +400,8 @@ $(SUPERDIR)/super.bin: $(SUPERDIR)/super.asm $(SUPERDIR)/hook.bin
 # SUPER_FS=bfs (por defecto): la particion es BFS (tipo 0xB0). SUPER_FS=fat: FAT16 como antes (Linux/BASHTERM la puede
 # montar en /mnt; con BFS, BASHTERM arranca igual pero no ve esos archivos).
 SUPER_FS ?= bfs
-SUPER_MB  = $$(( 64 + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
+SUPER_BASE ?= 1024
+SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
 build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) store/COMETAS.BIN Makefile
 	mkdir -p build-super

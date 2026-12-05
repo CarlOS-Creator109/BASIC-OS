@@ -787,6 +787,7 @@ static void lag_hex(unsigned long v)
 void plat_stall(int sec)
 {
     u64 end = irq_ticks + (u64)sec * 1000;
+    if (!irq_active()) return;              /* 32 bits: sin reloj irq_ticks no avanza */
     while ((long long)(irq_ticks - end) < 0)
         __asm__ volatile("hlt");
 }

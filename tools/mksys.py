@@ -12,8 +12,13 @@ DIR_LBA, DIR_SECT, DATA_LBA, END_LBA = 312, 4, 316, 512   # antes del 312: el ke
 EXTRA_LBA, EXTRA_END = 1800, 2880
 
 def main():
-    img = sys.argv[1]
-    items = [a.split("=", 1) for a in sys.argv[2:]]
+    global DIR_LBA, DATA_LBA, END_LBA, EXTRA_LBA, EXTRA_END
+    args = sys.argv[1:]
+    if args and args[0] == "--l64":          # 64 bits: el kernel llega al LBA 764; SAVE 776..2063; /SYS 2064..2879
+        args = args[1:]
+        DIR_LBA, DATA_LBA, END_LBA, EXTRA_LBA, EXTRA_END = 2064, 2068, 2880, 2880, 2880
+    img = args[0]
+    items = [a.split("=", 1) for a in args[1:]]
     if len(items) > (DIR_SECT * 512 - 16) // 32:
         sys.exit("mksys: demasiados archivos")
     zones = [[DATA_LBA, END_LBA, bytearray()], [EXTRA_LBA, EXTRA_END, bytearray()]]

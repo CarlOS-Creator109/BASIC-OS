@@ -76,7 +76,11 @@ def main():
                 b = f.read(min(left, 8 << 20))
                 if not b:
                     die("lectura corta de " + full64)
-                o.write(b); left -= len(b)
+                if b.count(0) == len(b):        # ceros: el archivo ya mide eso (truncate) -> queda disperso
+                    o.seek(len(b), 1)
+                else:
+                    o.write(b)
+                left -= len(b)
         # zona 32: su imagen + la misma tabla que la de 64, asi tambien ve la FAT
         z = bytearray(d32)
         z[446:510] = mbr64[446:510]

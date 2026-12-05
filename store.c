@@ -1,8 +1,13 @@
 /* store.c - directorio y ranuras de programas (ver store.h). Sin libc. */
 #include "store.h"
 
+#ifdef __x86_64__                       /* 64 bits: el kernel crecio hasta el LBA 764 (ver sys.h) */
+#define DIR_LBA   776
+#define DATA_LBA  784
+#else
 #define DIR_LBA   512
 #define DATA_LBA  520
+#endif
 #define SLOT_SECT 80
 #define ENTRY_OFF 16
 #define ENTRY_LEN 24
