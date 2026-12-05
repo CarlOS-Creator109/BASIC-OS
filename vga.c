@@ -796,6 +796,7 @@ int vga_set_scale(int s)
 }
 
 int vga_cols(void)  { return cols; }
+int vga_row(void)   { return row; }
 int vga_rows(void)  { return rows; }
 int vga_is_gfx(void) { return gfx; }
 int vga_width(void)  { return gfx ? (int)scr_w : 0; }

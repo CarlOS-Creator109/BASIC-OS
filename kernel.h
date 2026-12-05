@@ -81,6 +81,7 @@ int  vga_get_fg(void);
 int  vga_get_bg(void);
 int  vga_get_border(void);
 int  vga_col(void);
+int  vga_row(void);
 int  vga_cols(void);
 int  vga_rows(void);
 extern int g_io_prog;
