@@ -1,5 +1,10 @@
 /* kernel.c - kmain() y la capa de plataforma que usa el interprete */
 #include "version.h"
+#ifdef BOS_MINI
+#define SYSNAME "BOS KERNEL"                 /* el kernel solo (make boskernel) */
+#else
+#define SYSNAME "PC BASIC"
+#endif
 #include "kernel.h"
 #include "basic.h"
 #include "store.h"
@@ -575,11 +580,11 @@ static void keyb_boot(void)
     if (cfg_mw && vgpu_present())                       /* resolucion guardada con MONITOR (virtio-gpu) */
         moved = monitor_apply(cfg_mw, cfg_mh) == 0;
     if (moved && !cfg_font) {
-        vga_puts("\nPC BASIC " PCB_VERSION " (" BITS_STR ")\n\n");
+        vga_puts("\n" SYSNAME " " PCB_VERSION " (" BITS_STR ")\n\n");
         sysinfo_print();
     }
     if (cfg_font && vga_set_scale(cfg_font) > 0) {      /* letra guardada con LETRA: se repinta lo de arriba */
-        vga_puts("\nPC BASIC " PCB_VERSION " (" BITS_STR ")\n\n");
+        vga_puts("\n" SYSNAME " " PCB_VERSION " (" BITS_STR ")\n\n");
         sysinfo_print();
     }
     r = keyb_menu(kbd_get_layout(), 8);
@@ -856,7 +861,7 @@ void kmain(void)
     audio_tune_boot();                      /* suena desde que aparece la B (no bloquea; sin tarjeta de sonido no hace nada) */
     mouse_init();
     vga_splash(15, "DETECTANDO HARDWARE");
-    vga_puts("\nPC BASIC " PCB_VERSION " (" BITS_STR ")\n\n");
+    vga_puts("\n" SYSNAME " " PCB_VERSION " (" BITS_STR ")\n\n");
     sysinfo_print();
     vga_splash(45, "CARGANDO BASIC");
     basic_init();
@@ -864,6 +869,9 @@ void kmain(void)
     vga_splash_wait(5000);                  /* que se vea la bandera y se alcancen a leer los mensajes (una tecla la salta) */
     vga_splash_end();
     keyb_boot();
+#ifdef BOS_MINI
+    { void mini_init_loop(void); mini_init_loop(); }    /* BOS Kernel: init en ring 3 (nobasic.c) */
+#endif
     basic_banner();
 
     for (;;) {

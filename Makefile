@@ -442,6 +442,37 @@ super-basicos.img: build-super/completo64.img pc-basic32.img $(SUPERDIR)/super.b
 	@echo "Imagen lista: $@  (cosvm: ./cosvm super-basicos.img   QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 256)"
 super: super-basicos.img
 
+# ---- BOS Kernel: el kernel SOLO (sin el BASIC de ring 0). Al arrancar lanza init en ring 3 (BASIC3.ELF, o lo que diga
+# /ETC/INIT), como Linux. bos-kernel.img = arranque + kernel minimo + /SYS con BN.APP + particion BFS con /BIN, /ETC y
+# /HOME. El BOS completo (con BASIC en el kernel, escritorio, DOOM, COSMOS...) sigue siendo super-basicos.img.
+MINIDIR  := build-mini
+MINIOBJS := entry.o $(addprefix $(MINIDIR)/,$(filter-out entry.o basic.o store.o,$(OBJS)) nobasic.o)
+$(MINIDIR)/%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h
+	@mkdir -p $(MINIDIR)
+	$(CC) $(CFLAGS) -Os -DBOS_MINI -c $< -o $@
+$(MINIDIR)/kernel.bin: $(MINIOBJS) linker.ld
+	ld $(LDFLAGS) $(MINIOBJS) -o $(MINIDIR)/kernel.elf
+	objcopy -O binary $(MINIDIR)/kernel.elf $@
+	@echo "BOS Kernel: $$(stat -c %s $@) bytes (el BOS completo: $$(stat -c %s kernel.bin 2>/dev/null || echo ?))"
+$(MINIDIR)/boot.img: boot.bin stage2.bin $(MINIDIR)/kernel.bin $(SYSDIR)/BN.APP tools/mksys.py
+	dd if=/dev/zero of=$@ bs=512 count=2880 status=none
+	dd if=boot.bin of=$@ conv=notrunc status=none
+	dd if=stage2.bin of=$@ bs=512 seek=1 conv=notrunc status=none
+	dd if=$(MINIDIR)/kernel.bin of=$@ bs=512 seek=5 conv=notrunc status=none
+	python3 tools/mksys.py $(MKSYSL) $@ BN.APP=$(SYSDIR)/BN.APP
+bos-kernel.img: $(MINIDIR)/boot.img BN.BIN tools/mkbfs $(wildcard user/bin/*.ELF) user/etc/PASSWD user/etc/GROUP
+	rm -f $@
+	tools/mkbfs nuevo $@ 64 --arranque $(MINIDIR)/boot.img --etiqueta "BOS Kernel"
+	tools/mkbfs meter $@ BN.BIN / > /dev/null
+	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
+	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
+	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
+	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /APPS
+	tools/mkbfs revisar $@
+	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 512 -nic user,model=e1000)"
+boskernel: bos-kernel.img
+.PHONY: boskernel
+
 # variante de 32 bits: mismo codigo, compilado con -m32 en build32/ (no pisa los .o de 64 bits) -> pc-basic32.img
 # solo se rehace si cambia algun archivo fuente
 SRC32 := $(wildcard *.c *.h *.asm *.ld *.py sys/*.c sys/*.h sys/*.bas tools/*.py icons/*) Makefile
@@ -464,7 +495,7 @@ test:
 	$(MAKE) -C test test
 
 clean:
-	rm -rf build32 pc-basic32.img build-super super-basicos.img $(SUPERDIR)/*.bin
+	rm -rf build32 build-mini bos-kernel.img pc-basic32.img build-super super-basicos.img $(SUPERDIR)/*.bin
 	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
 	rm -f $(CMDIR)/*.o $(CMDIR)/cosmos.elf COSMOS.BIN
 	rm -f $(B2B)/*.o $(B2B)/*.elf $(B2B)/*.bin $(B2B)/b2b_blobs.h $(B2B)/bas2bin

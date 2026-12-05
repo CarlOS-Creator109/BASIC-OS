@@ -469,7 +469,11 @@ int npa_line(int i, char *out)
         o = cat_(o, "   -     ");
         o = pad_(o, fixed[i - 1], 12);
         o = cat_(o, "ring0 ");
+#ifdef BOS_MINI
+        o = cat_(o, i == 1 ? "VIVO" : "NO EN EL BOS KERNEL");
+#else
         o = cat_(o, i == 3 && !vga_gui_active() ? "APAGADO" : "VIVO");
+#endif
         *o = 0;
         return 1;
     }
@@ -1155,7 +1159,11 @@ long sys_handler(struct sregs *r)
         break;
     }
     case 63: {                                  /* uname */
-        static const char *const f[6] = { "BASIC-OS", "basic-os", "1.4", "NPA ring 3", "x86_64", "" };
+        #ifdef BOS_MINI
+        static const char *const f[6] = { "BASIC-OS", "basic-os", "1.4", "BOS Kernel", "x86_64", "" };
+#else
+        static const char *const f[6] = { "BASIC-OS", "basic-os", "1.4", "BOS ring 3", "x86_64", "" };
+#endif
         int i;
         if (!uok(a, 390, 1)) { res = -E_FAULT; break; }
         memset((void *)(unsigned long)a, 0, 390);
@@ -1389,6 +1397,10 @@ long sys_handler(struct sregs *r)
         break;
     }
     case 115: res = 0; break;                   /* getgroups: ningun grupo extra */
+    case 404:                                   /* propio: teclado (a = 0 ES, 1 LA, 2 US; -1 = solo preguntar) */
+        if ((long)a >= 0 && a < KB_COUNT) kbd_set_layout((int)a);
+        res = kbd_get_layout();
+        break;
     case 280: case 132: case 235: {             /* utimensat, utime, utimes (touch): sin fechas, pero si permisos */
         char sp[96];
         u64 sz;
@@ -1574,7 +1586,11 @@ int user_run(const char *spec, const char *args)
     int n = 0, i, l = 0, r;
     if (running) return -4;
     __asm__ volatile("mov %%cr3, %0" : "=r"(kcr3));
+#ifdef BOS_MINI
+    p = proc_new(1);                            /* BOS Kernel: init es hijo del kernel */
+#else
     p = proc_new(2);
+#endif
     if (!p) return -3;
     av[n++] = (char *)spec;
     while (n < 15) {                            /* argumentos separados por espacios; "..." o '...' agrupan */

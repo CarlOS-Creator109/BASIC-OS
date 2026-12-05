@@ -19,6 +19,8 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/syscall.h>
+#include <sys/utsname.h>
+#include <strings.h>
 #include "basic.h"
 #include "store.h"
 #include "fs.h"
@@ -131,7 +133,19 @@ int  plat_cd_status(int *t, int *s) { *t = 0; *s = 0; return 0; }
 int  plat_bmg(int op, int a, int b, int c, const char *s) { (void)op; (void)a; (void)b; (void)c; (void)s; return -1; }
 int  plat_exec(const char *n)       { (void)n; return -4; }              /* modulos de /SYS: solo desde el BASIC de ring 0 */
 int  plat_runbin(const char *s)     { (void)s; return -4; }
-int  plat_keyb(const char *a)       { (void)a; return -1; }
+int  plat_keyb(const char *a)                                 /* KEYB [ES|LA|US]: el teclado del kernel (syscall 404) */
+{
+    static const char *const nm[3] = { "ES  ESPANOL (ESPANA)", "LA  LATINOAMERICANO", "US  INGLES (ESTADOS UNIDOS)" };
+    long l = -1;
+    while (a && *a == ' ') a++;
+    if (a && *a) {
+        if (!strncasecmp(a, "ES", 2)) l = 0; else if (!strncasecmp(a, "LA", 2)) l = 1; else if (!strncasecmp(a, "US", 2)) l = 2;
+        else return -1;
+    }
+    l = syscall(404, l);
+    if (l >= 0 && l < 3) { outs("TECLADO: "); outs(nm[l]); outs("\n"); }
+    return 0;
+}
 void plat_lag(void)                 {}
 int  plat_monitor(const char *a)    { (void)a; return -1; }
 int  plat_font(const char *a)       { (void)a; return -1; }
@@ -234,15 +248,22 @@ int main(void)
 {
     char line[256];
     struct termios r;
+    struct utsname un;
     tcgetattr(0, &t_old);
     r = t_old;
     r.c_lflag &= ~(ICANON | ECHO | ISIG);
     tcsetattr(0, TCSANOW, &r);
     atexit(bye);
+    uname(&un);
     if (getuid() == 0) {
         outs("\n  SUDO = SUPER USUARIO DESTINADO ORIENTADO\n");
         { char b[120]; snprintf(b, sizeof b, "  ERES ROOT. ESTE BASIC CORRE EN RING 3 (NPA %d): PUEDES CAMBIAR /BIN, /SYS, /APPS Y /ETC,\n", getpid()); outs(b); }
         outs("  PERO LA MEMORIA DEL KERNEL SIGUE PROTEGIDA. EXIT VUELVE AL BASIC DE SIEMPRE.\n\n");
+    } else if (strstr(un.version, "BOS Kernel")) {
+        char b[160];
+        snprintf(b, sizeof b, "\n  BOS KERNEL: ESTE BASIC ES EL INIT (NPA %d, USUARIO BOS). SUDO PARA SER ROOT;\n"
+                 "  RUN3 \"/BIN/BUSYBOX.ELF\",\"SH\" PARA UNA SHELL DE UNIX. EXIT LO REINICIA.\n\n", getpid());
+        outs(b);
     } else
     { char b[120]; snprintf(b, sizeof b, "\n  BASIC EN RING 3 (NPA %d, USUARIO BOS). EXIT VUELVE AL BASIC DE SIEMPRE.\n\n", getpid()); outs(b); }
     flush_();
