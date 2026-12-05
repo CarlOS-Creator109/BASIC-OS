@@ -80,25 +80,34 @@ KOS      := basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs
 KOSFLAGS := -Os
 
 # ---- programas de anillo 3 (user/*.c -> user/bin/NOMBRE.ELF) --------------------------------------
-# Se compilan con musl (paquete 'musl' en Arch: da musl-gcc). Los .ELF van EN EL REPO, asi que quien no
-# tenga musl-gcc puede armar la imagen igual con los que ya estan. Antes no habia regla para ninguno menos
-# BASIC3: al cambiar user/sudo.c el SUDO.ELF de la imagen seguia siendo el viejo sin que nada avisara.
-# 'make user' los rehace todos; cada uno se rehace solo si su .c es mas nuevo.
-MUSL := musl-gcc
+# Se compilan con musl. Los .ELF van EN EL REPO, asi que quien no tenga musl-gcc arma la imagen igual con
+# los que ya estan: si falta, se AVISA y se sigue, sin dar error.
+#
+# OJO, esto importa: basic.c es el MISMO archivo en los dos anillos. Si lo cambias y no tienes musl-gcc,
+# el BASIC de anillo 0 se rehace pero BASIC3.ELF se queda con el codigo viejo, y los dos dejan de ser el
+# mismo interprete sin que nada lo diga. Por eso 'make user' avisa, y el aviso sale tambien al armar la
+# imagen. Con musl-gcc instalado esto se rehace solo.
+#
+# El wrapper no siempre queda en el PATH (segun la distro y el paquete puede vivir en /usr/lib/musl/bin),
+# asi que se busca en los dos sitios. Para usar otro:  make user MUSL=/ruta/a/musl-gcc
+MUSL := $(firstword $(shell command -v musl-gcc 2>/dev/null) $(wildcard /usr/lib/musl/bin/musl-gcc) musl-gcc)
 MUSLFLAGS := -static-pie -Os -I. -w
+have_musl = command -v $(MUSL) > /dev/null 2>&1
 
 user/bin/BASIC3.ELF: user/basic3.c basic.c basic.h store.c store.h fs.h
-	-command -v $(MUSL) > /dev/null && $(MUSL) $(MUSLFLAGS) user/basic3.c basic.c store.c -o $@
+	@if $(have_musl); then set -x; $(MUSL) $(MUSLFLAGS) user/basic3.c basic.c store.c -o $@; \
+	else echo "  SIN MUSL-GCC: $@ se queda como esta (si cambiaste basic.c, el BASIC de anillo 3 NO lo lleva)"; fi
 
 define UPROG
 user/bin/$(shell echo $(1) | tr a-z A-Z).ELF: user/$(1).c
-	-command -v $(MUSL) > /dev/null && $(MUSL) $(MUSLFLAGS) user/$(1).c -o $$@
+	@if $$(have_musl); then set -x; $$(MUSL) $$(MUSLFLAGS) user/$(1).c -o $$@; \
+	else echo "  SIN MUSL-GCC: $$@ se queda como esta"; fi
 endef
 UPROGS := $(filter-out basic3,$(basename $(notdir $(wildcard user/*.c))))
 $(foreach p,$(UPROGS),$(eval $(call UPROG,$(p))))
 
 user: user/bin/BASIC3.ELF $(foreach p,$(UPROGS),user/bin/$(shell echo $(p) | tr a-z A-Z).ELF)
-	@command -v $(MUSL) > /dev/null || echo "OJO: no hay musl-gcc (pacman -S musl): se usan los .ELF del repo"
+	@$(have_musl) || echo "OJO: no hay musl-gcc. Instala musl y, si el comando no te queda en el PATH, mira en /usr/lib/musl/bin"
 .PHONY: user
 
 # basic.o cambio de banderas (-Os) y store/sys de layout: que se rehagan si cambia el Makefile
