@@ -93,8 +93,46 @@ Probado en QEMU: `ECHO hola mundo | MAY`, `ECHO uno dos tres | MAY | WC`, `>` y 
 Probado en QEMU: `ls -l /BIN | head -5`, `seq 1 10 | sort -rn | head -3 | tr 0-9 a-j`, `echo uno > /a.txt`,
 `cat /a.txt | grep o | sed s/o/0/g`, `find / -name *.TXT`, `du -s /BIN`, `date`, `cal`, bucles `for` de ash.
 
+## Fase 5: la consola es una terminal de verdad
+
+* **Secuencias ANSI** (lo que mandan vi, less, clear, ls --color): mover el cursor (`ESC[r;cH`, A/B/C/D/G/d), borrar
+  (`ESC[J`, `ESC[2J`, `ESC[K`), colores e inverso (`ESC[...m`, pasados a la paleta de 16 colores), ocultar el cursor.
+* **UTF-8**: los acentos y la n con tilde se ven con la fuente de la BIOS (CP437); lo que no tiene letra sale sin acento o `?`.
+  Los bytes de control de PETSCII ya no se cuelan desde un programa de Linux.
+* **termios**: `TCGETS/TCSETS` de verdad. Sin `ICANON` la consola va **tecla por tecla** y las flechas, Inicio, Fin,
+  RePag, AvPag y Supr llegan como en Linux (`ESC[A`...). En ese modo ESC es una tecla del programa (vi); Ctrl+C sigue
+  cortando si el programa deja `ISIG`.
+* **poll / ppoll / select / pselect6** (esperan sin gastar CPU).
+* BusyBox ahora trae **vi**, **less**, **clear** y la **edicion de linea de ash con historial** (flechas arriba/abajo).
+
+Probado en QEMU: `vi /nota.txt` (i, escribir, ESC, `:wq`) y `cat /nota.txt` lo muestra; flecha arriba en ash repite
+el comando anterior; SH.ELF y sus tubos siguen igual.
+
+## Fase 6: usuarios, SUDO y PKG en ring 3
+
+* Dos usuarios, como en Linux: **bos** (uid 1000, con el que empieza todo programa de ring 3; casa en /HOME/BOS) y
+  **root** (uid 0). `/ETC/PASSWD` y `/ETC/GROUP` hacen que `ls -l`, `id` y `whoami` digan los nombres.
+* **Permisos en el kernel**: solo root cambia los archivos de la raiz y todo `/BIN`, `/SYS`, `/APPS` y `/ETC` (crear,
+  escribir, borrar, renombrar, mkdir, touch); bos escribe en /HOME, /TMP, /VIDEOS... Un usuario solo mata sus procesos.
+  La clave de sudo (`/ETC/SUDO.PW`) ni se puede leer sin ser root. Leer lo demas es libre. `NPA` muestra la columna USER.
+* **SUDO** ("Super Usuario Destinado Orientado"), como el de Linux, con su charla del administrador la primera vez:
+  - en BASIC: `SUDO` (un BASIC de root en ring 3) o `SUDO "pkg install X"`
+  - en ash: `sudo comando`, `sudo -s` (shell de root, prompt `#`), `sudo passwd` (cambia la clave)
+  - la clave de fabrica es **bos**; 3 intentos; no se ve al escribirla.
+* **BASIC3.ELF**: el mismo basic.c en ring 3 (pantalla por ANSI, teclado tecla por tecla, archivos por syscalls,
+  SAVE/LOAD en /HOME/BOS/BASIC3.DSK). Si un programa BASIC hace algo prohibido muere ese BASIC, no el sistema.
+* **pkg** (ring 3) con la red por una syscall nueva (402: el kernel le pide la URL a BN en modo silencioso):
+  `pkg list` (libre), `sudo pkg install NOMBRE` (un ELF va a /BIN/NOMBRE.ELF y se corre por nombre; un .BIN de la
+  tienda a /APPS; otra cosa a /HOME/BOS), `sudo pkg remove NOMBRE`. Sin sudo: "necesitas sudo". El hub es el de HUB.CFG.
+* Arreglado de paso: archivos nuevos vacios (touch) no se creaban; musl escribia 0 bytes con fwrite (pedazo vacio en
+  writev); `ls -l` ya muestra la fecha real.
+
+Probado en QEMU: SUDO en BASIC (clave mala y buena, BASIC de root), `whoami`/`id`, `touch /BIN/X` denegado,
+`sudo -s` y escribir en /BIN, `/ETC`, `/TMP`, `pkg list` y `sudo pkg install saludo` contra un hub local, y `saludo b`.
+
 ## Limites que quedan
 
+* `vi` y la edicion de ash usan la consola de texto; en ventanas del escritorio funcionan igual (es la misma consola).
 * Sin manejadores de senales (kill y Ctrl+C terminan el proceso) ni grupos de procesos.
 * `fork` copia la memoria entera (sin copy-on-write) y cada proceso ocupa un banco de 32 MB: con 512 MB de RAM caben
   unos 10 procesos a la vez. Con 256 MB no alcanza (usa `-m 512` o mas).

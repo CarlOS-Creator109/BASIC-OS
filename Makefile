@@ -79,6 +79,10 @@ entry.o: entry.asm thunk.bin
 KOS      := basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
 
+# SUDO: el mismo basic.c en ring 3 (musl). Si no hay musl-gcc se usa el BASIC3.ELF que ya viene en user/bin
+user/bin/BASIC3.ELF: user/basic3.c basic.c basic.h store.c store.h fs.h
+	-command -v musl-gcc > /dev/null && musl-gcc -static-pie -Os -I. -w user/basic3.c basic.c store.c -o $@
+
 # basic.o cambio de banderas (-Os) y store/sys de layout: que se rehagan si cambia el Makefile
 basic.o store.o sys.o: Makefile
 
@@ -349,6 +353,8 @@ basic-os-bfs.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs $(WAD) $(w
 	tools/mkbfs mkdir $@ /APPS && tools/mkbfs meter $@ store/COMETAS.BIN /APPS > /dev/null
 	tools/mkbfs mkdir $@ /VIDEOS
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
+	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
+	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
 	tools/mkbfs revisar $@
 	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 512 -nic user,model=e1000)"
 bfs: basic-os-bfs.img
@@ -403,7 +409,7 @@ SUPER_FS ?= bfs
 SUPER_BASE ?= 1024
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
-build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) store/COMETAS.BIN Makefile
+build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) store/COMETAS.BIN user/bin/BASIC3.ELF Makefile
 	mkdir -p build-super
 	rm -f $@
 	tools/mkbfs nuevo $@ $(SUPER_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
@@ -417,6 +423,8 @@ build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs 
 	tools/mkbfs mkdir $@ /APPS && tools/mkbfs meter $@ store/COMETAS.BIN /APPS > /dev/null
 	tools/mkbfs mkdir $@ /VIDEOS
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
+	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
+	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
 	tools/mkbfs revisar $@
 else
 build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbashimg $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) Makefile

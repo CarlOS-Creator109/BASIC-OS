@@ -17,6 +17,8 @@
 #include "kernel.h"
 #include "fs.h"
 #include "kapi.h"
+#include "module.h"
+#include "tools/bn/bnraw.h"
 
 #ifdef __x86_64__
 
@@ -58,7 +60,10 @@ struct proc {
     char lb[256];
     int lbn, lbp;
     char drv[12], cwd[64];
-    char exe[96];                               /* ruta del programa (para /proc/self/exe) */                      /* unidad ("HD0.1:") y carpeta actual estilo Unix ("/BIN") */
+    char exe[96];                               /* ruta del programa (para /proc/self/exe) */
+    int polling;                                /* poll/select esperando hasta pdead */
+    int uid;                                    /* 0 = root (despues de sudo), 1000 = bos */
+    u64 pdead;                      /* unidad ("HD0.1:") y carpeta actual estilo Unix ("/BIN") */
 };
 
 static struct proc P[MAXP];
@@ -283,7 +288,7 @@ static u64 build_stack(struct proc *p, int argc, char **argv)
     int i, l;
     for (a = USTACK - USTK_SZ; a < USTACK; a += 4096)
         if (mappage(p, a, 1)) return 0;
-    static const char *const env[] = { "PATH=/BIN", "HOME=/", "TERM=linux", "SHELL=/BIN/BUSYBOX.ELF", "USER=bos", "PWD=/" };
+    static const char *const env[] = { "PATH=/BIN", "HOME=/HOME/BOS", "TERM=linux", "SHELL=/BIN/BUSYBOX.ELF", "USER=bos", "LOGNAME=bos" };
     u64 eptr[6];
     if (argc > 31) argc = 31;
     for (i = 0; i < 6; i++) {
@@ -394,16 +399,17 @@ static void fd_ref(int v)
     else if ((v & ~0xFF) == F_PR) pipes[v & 0xFF].rd++;
     else if ((v & ~0xFF) == F_PW) pipes[v & 0xFF].wr++;
 }
-static void fd_drop(int v)
+static int fd_drop(int v)                      /* <0 si al cerrar no se pudo escribir el archivo */
 {
     struct pipe *pp;
-    if ((v & ~0xFF) == F_DIR) { dirs[v & 0xFF].used = 0; return; }
-    if (v >= 1 && v <= KFD) { if (kref[v - 1] && !--kref[v - 1]) fd_close(v - 1); return; }
-    if ((v & ~0xFF) != F_PR && (v & ~0xFF) != F_PW) return;
+    if ((v & ~0xFF) == F_DIR) { dirs[v & 0xFF].used = 0; return 0; }
+    if (v >= 1 && v <= KFD) { if (kref[v - 1] && !--kref[v - 1]) return fd_close(v - 1); return 0; }
+    if ((v & ~0xFF) != F_PR && (v & ~0xFF) != F_PW) return 0;
     pp = &pipes[v & 0xFF];
     if ((v & ~0xFF) == F_PR) pp->rd--; else pp->wr--;
     if (pp->rd <= 0 && pp->wr <= 0) pp->used = 0;
     wake_pipes();
+    return 0;
 }
 
 static int live(const struct proc *p) { return p->state == P_RUN || p->state >= P_WAIT; }
@@ -434,6 +440,8 @@ static struct proc *by_npa(int n)
     return 0;
 }
 
+static u64 epoch0, ticks0;                     /* hora real: ver rtc_init */
+
 static int strcmp_(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (unsigned char)*a - (unsigned char)*b; }
 
 static char *itoa_(char *o, long v)
@@ -455,11 +463,12 @@ int npa_line(int i, char *out)
     static const char *const st[] = { "", "CORRIENDO", "TERMINO", "ZOMBI", "ESPERA HIJO", "DURMIENDO", "LEE TECLADO", "ESPERA TUBO" };
     char *o = out;
     int k, n = 0;
-    if (i == 0) { cat_(o, "NPA PADRE NOMBRE      ESTADO")[0] = 0; return 1; }
+    if (i == 0) { cat_(o, "NPA PADRE NOMBRE      USER  ESTADO")[0] = 0; return 1; }
     if (i <= 3) {
         o = itoa_(o, i);
         o = cat_(o, "   -     ");
         o = pad_(o, fixed[i - 1], 12);
+        o = cat_(o, "ring0 ");
         o = cat_(o, i == 3 && !vga_gui_active() ? "APAGADO" : "VIVO");
         *o = 0;
         return 1;
@@ -472,6 +481,7 @@ int npa_line(int i, char *out)
         o = itoa_(o, p->ppid);
         while (o - out < 10) *o++ = ' ';
         o = pad_(o, p->name, 12);
+        o = pad_(o, p->uid ? "bos" : "root", 6);
         o = cat_(o, p == cur ? "CORRIENDO" : st[p->state]);
         if (p->state == P_DONE || p->state == P_ZOMBIE) {
             o = cat_(o, (p->code & 0x7F) ? "  SENAL " : "  CODIGO ");
@@ -484,7 +494,6 @@ int npa_line(int i, char *out)
 }
 
 /* hora real (para date, ls -l...): el reloj CMOS al lanzar la sesion + lo que corrio el reloj desde entonces */
-static u64 epoch0, ticks0;
 static int cmos(int r) { outb(0x70, (u8)r); return inb(0x71); }
 static void rtc_init(void)
 {
@@ -535,14 +544,145 @@ static void save_sregs(struct proc *p, const struct sregs *r, u64 rip, u64 rax)
     u->cs = 0x23; u->ss = 0x1B; u->rflags = r->r11 | 0x200; u->rsp = r->rsp;
 }
 
+/* ---- la consola como terminal de Linux: termios, secuencias ANSI y UTF-8 ---- */
+#define T_ISIG   0x1
+#define T_ICANON 0x2
+#define T_ECHO   0x8
+static int line_ready, rqn;                     /* linea lista (consola por lineas) / bytes en rq (tecla por tecla) */
+static u8 rq[64];
+static u8 tio[60];                              /* struct termios que pidio el programa (TCSETS) */
+static u32 tio_lflag(void) { return *(u32 *)(tio + 12); }
+static void tio_reset(void)
+{
+    memset(tio, 0, sizeof tio);
+    *(u32 *)(tio + 0) = 0x500;                  /* iflag: ICRNL | IXON */
+    *(u32 *)(tio + 4) = 0x5;                    /* oflag: OPOST | ONLCR */
+    *(u32 *)(tio + 8) = 0xBF;                   /* cflag */
+    *(u32 *)(tio + 12) = 0x8A3B;                /* lflag: ISIG ICANON ECHO ECHOE ... */
+    tio[17 + 6] = 1;                            /* VMIN */
+}
+
+static int ans_st, ans_n, ans_q, ans_p[8], fg0, bg0, u8_need;
+static u32 u8_cp;
+static void con_raw(int c) { vga_putc((char)c); }
+static void con_fill_to(int r1, int c1)         /* espacios desde el cursor hasta (r1, c1) sin mover el cursor */
+{
+    int r0 = vga_row(), c0 = vga_col(), r = r0, c = c0, w = vga_cols();
+    while (r < r1 || (r == r1 && c < c1)) {
+        vga_locate(c, r);
+        vga_putc(' ');
+        if (++c >= w) { c = 0; r++; }
+    }
+    vga_locate(c0, r0);
+}
+static void ans_sgr(void)
+{
+    static const u8 lo[8] = { 0, 2, 5, 7, 14, 4, 3, 1 }, hi[8] = { 11, 10, 13, 7, 14, 4, 3, 1 };   /* ANSI -> paleta C64 */
+    int i;
+    if (!ans_n) ans_p[ans_n++] = 0;
+    for (i = 0; i < ans_n; i++) {
+        int p = ans_p[i];
+        if ((p == 38 || p == 48) && i + 2 < ans_n && ans_p[i + 1] == 5) {     /* 38;5;N / 48;5;N: N < 16 = la paleta tal cual */
+            if (p == 38) vga_set_fg(ans_p[i + 2] & 15); else vga_set_bg(ans_p[i + 2] & 15);
+            i += 2;
+            continue;
+        }
+        if (p == 0) { vga_set_fg(fg0); vga_set_bg(bg0); con_raw(146); }
+        else if (p == 7) con_raw(18);
+        else if (p == 27) con_raw(146);
+        else if (p >= 30 && p <= 37) vga_set_fg(lo[p - 30]);
+        else if (p >= 90 && p <= 97) vga_set_fg(hi[p - 90]);
+        else if (p == 39) vga_set_fg(fg0);
+    }
+}
+static void ans_csi(int f)
+{
+    int a = ans_n > 0 && ans_p[0] ? ans_p[0] : 1, r = vga_row(), c = vga_col(), H = vga_rows(), W = vga_cols();
+    if (ans_q) { if (f == 'l' || f == 'h') { if (ans_n && ans_p[0] == 25) vga_cursor_show(f == 'h'); } return; }
+    switch (f) {
+    case 'H': case 'f': vga_locate((ans_n > 1 && ans_p[1] ? ans_p[1] : 1) - 1, (ans_n > 0 && ans_p[0] ? ans_p[0] : 1) - 1); break;
+    case 'A': vga_locate(c, r - a); break;
+    case 'B': vga_locate(c, r + a); break;
+    case 'C': vga_locate(c + a, r); break;
+    case 'D': vga_locate(c - a, r); break;
+    case 'G': vga_locate(a - 1, r); break;
+    case 'd': vga_locate(c, a - 1); break;
+    case 'J':
+        if (ans_n && ans_p[0] == 2) { vga_clear(); vga_locate(c, r); }
+        else if (!ans_n || !ans_p[0]) con_fill_to(H - 1, W - 1);
+        break;
+    case 'K':
+        if (ans_n && ans_p[0] == 2) { vga_locate(0, r); con_fill_to(r, W - 1); vga_locate(c, r); }
+        else if (ans_n && ans_p[0] == 1) { vga_locate(0, r); con_fill_to(r, c); vga_locate(c, r); }
+        else con_fill_to(r, W - 1);
+        break;
+    case 'm': ans_sgr(); break;
+    }
+}
+static int sv_r, sv_c;
+/* UTF-8 -> la fuente de la BIOS (CP437); lo que no tiene letra sale sin acento o como '?' */
+static void con_cp(u32 cp)
+{
+    static const u16 m[][2] = { {0xE1,160},{0xED,161},{0xF3,162},{0xFA,163},{0xF1,164},{0xD1,165},{0xBF,168},{0xA1,173},
+                                {0xAA,166},{0xBA,167},{0xB0,248},{0xAB,174},{0xBB,175},{0xB7,250},{0xC6,146},{0xE6,145} };
+    static const char *const plain = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+    unsigned i;
+    for (i = 0; i < sizeof m / sizeof m[0]; i++) if (m[i][0] == cp) { con_raw(m[i][1]); return; }
+    if (cp >= 0xC0 && cp <= 0xFF) { con_raw(plain[cp - 0xC0]); return; }
+    if (cp == 0x2500 || cp == 0x2501) { con_raw('-'); return; }
+    if (cp == 0x2502 || cp == 0x2503) { con_raw('|'); return; }
+    con_raw(cp < 0x2500 || cp > 0x257F ? '?' : '+');
+}
+static void con_out(u8 c)
+{
+    if (u8_need) {                              /* continuacion de un caracter UTF-8 */
+        if ((c & 0xC0) == 0x80) { u8_cp = (u8_cp << 6) | (c & 0x3F); if (!--u8_need) con_cp(u8_cp); return; }
+        u8_need = 0;
+        con_raw('?');
+    }
+    if (ans_st == 1) {                          /* despues de ESC */
+        ans_st = 0;
+        if (c == '[') { ans_st = 2; ans_n = 0; ans_q = 0; ans_p[0] = 0; }
+        else if (c == '7') { sv_r = vga_row(); sv_c = vga_col(); }
+        else if (c == '8') vga_locate(sv_c, sv_r);
+        else if (c == 'c') { vga_clear(); vga_set_fg(fg0); }
+        return;
+    }
+    if (ans_st == 2) {                          /* ESC [ parametros ; ... final */
+        if (c == '?' || c == '>') { ans_q = 1; return; }
+        if (c >= '0' && c <= '9') { if (!ans_n) ans_n = 1; if (ans_n <= 8) ans_p[ans_n - 1] = ans_p[ans_n - 1] * 10 + (c - '0'); return; }
+        if (c == ';') { if (!ans_n) ans_n = 1; if (ans_n < 8) ans_p[ans_n++] = 0; return; }
+        ans_st = 0;
+        if (c >= 0x40 && c <= 0x7E) ans_csi(c);
+        return;
+    }
+    if (c == 0x1B) { ans_st = 1; return; }
+    if (c >= 0xC0) { u8_need = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1; u8_cp = c & (c >= 0xF0 ? 7 : c >= 0xE0 ? 15 : 31); return; }
+    if (c >= 0x80) { con_raw('?'); return; }
+    if (c < 32 && c != '\n' && c != '\r' && c != '\b' && c != '\t') return;     /* el resto no es de PETSCII aqui */
+    con_raw(c);
+}
+
+/* poll/select: el descriptor esta listo para leer (w = 0) o escribir (w = 1)? */
+static int fd_ready(int fd, int w)
+{
+    int v = fd >= 0 && fd < NFD ? cur->fd[fd] : 0;
+    if (!v) return 0;
+    if (v == F_CONS) return w || (cur->lbp < cur->lbn) || ((tio_lflag() & T_ICANON) ? line_ready == 1 : rqn > 0);
+    if ((v & ~0xFF) == F_PR) return !w && (pipes[v & 0xFF].cnt || pipes[v & 0xFF].wr <= 0);
+    if ((v & ~0xFF) == F_PW) return w && (pipes[v & 0xFF].cnt < PIPESZ || pipes[v & 0xFF].rd <= 0);
+    return 1;
+}
+
 static long do_write(int fd, u64 buf, u64 n)
 {
     u64 i;
     int v;
     if (fd < 0 || fd >= NFD || !(v = cur->fd[fd])) return -E_BADF;
+    if (!n) return 0;                           /* musl manda pedazos vacios en writev (a veces con direccion 0) */
     if (!uok(buf, n, 0)) return -E_FAULT;
     if (v == F_CONS) {
-        for (i = 0; i < n; i++) vga_putc(((const char *)(unsigned long)buf)[i]);
+        for (i = 0; i < n; i++) con_out(((const u8 *)(unsigned long)buf)[i]);
         return (long)n;
     }
     if ((v & ~0xFF) == F_PW) {
@@ -615,6 +755,37 @@ static int upath(u64 va, char *out, int max)
 
 static void nocb(const char *n, unsigned s_, int d) { (void)n; (void)s_; (void)d; }
 
+/* ---- usuarios: bos (1000) y root (0, con sudo). Lo del sistema solo lo cambia root, como en Linux:
+ *      los archivos de la raiz y todo /BIN, /SYS, /APPS y /ETC. El usuario escribe en /HOME, /TMP, /VIDEOS... */
+static int up_eq(const char *a, const char *b, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'a' && x <= 'z') x -= 32;
+        if (x != y) return 0;
+    }
+    return 1;
+}
+static int sys_path(const char *sp)             /* 1 = es del sistema */
+{
+    const char *p = sp, *q;
+    int n;
+    while (*p && *p != ':') p++;
+    if (*p == ':') p++;
+    while (*p == '/') p++;
+    for (q = p; *q && *q != '/'; q++) ;
+    n = (int)(q - p);
+    if (!*q) return 1;                          /* un archivo suelto en la raiz */
+    return (n == 3 && (up_eq(p, "BIN", 3) || up_eq(p, "SYS", 3) || up_eq(p, "ETC", 3))) || (n == 4 && up_eq(p, "APPS", 4));
+}
+static int may_write(const char *sp) { return !cur->uid || !sys_path(sp); }
+static int secret_path(const char *sp)          /* la clave de sudo: ni leerla sin ser root */
+{
+    int l = (int)strlen(sp);
+    return cur->uid && l >= 12 && up_eq(sp + l - 12, "/ETC/SUDO.PW", 12);
+}
+
 /* "/BIN/HOLA" no existe pero "/BIN/HOLA.ELF" si: para que ash (PATH=/BIN) encuentre los programas de BASIC-OS.
  * Si existe, le pega ".ELF" a sp (que tiene que tener lugar) y devuelve 2. */
 static int elf_alias(char *sp, u64 *size)
@@ -656,6 +827,7 @@ static void put_stat(u64 va, u32 mode, u64 size, u64 ino)
     st[6] = size;                               /* st_size */
     st[7] = 4096;                               /* st_blksize */
     st[8] = (size + 511) / 512;                 /* st_blocks */
+    st[9] = st[11] = st[13] = epoch0;           /* fechas: BFS no las guarda; la hora en que arranco la sesion */
 }
 
 /* getdents64: llena buf con entradas linux_dirent64 desde la posicion pos de la carpeta */
@@ -683,6 +855,8 @@ static long do_open(u64 path, int flags)
     int fd, kfd, mode = flags & 3;
     u64 sz = 0;
     if (upath(path, sp, sizeof sp)) return -E_FAULT;
+    if (secret_path(sp)) return -13;            /* EACCES */
+    if (mode && !may_write(sp)) return -13;
     if (mode && (flags & 0x40)) mode = (flags & 0x400) ? (O_WR | O_APP) : (mode | O_NEW);
     for (fd = 0; fd < NFD && cur->fd[fd]; fd++) ;
     if (fd >= NFD) return -E_MFILE;
@@ -732,7 +906,7 @@ long sys_handler(struct sregs *r)
     case 1: res = do_write((int)a, b, c); break;
     case 2: res = do_open(a, (int)b); break;
     case 3:
-        if (a < NFD && cur->fd[a]) { fd_drop(cur->fd[a]); cur->fd[a] = 0; res = 0; }
+        if (a < NFD && cur->fd[a]) { res = fd_drop(cur->fd[a]) < 0 ? -5 : 0; cur->fd[a] = 0; }
         else res = -E_BADF;
         break;
     case 8:
@@ -806,7 +980,9 @@ long sys_handler(struct sregs *r)
         if (!uok(b, c * 16, 0)) { res = -E_FAULT; break; }
         for (i = 0; i < c; i++) {
             const u64 *v = (const u64 *)(unsigned long)(b + i * 16);
-            long w = do_write((int)a, v[0], v[1]);
+            long w;
+            if (!v[1]) continue;
+            w = do_write((int)a, v[0], v[1]);
             if (w < 0) { if (!t) t = w; break; }
             t += w;
             if ((u64)w < v[1]) break;
@@ -826,7 +1002,7 @@ long sys_handler(struct sregs *r)
     case 39: case 186: res = cur->npa; break;   /* getpid / gettid: el NPA */
     case 218: res = cur->npa; break;            /* set_tid_address */
     case 110: res = cur->ppid; break;           /* getppid */
-    case 102: case 104: case 107: case 108: res = 0; break;
+    case 102: case 104: case 107: case 108: res = cur->uid; break;     /* getuid, getgid, geteuid, getegid */
     case 56:                                    /* clone: solo como fork (flags = SIGCHLD) */
         if ((a & ~0xFFull) || b) break;
         /* fallthrough */
@@ -839,6 +1015,7 @@ long sys_handler(struct sregs *r)
         memcpy(q->drv, cur->drv, sizeof q->drv);
         memcpy(q->cwd, cur->cwd, sizeof q->cwd);
         memcpy(q->exe, cur->exe, sizeof q->exe);
+        q->uid = cur->uid;
         q->brk = cur->brk;
         q->mmap = cur->mmap;
         q->fsbase = cur->fsbase;
@@ -906,6 +1083,7 @@ long sys_handler(struct sregs *r)
     case 62: {                                  /* kill(npa, senal) */
         struct proc *q = by_npa((int)a);
         if (!q || !live(q)) { res = -E_SRCH; break; }
+        if (cur->uid && q->uid != cur->uid) { res = -1; break; }        /* EPERM: el proceso es de root */
         if (!b) { res = 0; break; }
         release(q, (int)(b & 0x7F));
         if (q == cur) user_back(2);
@@ -998,13 +1176,13 @@ long sys_handler(struct sregs *r)
     case 16: {                                  /* ioctl: la consola se porta como una terminal */
         int v = a < NFD ? cur->fd[a] : 0;
         if (v != F_CONS) { res = -E_NOTTY; break; }
-        if (b == 0x5401) {                      /* TCGETS: termios "cocinado" (por lineas, con eco) */
+        if (b == 0x5401) {                      /* TCGETS */
             if (!uok(c, 60, 1)) { res = -E_FAULT; break; }
-            memset((void *)(unsigned long)c, 0, 60);
-            ((u32 *)(unsigned long)c)[0] = 0x500;       /* iflag: ICRNL | IXON */
-            ((u32 *)(unsigned long)c)[1] = 0x5;         /* oflag: OPOST | ONLCR */
-            ((u32 *)(unsigned long)c)[2] = 0xBF;        /* cflag */
-            ((u32 *)(unsigned long)c)[3] = 0x8A3B;      /* lflag: ISIG ICANON ECHO ... */
+            memcpy((void *)(unsigned long)c, tio, 60);
+            res = 0;
+        } else if (b >= 0x5402 && b <= 0x5404) { /* TCSETS / TCSETSW / TCSETSF: ICANON apagado = tecla por tecla */
+            if (!uok(c, 60, 0)) { res = -E_FAULT; break; }
+            memcpy(tio, (const void *)(unsigned long)c, 60);
             res = 0;
         } else if (b == 0x5413) {               /* TIOCGWINSZ */
             if (!uok(c, 8, 1)) { res = -E_FAULT; break; }
@@ -1041,6 +1219,7 @@ long sys_handler(struct sregs *r)
         char sp[96];
         u64 pa = (r->rax == 258 || r->rax == 263) ? b : a;
         if (upath(pa, sp, sizeof sp)) { res = -E_FAULT; break; }
+        if (!may_write(sp)) { res = -13; break; }
         res = (r->rax == 83 || r->rax == 258) ? fs_mkdir(sp) : fs_remove(sp);
         res = res == 0 ? 0 : res == FS_EEXIST ? -17 : res == FS_ENOTEMPTY ? -39 : res == FS_EROFS ? -30 : -E_NOENT;
         break;
@@ -1049,12 +1228,17 @@ long sys_handler(struct sregs *r)
         char s1[96], s2[96];
         u64 p1 = r->rax == 82 ? a : b, p2 = r->rax == 82 ? b : r->r10;
         if (upath(p1, s1, sizeof s1) || upath(p2, s2, sizeof s2)) { res = -E_FAULT; break; }
+        if (!may_write(s1) || !may_write(s2)) { res = -13; break; }
         res = fs_rename(s1, s2) ? -E_NOENT : 0;
         break;
     }
     case 89: case 267: res = -E_INVAL; break;   /* readlink: no hay enlaces */
     case 58: r->rax = 57; res = sys_handler(r); goto out_nofix;   /* vfork = fork */
-    case 10: case 28: case 202: case 131: case 105: case 106: case 109: case 112: case 113: case 114: case 117: case 119:
+    case 105: case 106: case 113: case 114: case 117: case 119:          /* setuid, setgid, setre*, setres*: solo root cambia */
+        if (!cur->uid) { cur->uid = (int)a; res = 0; }
+        else res = (int)a == cur->uid ? 0 : -1;                        /* EPERM */
+        break;
+    case 10: case 28: case 202: case 131: case 109: case 112:
         res = 0; break;                         /* mprotect, madvise, futex, sigaltstack, setuid... */
     case 111: case 121: case 124: res = cur->npa; break;      /* getpgrp, getpgid, getsid */
     case 97: case 302: {                        /* getrlimit / prlimit64: sin limites */
@@ -1090,6 +1274,131 @@ long sys_handler(struct sregs *r)
     }
     case 230:                                   /* clock_nanosleep: como nanosleep */
         r->rax = 35; r->rdi = c; res = sys_handler(r); goto out_nofix;
+    case 7: case 271: case 23: case 270: {      /* poll, ppoll, select, pselect6 */
+        long cnt = 0, tmo = -1;
+        u64 i;
+        if (r->rax == 7) tmo = (long)(int)c;
+        else if (r->rax == 271) { if (c && uok(c, 16, 0)) tmo = (long)(((u64 *)(unsigned long)c)[0] * 1000 + ((u64 *)(unsigned long)c)[1] / 1000000); }
+        else {
+            u64 t = r->r8;
+            if (t && uok(t, 16, 0)) tmo = (long)(((u64 *)(unsigned long)t)[0] * 1000 + ((u64 *)(unsigned long)t)[1] / (r->rax == 23 ? 1000 : 1000000));
+        }
+        if (r->rax == 7 || r->rax == 271) {
+            if (b > 64 || !uok(a, b * 8, 1)) { res = -E_INVAL; break; }
+            for (i = 0; i < b; i++) {
+                int *pf = (int *)(unsigned long)(a + i * 8);
+                short ev = (short)(pf[1] & 0xFFFF), re = 0;
+                if ((ev & 1) && fd_ready(pf[0], 0)) re |= 1;            /* POLLIN */
+                if ((ev & 4) && fd_ready(pf[0], 1)) re |= 4;            /* POLLOUT */
+                if (pf[0] >= 0 && (pf[0] >= NFD || !cur->fd[pf[0]])) re |= 0x20;   /* POLLNVAL */
+                pf[1] = (pf[1] & 0xFFFF) | ((int)(unsigned short)re << 16);
+                cnt += re != 0;
+            }
+        } else {
+            u64 nf = a > 64 ? 64 : a, rs = 0, ws = 0, *rp = 0, *wp = 0;
+            if (b && uok(b, 8, 1)) rp = (u64 *)(unsigned long)b;
+            if (c && uok(c, 8, 1)) wp = (u64 *)(unsigned long)c;
+            for (i = 0; i < nf; i++) {
+                if (rp && (*rp >> i & 1) && fd_ready((int)i, 0)) { rs |= 1ull << i; cnt++; }
+                if (wp && (*wp >> i & 1) && fd_ready((int)i, 1)) { ws |= 1ull << i; cnt++; }
+            }
+            if (cnt || !tmo || (cur->polling && irq_ticks >= cur->pdead)) {
+                if (rp) *rp = rs;
+                if (wp) *wp = ws;
+                if (r->r10 && uok(r->r10, 8, 1)) *(u64 *)(unsigned long)r->r10 = 0;
+            }
+        }
+        if (cnt || !tmo) { cur->polling = 0; res = cnt; break; }
+        if (!cur->polling) { cur->polling = 1; cur->pdead = tmo < 0 ? ~0ull : irq_ticks + (u64)tmo; }
+        if (irq_ticks >= cur->pdead) { cur->polling = 0; res = 0; break; }
+        cur->wake = irq_ticks + 5;              /* nada listo: dormir 5 ms y volver a mirar */
+        if (cur->wake > cur->pdead) cur->wake = cur->pdead;
+        cur->state = P_SLEEP;
+        save_sregs(cur, r, r->rcx - 2, r->rax);
+        user_back(1);
+    }
+    case 401: {                                 /* propio: sudo(clave) -> 0 y el proceso pasa a ser root */
+        char pw[64], ok[64];
+        unsigned tot = 0;
+        int n, i;
+        if (ustr(a, pw, sizeof pw)) { res = -E_FAULT; break; }
+        n = fs_read("HD0.1:/ETC/SUDO.PW", ok, sizeof ok - 1, &tot);
+        if (n < 0) { memcpy(ok, "bos", 4); n = 3; }                    /* sin archivo: la de fabrica, "bos" */
+        while (n > 0 && (ok[n - 1] == '\n' || ok[n - 1] == '\r' || ok[n - 1] == ' ')) n--;
+        ok[n] = 0;
+        for (i = 0; pw[i] && pw[i] == ok[i]; i++) ;
+        if (pw[i] || ok[i]) { res = -13; break; }
+        cur->uid = 0;
+        res = 0;
+        break;
+    }
+    case 403: {                                 /* propio: cambiar la clave de sudo (solo root) */
+        char pw[64];
+        int l;
+        if (cur->uid) { res = -1; break; }
+        if (ustr(a, pw, sizeof pw)) { res = -E_FAULT; break; }
+        l = (int)strlen(pw);
+        fs_mkdir("HD0.1:/ETC");
+        res = fs_write("HD0.1:/ETC/SUDO.PW", pw, (unsigned)l) ? -5 : 0;
+        break;
+    }
+    case 402: {                                 /* propio: bajar(url, buf, cap, *status) por BN -> bytes del cuerpo */
+        static struct bnraw br;
+        static char url[256];
+        extern char net_args[];
+        u64 bank;
+        long n;
+        int i;
+        if (ustr(a, url, sizeof url)) { res = -E_FAULT; break; }
+        if (!uok(b, c, 1)) { res = -E_FAULT; break; }
+        bank = ram_api(RAM_ALLOC, 0, 2, "BAJAR");
+        if (!bank) { res = -E_NOMEM; break; }
+        memset(&br, 0, sizeof br);
+        br.magic = BNRAW_MAGIC; br.size = sizeof br;
+        br.method = (u64)(unsigned long)"GET";
+        br.url = (u64)(unsigned long)url;
+        br.buf = bank; br.cap = 0x4000000u - 1;
+        {   /* "@bnm raw 0x<direccion>" */
+            const char *h = "@bnm raw 0x";
+            u64 v = (u64)(unsigned long)&br;
+            for (i = 0; h[i]; i++) net_args[i] = h[i];
+            for (int sh = 60; sh >= 0; sh -= 4) net_args[i++] = "0123456789abcdef"[(v >> sh) & 15];
+            net_args[i] = 0;
+        }
+        n = mod_exec("BN.APP", 0);
+        if (br.nicbank) {                       /* apagar la tarjeta y devolver su banco */
+            const char *h = "@bnm raw-close 0x";
+            u64 v = (u64)(unsigned long)&br;
+            for (i = 0; h[i]; i++) net_args[i] = h[i];
+            for (int sh = 60; sh >= 0; sh -= 4) net_args[i++] = "0123456789abcdef"[(v >> sh) & 15];
+            net_args[i] = 0;
+            mod_exec("BN.APP", 0);
+        }
+        net_args[0] = 0;
+        if (n < 0 || (br.err != BNRAW_OK && br.err != BNRAW_SMALL) || br.len < br.hdrlen) {
+            ram_api(RAM_FREE, bank, 0, 0);
+            res = br.err == BNRAW_NONIC ? -19 : br.err == BNRAW_NODHCP ? -101 : -5;   /* ENODEV / ENETUNREACH / EIO */
+            break;
+        }
+        n = (long)(br.len - br.hdrlen);
+        if ((u64)n > c) n = (long)c;
+        memcpy((void *)(unsigned long)b, (const void *)(unsigned long)(bank + br.hdrlen), (size_t)n);
+        if (r->r10 && uok(r->r10, 4, 1)) *(int *)(unsigned long)r->r10 = br.status;
+        ram_api(RAM_FREE, bank, 0, 0);
+        res = n;
+        break;
+    }
+    case 115: res = 0; break;                   /* getgroups: ningun grupo extra */
+    case 280: case 132: case 235: {             /* utimensat, utime, utimes (touch): sin fechas, pero si permisos */
+        char sp[96];
+        u64 sz;
+        u64 pa = r->rax == 280 ? b : a;
+        if (!pa) { res = 0; break; }
+        if (upath(pa, sp, sizeof sp)) { res = -E_FAULT; break; }
+        if (!stat_path(sp, &sz)) { res = -E_NOENT; break; }       /* touch lo crea despues con open */
+        res = may_write(sp) ? 0 : -13;
+        break;
+    }
     case 400: {                                 /* propio de BASIC-OS: npa_line(i, buf[96]) para "ps" */
         char ln[96];
         if (!uok(b, 96, 1)) { res = -E_FAULT; break; }
@@ -1168,7 +1477,7 @@ static void enter(struct proc *p)
 /* el teclado de los procesos, como una terminal: lo escrito se ve y se arma por lineas aunque nadie este leyendo
  * todavia (se puede escribir por adelantado). Ctrl+C termina el programa en primer plano (todos menos la shell de
  * la sesion; si solo queda ella, a ella). Ctrl+D al principio de la linea = fin de archivo. */
-static int line_ready, root_npa;
+static int root_npa;
 
 static void ctrl_c(void)
 {
@@ -1181,23 +1490,69 @@ static void ctrl_c(void)
         if (live(&P[i]) && (P[i].npa != root_npa || !others)) release(&P[i], 2);     /* SIGINT */
 }
 
-static void serve_console(void)
+static void rq_put(const char *b, int n) { while (n-- > 0 && rqn < (int)sizeof rq) rq[rqn++] = (u8)*b++; }
+
+static struct proc *reader(void)
 {
     struct proc *rd = 0;
-    int i, c;
+    int i;
+    for (i = 0; i < MAXP; i++)
+        if (P[i].state == P_READ && (!rd || P[i].npa < rd->npa)) rd = &P[i];
+    return rd;
+}
+
+static void serve_console(void)
+{
+    struct proc *rd;
+    int c;
+    if (!(tio_lflag() & T_ICANON)) {            /* tecla por tecla (vi, la edicion de linea de ash, less) */
+        linen = 0; line_ready = 0;
+        while (rqn < (int)sizeof rq - 8 && (c = kbd_inkey()) != 0) {
+            const char *seq = 0;
+            char ch;
+            if (c == 3 && (tio_lflag() & T_ISIG)) { rqn = 0; ctrl_c(); return; }
+            if (c >= 'A' && c <= 'Z') c += 32;
+            else if (c >= 'a' && c <= 'z') c -= 32;
+            switch (c) {                        /* las flechas y demas: como las manda una terminal de Linux */
+            case 145: seq = "\x1b[A"; break;  case 17: seq = "\x1b[B"; break;
+            case 29:  seq = "\x1b[C"; break;  case 157: seq = "\x1b[D"; break;
+            case 130: seq = "\x1b[H"; break;  case 131: seq = "\x1b[F"; break;
+            case 132: seq = "\x1b[5~"; break; case 133: seq = "\x1b[6~"; break;
+            case 134: seq = "\x1b[3~"; break;
+            }
+            if (seq) { rq_put(seq, (int)strlen(seq)); continue; }
+            ch = c == '\b' ? 0x7F : c == '\r' ? '\n' : (char)c;
+            rq_put(&ch, 1);
+            if (tio_lflag() & T_ECHO) con_out((u8)ch);
+        }
+        if (rqn && (rd = reader()) != 0) {
+            u64 n = rd->rlen < (u64)rqn ? rd->rlen : (u64)rqn;
+            load_cr3(rd->cr3);
+            memcpy((void *)(unsigned long)rd->rbuf, rq, (size_t)n);
+            load_cr3(kcr3);
+            memmove(rq, rq + n, (size_t)(rqn - (int)n));
+            rqn -= (int)n;
+            rd->regs.rax = n;
+            rd->state = P_RUN;
+        }
+        return;
+    }
+    rqn = 0;
     while (!line_ready && (c = kbd_inkey()) != 0) {
         if (c == 3) { ctrl_c(); return; }
         if (c >= 'A' && c <= 'Z') c += 32;      /* en la terminal de Unix: minusculas normal, Shift o Bloq Mayus = mayusculas */
         else if (c >= 'a' && c <= 'z') c -= 32;
         if (c == '\n' || c == '\r') { vga_putc('\n'); line[linen++] = '\n'; line_ready = 1; break; }
+        if (!(tio_lflag() & T_ECHO)) {          /* sin eco (claves): se guarda pero no se ve */
+            if (c == '\b') { if (linen) linen--; }
+            else if (((c >= 32 && c < 127) || c >= 160) && linen < 250) line[linen++] = (char)c;
+            continue;
+        }
         if (c == 4 && !linen) { line_ready = 2; break; }
         if (c == '\b') { if (linen) { linen--; vga_putc('\b'); } continue; }
         if (((c >= 32 && c < 127) || c >= 160) && linen < 250) { line[linen++] = (char)c; vga_putc((char)c); }
     }
-    if (!line_ready) return;
-    for (i = 0; i < MAXP; i++)
-        if (P[i].state == P_READ && (!rd || P[i].npa < rd->npa)) rd = &P[i];
-    if (!rd) return;
+    if (!line_ready || !(rd = reader())) return;
     if (line_ready == 2) rd->regs.rax = 0;
     else {
         memcpy(rd->lb, line, (size_t)linen);
@@ -1245,19 +1600,34 @@ int user_run(const char *spec, const char *args)
     p->fd[0] = p->fd[1] = p->fd[2] = F_CONS;    /* entrada y salida: la consola */
     for (i = 0; spec[i] && spec[i] != ':' && i < 10; i++) p->drv[i] = spec[i];      /* la unidad del programa */
     if (spec[i] == ':') { p->drv[i] = ':'; p->drv[i + 1] = 0; } else memcpy(p->drv, "HD0.1:", 7);
-    p->cwd[0] = '/'; p->cwd[1] = 0;
+    p->uid = 1000;                              /* los programas empiezan como el usuario bos; sudo los hace root */
+    memcpy(p->cwd, "/HOME/BOS", 10);
+    {   /* si no existe la carpeta de casa, en la raiz */
+        char hs[24]; u64 hz;
+        int k = 0;
+        for (i = 0; p->drv[i]; i++) hs[k++] = p->drv[i];
+        memcpy(hs + k, "/HOME/BOS", 10);
+        if (stat_path(hs, &hz) != 1) { p->cwd[0] = '/'; p->cwd[1] = 0; }
+    }
     p->state = P_RUN;
     root_npa = p->npa;
+    tio_reset();
+    rqn = 0; ans_st = 0; u8_need = 0;
+    fg0 = vga_get_fg();
+    bg0 = vga_get_bg();
     running = 1;
     linen = 0;
     line_ready = 0;
     for (;;) {
         int alive = 0;
         struct proc *nx = 0;
-        if (kbd_esc()) {                        /* ESC: se terminan todos los procesos de ring 3 */
+        int esc_hit = kbd_esc();
+        if (esc_hit && !(tio_lflag() & T_ICANON)) { char e = 0x1B; rq_put(&e, 1); }     /* en vi, ESC es una tecla */
+        else if (esc_hit) {                     /* ESC: se terminan todos los procesos de ring 3 */
             vga_puts("\n[ESC] procesos detenidos\n");
             for (i = 0; i < MAXP; i++) if (live(&P[i])) release(&P[i], 2);
             for (i = 0; i < MAXP; i++) if (P[i].state == P_ZOMBIE) P[i].state = P_DONE;
+            tio_reset();
         }
         serve_console();
         for (i = 0; i < MAXP; i++) {
@@ -1273,6 +1643,9 @@ int user_run(const char *spec, const char *args)
         else cpu_idle();
     }
     running = 0;
+    vga_set_fg(fg0);
+    vga_set_bg(bg0);
+    vga_putc((char)146);                        /* sin inverso */
     if (p->state == P_DONE && p->code) {
         char m[64], *o = m;
         o = cat_(o, "[NPA "); o = itoa_(o, p->npa); o = cat_(o, "] "); o = cat_(o, p->name);

@@ -162,7 +162,7 @@ int fd_close(int fd)
     int r = 0;
     if (!f)
         return FDERR_BADF;
-    if (f->dirty)
+    if (f->dirty || (f->mode & O_NEW))        /* O_NEW sin escribir nada: igual se crea (vacio), como touch */
         r = fs_write(f->spec, f->buf, f->len) == 0 ? 0 : FDERR_IO;
     f->used = f->dirty = 0;
     f->buf = 0;

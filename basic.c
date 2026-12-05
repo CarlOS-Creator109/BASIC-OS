@@ -1770,7 +1770,7 @@ static void st_help(void)
     puts_("SOUND KICK|SNARE,HZ,MS  HIHAT,MS  OFF\n");
     puts_("SOUND DRUMKIT,HZ,KIT(0-3),MS  SNDWAIT\n");
     puts_("CDTOC CDPLAY [N] CDSTOP CDEJECT CDSTAT\n");
-    puts_("DESKTOP  YAAI  BASHTERM  TINYCORE  NET  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  LOAD \"\" = PONG\n");
+    puts_("DESKTOP  YAAI  BASHTERM  TINYCORE  NET  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  RUN3 \"X.ELF\"  NPA  LOAD \"\" = PONG\n");
     puts_("LOCATE COL,ROW  (TEXT CURSOR)\n");
     puts_("UNIX = LS CAT RM CLEAR MAN... (ATAJOS PARA LINUX)\n");
     puts_("PCI = LIST PCI DEVICES\n");
@@ -1823,7 +1823,7 @@ static const char *unix_last;
 static int unix_word(void)                       /* comandos de UNIX que no existen aqui */
 {
     static const char *const w[] = { "TOUCH", "CD", "PWD", "NANO", "VI", "VIM",
-                                     "SUDO", "EXIT", "CHMOD", "GREP", "ECHO", 0 };
+                                     "EXIT", "CHMOD", "GREP", "ECHO", 0 };
     int i;
     for (i = 0; w[i]; i++)
         if (kw(w[i])) { unix_last = w[i]; return 1; }
@@ -2040,6 +2040,20 @@ static void exec_statement(void)
             net_args[i] = 0;
         }
         r = plat_run3(file, net_args);
+        if (r < 0)
+            exec_fail(r);
+    } else if (kw("SUDO")) {                    /* Super Usuario Destinado Orientado: como en Linux (SUDO "pkg install X") */
+        int r, i;
+        net_args[0] = 0;
+        skip_ws();
+        if (*tp == '"') {
+            if (!get_spec())
+                return;
+            for (i = 0; spec[i] && i < (int)sizeof net_args - 1; i++)
+                net_args[i] = spec[i];
+            net_args[i] = 0;
+        }
+        r = plat_run3("HD0.1:/BIN/SUDO.ELF", net_args);
         if (r < 0)
             exec_fail(r);
     } else if (kw("NPA")) {                     /* procesos activos: NPA 1-3 son el sistema, los programas desde el 4 */
