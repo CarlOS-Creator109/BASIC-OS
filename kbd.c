@@ -122,6 +122,7 @@ const char *kbd_layout_name(int l, int longname)
 static u8 queue[QSIZE];
 static int qhead, qtail;
 static int shift, caps, altgr, ctrl, ext, esc_flag;
+static int vc_busy;             /* dentro del gancho de cambio de consola */
 
 /* ---- entrada cruda: scancodes tal cual (DOOM y otros juegos de pantalla completa) ---- */
 #define RQSIZE 512
@@ -155,6 +156,16 @@ static u8 to_upper(u8 c)
 
 void audio_service(void);
 extern void (*g_gui_tick)(void);        /* kernel.c: gancho del escritorio */
+void (*g_vc_tick)(void);                /* kernel.c: atiende el cambio de consola (F1/F2) */
+static int vc_want = -1;                /* 0 = quieren anillo 0, 1 = anillo 3, -1 = nada pedido */
+
+/* Que consola se ha pedido con F1/F2 (y se olvida). -1 = ninguna. */
+int kbd_vc_req(void)
+{
+    int r = vc_want;
+    vc_want = -1;
+    return r;
+}
 extern u64 g_tsc_hz;
 
 static u64 lag_now_us(void);
@@ -294,6 +305,11 @@ void kbd_poll(void)
     audio_service();                    /* el sonido sigue mientras BASIC espera o calcula */
     gui_tick();                         /* el escritorio sigue vivo mientras BASIC corre */
     task_yield();                       /* y las tareas de fondo reciben su turno (task.c) */
+    if (vc_want >= 0 && g_vc_tick && !vc_busy) {    /* F1/F2: cambiar de consola desde donde se este esperando */
+        vc_busy = 1;                    /* el otro lado tambien sondea el teclado: no reentrar */
+        g_vc_tick();
+        vc_busy = 0;
+    }
     while (inb(0x64) & 1) {
         u8 st = inb(0x64);
         u8 sc = inb(0x60);
@@ -311,6 +327,12 @@ void kbd_poll(void)
             }
             continue;
         }
+        if (sc == 0x3B || sc == 0x3C) { /* F1 / F2: cambio de consola virtual, no son caracteres */
+            vc_want = sc - 0x3B;
+            continue;
+        }
+        if (sc == 0xBB || sc == 0xBC)   /* al soltarlas, nada */
+            continue;
         if (sc == 0xE0) {               /* prefijo de tecla extendida */
             ext = 1;
             continue;

@@ -343,6 +343,35 @@ int plat_exec(const char *name)
  * mismo del escritorio: por eso solo desde la consola. */
 #define RB_BASE 0x9000000u
 #define RB_MAX  0x2000000u
+/* ---- cambio de consola virtual (F1 / F2) ----------------------------------------------------------
+ * Lo llama el sondeo del teclado, o sea desde cualquier sitio donde el sistema este esperando una tecla:
+ * el prompt del BASIC, un INPUT, una espera. F2 le devuelve el turno al BASIC de anillo 3 que quedo en
+ * pausa y F1 se lo quita; ninguno de los dos muere, cada uno sigue donde estaba y con su pantalla.
+ *
+ * Lo que NO se puede es cambiar en mitad de un bucle de BASIC que no mire el teclado (un FOR...NEXT
+ * calculando): el cambio ocurre en la siguiente pausa. Y mientras uno esta delante, el otro esta PARADO,
+ * no repartiendo tiempo: para eso haria falta interrumpir tambien al BASIC de anillo 0.
+ */
+static void vc_service(void)
+{
+    int r = kbd_vc_req();
+    if (r == 1) {                               /* F2: al BASIC de anillo 3 */
+        if (user_suspended())
+            user_resume();
+    } else if (r == 0)                          /* F1: al BASIC de anillo 0 */
+        user_leave();
+}
+
+/* RING 3: abre el BASIC de anillo 3 en su consola, o retoma el que quedo en pausa */
+int plat_ring3(void)
+{
+    if (user_suspended())
+        return user_resume();
+    return plat_run3("HD0.1:/BIN/BASIC3.ELF", "");
+}
+
+int plat_ring_state(void) { return user_suspended(); }   /* 0 = no hay sesion, 1 = la hay en pausa */
+
 int plat_run3(const char *spec, const char *args)
 {
     int r = user_run(spec, args);
@@ -864,6 +893,7 @@ void kmain(void)
     vga_puts("\n" SYSNAME " " PCB_VERSION " (" BITS_STR ")\n\n");
     sysinfo_print();
     vga_splash(45, "CARGANDO BASIC");
+    g_vc_tick = vc_service;                 /* F1/F2 entre el BASIC de anillo 0 y el de anillo 3 */
     basic_init();
     vga_splash(100, "LISTO");
     vga_splash_wait(5000);                  /* que se vea la bandera y se alcancen a leer los mensajes (una tecla la salta) */

@@ -276,6 +276,22 @@ int  vgpu_set_mode(int w, int h);               /* 0 = bien, -1 no hay, -2 sin R
 void delay_ms(int ms);                /* kernel.c */
 void plat_sleep(int ms);
 unsigned int plat_seed(void);            /* kernel.c: semilla con el reloj y el TSC */
+
+/* ---- consolas virtuales (F1 = BASIC de anillo 0, F2 = BASIC de anillo 3) ---- */
+int  kbd_vc_req(void);                   /* que consola se pidio: 0, 1 o -1 si ninguna */
+extern void (*g_vc_tick)(void);          /* lo pone kernel.c: atiende el cambio desde el sondeo del teclado */
+int  vga_vc_open(void);                  /* prepara la consola del BASIC de anillo 3 */
+void vga_vc_select(int which);           /* 0 = la del kernel, 1 = la de anillo 3 */
+int  vga_vc_current(void);
+int  vga_vc_ready(void);
+int  user_suspended(void);               /* user.c: hay procesos de anillo 3 vivos y en pausa */
+int  user_resume(void);                  /* les devuelve el turno hasta que acaben o se vuelva a F1 */
+void user_leave(void);                   /* F1 estando el anillo 3 delante: que ceda */
+
+/* ---- superficie de graficos del BASIC de anillo 3 (un byte por pixel, 255 = transparente) ---- */
+int      vga_gfx3_setup(u8 *buf, int *w, int *h);
+unsigned vga_gfx3_bytes(void);
+void     vga_gfx3_blit(int x, int y, int w, int h);
 void usb_probe(void);
 void atapi_probe(void);               /* atapi.c: lectoras ATAPI IDE */                 /* usb.c: da de alta las unidades USB con blk_add() */
 int pci_line(int i, char *out);

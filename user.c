@@ -23,6 +23,7 @@
 #ifdef __x86_64__
 
 #include "sha256.h"                             /* para pw.h: la clave de sudo (el anillo 3 es solo de 64 bits) */
+#include "basic.h"                              /* los plat_* del kernel: los syscalls 405-413 se los prestan a ring 3 */
 
 #define UBASE     0x8000000000ull               /* segunda entrada de la PML4 */
 #define UTOP      0x10000000000ull
@@ -71,6 +72,49 @@ struct proc {
 static struct proc P[MAXP];
 static struct proc *cur, *uctx;
 static int next_npa = 4, running, last;
+static int suspended;                    /* hay procesos de anillo 3 vivos, en pausa detras de F2 */
+static int vc_leave;                     /* se pidio F1: salir del reparto sin matar a nadie */
+static struct proc *root_p;              /* el proceso que lanzo user_run (para el mensaje de salida) */
+static int sched_run(void);
+
+/* La superficie de graficos del BASIC de anillo 3 vive en un banco del kernel y se le MAPEA al proceso,
+ * que escribe los pixeles ahi sin pasar por el kernel (ver vga.c). Se pide la primera vez que el programa
+ * dibuja y se devuelve cuando acaba la sesion de anillo 3. */
+static u8 *g3mem;
+static u64 g3bank;
+static int g3w_, g3h_;
+
+static int gfx3_alloc(void)
+{
+    unsigned need;
+    if (g3mem)
+        return 1;
+    need = vga_gfx3_bytes();
+    if (!need)
+        return 0;                               /* sin modo grafico */
+    g3bank = ram_api(RAM_ALLOC, 0, (need + 0x1FFFFFFu) / 0x2000000u, "BASIC3");
+    if (!g3bank)
+        return 0;
+    g3mem = (u8 *)(unsigned long)g3bank;
+    vga_gfx3_setup(g3mem, &g3w_, &g3h_);
+    return 1;
+}
+
+static void gfx3_show(void)
+{
+    if (g3mem)
+        vga_gfx3_blit(0, 0, g3w_, g3h_);
+}
+
+static void gfx3_done(void)
+{
+    if (!g3mem)
+        return;
+    vga_gfx3_setup(0, 0, 0);
+    ram_api(RAM_FREE, g3bank, 0, 0);
+    g3mem = 0;
+    g3bank = 0;
+}
 static u8 kref[KFD];
 u64 kcr3, kctx_rsp, ksp_top, usr_rsp;
 static int sys_ready;
@@ -168,6 +212,16 @@ static int uok(u64 va, u64 n, int w)                /* [va, va+n) es del proceso
         if (!t || (*t & need) != need) return 0;
     }
     return 1;
+}
+
+/* cadena del kernel -> usuario: comprueba y copia SOLO lo que ocupa (con su cero), nunca el buffer entero */
+static int uput_str(u64 va, const char *s)
+{
+    int n = 0;
+    while (s[n]) n++;
+    if (!uok(va, (u64)n + 1, 1)) return -1;
+    memcpy((char *)(unsigned long)va, s, (size_t)n + 1);
+    return 0;
 }
 
 static int ustr(u64 va, char *out, int max)         /* cadena del usuario -> kernel */
@@ -525,6 +579,7 @@ static u64 now_ms(void) { return epoch0 * 1000 + (irq_ticks - ticks0); }
 /* ---- llamadas al sistema (numeros de Linux x86-64) ---- */
 struct sregs { u64 r15, r14, r13, r12, rbp, rbx, r9, r8, r10, rdx, rsi, rdi, rax, rcx, r11, rsp; };
 
+#define E_PERM   1
 #define E_NOENT  2
 #define E_SRCH   3
 #define E_NOEXEC 8
@@ -1416,6 +1471,131 @@ long sys_handler(struct sregs *r)
         break;
     }
     case 115: res = 0; break;                   /* getgroups: ningun grupo extra */
+    /* ---------- servicios del kernel para el BASIC de anillo 3 (405-413) ----------
+     * basic.c es EL MISMO archivo en los dos anillos: en anillo 0 llama a las funciones del kernel
+     * (los plat_* de kernel.c) y en anillo 3 llama a estos syscalls desde user/basic3.c. El interprete
+     * no se entera de donde corre, que es lo que permite tener los dos BASIC vivos a la vez.
+     * Lo que NO se presta: PEEK/POKE (la memoria del kernel) y, sin ser root, cargar codigo de anillo 0.
+     */
+    case 405: {                                 /* graficos (ver "superficie" arriba y vga.c) */
+        switch ((int)a) {
+        case 0:                                 /* tamano: b = int[2] del usuario. 1 = hay modo grafico */
+            if (!uok(b, 8, 1)) { res = -E_FAULT; break; }
+            {
+                int w = 0, h = 0;
+                vga_gfx3_setup(g3mem, &w, &h);
+                ((int *)(unsigned long)b)[0] = w;
+                ((int *)(unsigned long)b)[1] = h;
+                res = w > 0 && h > 0;
+            }
+            break;
+        case 1: {                               /* mapear la superficie: devuelve la direccion del usuario */
+            u64 bytes, v, m;
+            if (!gfx3_alloc()) { res = -E_NOMEM; break; }
+            bytes = ((u64)vga_gfx3_bytes() + 0xFFF) & ~0xFFFull;
+            v = cur->mmap;
+            for (m = 0; m < bytes; m += 4096) {
+                u64 *e = pte(cur, v + m, 1);
+                if (!e) break;
+                *e = (((u64)(unsigned long)g3mem + m) & 0x000FFFFFFFFFF000ull) | 7;
+            }
+            if (m < bytes) { res = -E_NOMEM; break; }
+            cur->mmap += bytes;
+            res = (long)v;
+            break;
+        }
+        case 2:                                 /* volcar a la pantalla el rectangulo b,c de r10 x r8 */
+            vga_gfx3_blit((int)b, (int)c, (int)r->r10, (int)r->r8);
+            res = 0;
+            break;
+        case 3:                                 /* borrar la superficie entera */
+            if (g3mem) {
+                memset(g3mem, 255, (size_t)g3w_ * (size_t)g3h_);
+                vga_clear();
+            }
+            res = 0;
+            break;
+        default:
+            res = -E_INVAL;
+        }
+        break;
+    }
+    case 406:                                   /* sonido: SOUND tipo, hz, arg, ms (1 = sono) */
+        res = plat_sound((int)a, (int)b, (int)c, (int)r->r10);
+        break;
+    case 407:                                   /* esperar a que acaben las voces */
+        plat_sndwait();
+        res = 0;
+        break;
+    case 408:                                   /* entrada: 0/1/2 = raton x, y, botones; 3 = KEYDOWN(b) */
+        res = a == 3 ? plat_keydown((int)b) : plat_mouse((int)a);
+        break;
+    case 409: {                                 /* lineas de LSPCI (0), RAM (1) y DRIVES (2): b = indice, c = buf[64]
+                                                 * 64 bytes es el buffer MAS CHICO que usan los que llaman en
+                                                 * basic.c (DRIVES y LSPCI): copiar mas le pisaba la pila al
+                                                 * proceso de anillo 3 y lo mataba. Se copia solo la cadena. */
+        char ln[96];
+        int n;
+        ln[0] = 0;
+        n = a == 0 ? plat_pci_line((int)b, ln) : a == 1 ? plat_ram_line((int)b, ln) :
+            a == 2 ? plat_drive_line((int)b, ln) : 0;
+        ln[63] = 0;
+        res = uput_str(c, ln) ? -E_FAULT : n;
+        break;
+    }
+    case 410: {                                 /* pantalla: 0 = MONITOR(b), 1 = LETRA(b) */
+        char arg[32];
+        if (ustr(b, arg, sizeof arg)) { res = -E_FAULT; break; }
+        res = a == 0 ? plat_monitor(arg) : a == 1 ? plat_font(arg) : -E_INVAL;
+        break;
+    }
+    case 411: {                                 /* CD: 0 = toc(b, c), 1 = play(b), 2 = stop, 3 = eject, 4 = estado */
+        char ln[96];
+        switch ((int)a) {
+        case 0:
+            ln[0] = 0;
+            res = plat_cd_toc((int)b, ln);
+            ln[63] = 0;
+            if (uput_str(c, ln)) res = -E_FAULT;
+            break;
+        case 1: res = plat_cd_play((int)b); break;
+        case 2: plat_cd_stop(); res = 0; break;
+        case 3: res = plat_cd_eject(); break;
+        case 4: {
+            int t = 0, sec = 0;
+            if (!uok(c, 8, 1)) { res = -E_FAULT; break; }
+            res = plat_cd_status(&t, &sec);
+            ((int *)(unsigned long)c)[0] = t;
+            ((int *)(unsigned long)c)[1] = sec;
+            break;
+        }
+        default: res = -E_INVAL;
+        }
+        break;
+    }
+    case 412: {                                 /* sprites BMG: op a, b, c, r10 y la cadena r8 */
+        char str[96];
+        const char *sp = 0;
+        if (r->r8) {
+            if (ustr(r->r8, str, sizeof str)) { res = -E_FAULT; break; }
+            sp = str;
+        }
+        res = plat_bmg((int)a, (int)b, (int)c, (int)r->r10, sp);
+        break;
+    }
+    case 413: {                                 /* cargar codigo de ANILLO 0: modulo de /SYS (a=0) o .BIN (a=1).
+                                                 * Solo root: esto mete codigo con todos los permisos dentro del
+                                                 * kernel, igual que insmod en Linux. */
+        char nm[80];
+        int sv;
+        if (cur->uid) { res = -E_PERM; break; }
+        if (ustr(b, nm, sizeof nm)) { res = -E_FAULT; break; }
+        sv = vga_vc_current();
+        vga_vc_select(0);                       /* el modulo espera la pantalla del kernel */
+        res = a == 0 ? plat_exec(nm) : plat_runbin(nm);
+        if (sv) { vga_vc_select(1); gfx3_show(); }
+        break;
+    }
     case 404:                                   /* propio: teclado (a = 0 ES, 1 LA, 2 US; -1 = solo preguntar) */
         if ((long)a >= 0 && a < KB_COUNT) kbd_set_layout((int)a);
         res = kbd_get_layout();
@@ -1650,13 +1830,29 @@ int user_run(const char *spec, const char *args)
     rqn = 0; ans_st = 0; u8_need = 0;
     fg0 = vga_get_fg();
     bg0 = vga_get_bg();
-    running = 1;
     linen = 0;
     line_ready = 0;
+    root_p = p;
+    return sched_run();
+}
+
+/* El reparto de turnos. Devuelve 0 cuando ya no queda ningun proceso vivo, y 1 cuando se pidio volver al
+ * BASIC de anillo 0 (F1): ahi NO se mata a nadie, los procesos se quedan como estan y se sigue con
+ * user_resume(). Antes esto estaba dentro de user_run y solo salia cuando todos habian terminado, que es
+ * por lo que el BASIC de anillo 0 se quedaba parado hasta que el de anillo 3 cerraba. */
+static int sched_loop(void)
+{
+    int i;
     for (;;) {
         int alive = 0;
         struct proc *nx = 0;
         int esc_hit = kbd_esc();
+#ifndef BOS_MINI
+        if (kbd_vc_req() == 0)                  /* F1: al BASIC de anillo 0, sin matar nada */
+            vc_leave = 1;
+#else
+        kbd_vc_req();                           /* BOS Kernel: no hay anillo 0 al que volver, F1 no hace nada */
+#endif
         if (esc_hit && !(tio_lflag() & T_ICANON)) { char e = 0x1B; rq_put(&e, 1); }     /* en vi, ESC es una tecla */
         else if (esc_hit) {                     /* ESC: se terminan todos los procesos de ring 3 */
             vga_puts("\n[ESC] procesos detenidos\n");
@@ -1676,24 +1872,72 @@ int user_run(const char *spec, const char *args)
         }
         if (nx) enter(nx);
         else cpu_idle();
-    }
-    running = 0;
-    vga_set_fg(fg0);
-    vga_set_bg(bg0);
-    vga_putc((char)146);                        /* sin inverso */
-    if (p->state == P_DONE && p->code) {
-        char m[64], *o = m;
-        o = cat_(o, "[NPA "); o = itoa_(o, p->npa); o = cat_(o, "] "); o = cat_(o, p->name);
-        o = cat_(o, (p->code & 0x7F) ? " termino por la senal " : " termino con codigo ");
-        o = itoa_(o, (p->code & 0x7F) ? (p->code & 0x7F) : (p->code >> 8) & 0xFF);
-        o = cat_(o, "\n"); *o = 0;
-        vga_puts(m);
+        if (vc_leave) {                         /* F1: devolver el mando al BASIC de anillo 0 */
+            vc_leave = 0;
+            return 1;
+        }
     }
     return 0;
 }
 
-#else   /* 32 bits: sin ring 3 */
+/* Arranca o retoma el reparto de turnos con la consola de anillo 3 delante. */
+static int sched_run(void)
+{
+    int left;
+    running = 1;
+    suspended = 0;
+    vc_leave = 0;
+    vga_vc_open();
+    vga_vc_select(1);
+    gfx3_show();                                /* lo que el BASIC de anillo 3 tenia dibujado */
+    left = sched_loop();
+    running = 0;
+    if (left) {                                 /* pausa: siguen vivos, se vuelve con F2 */
+        suspended = 1;
+        vga_vc_select(0);
+        return 0;
+    }
+    gfx3_done();
+    vga_vc_select(0);
+    vga_set_fg(fg0);
+    vga_set_bg(bg0);
+    vga_putc((char)146);                        /* sin inverso */
+    if (root_p && root_p->state == P_DONE && root_p->code) {
+        char m[64], *o = m;
+        o = cat_(o, "[NPA "); o = itoa_(o, root_p->npa); o = cat_(o, "] "); o = cat_(o, root_p->name);
+        o = cat_(o, (root_p->code & 0x7F) ? " termino por la senal " : " termino con codigo ");
+        o = itoa_(o, (root_p->code & 0x7F) ? (root_p->code & 0x7F) : (root_p->code >> 8) & 0xFF);
+        o = cat_(o, "\n"); *o = 0;
+        vga_puts(m);
+    }
+    root_p = 0;
+    return 0;
+}
+
+int user_suspended(void) { return suspended; }
+
+/* lo llama el gancho del teclado (kernel.c) cuando F1 llega estando el anillo 3 delante */
+void user_leave(void)
+{
+#ifndef BOS_MINI
+    if (running)
+        vc_leave = 1;
+#endif
+}
+
+/* F2 desde el BASIC de anillo 0: devolverle el turno a los procesos que quedaron en pausa */
+int user_resume(void)
+{
+    if (!suspended)
+        return -1;
+    return sched_run();
+}
+
+#else   /* 32 bits: sin ring 3 (v86 solo emula 32 bits, ahi no hay anillo 3 ni consola virtual) */
 int user_run(const char *spec, const char *args) { (void)spec; (void)args; return -5; }
+int user_suspended(void) { return 0; }
+int user_resume(void) { return -5; }
+void user_leave(void) {}
 int npa_line(int i, char *out)
 {
     static const char *const f[3] = { "1  KERNEL", "2  BASIC", "3  ESCRITORIO" };

@@ -42,8 +42,9 @@ static u32 pal[16];
 static u8 rs, rp, gs, gp, bs, bp;
 
 /* Una consola = cuadricula de texto + color + cursor. La 0 es la del kernel; las 1 y 2 son las
- * de las ventanas de terminal del escritorio. Con ptxt != NULL la consola dibuja en buffers de
- * indices de color (modo escritorio) en vez de escribir directo en el framebuffer. */
+ * de las ventanas de terminal del escritorio; la 3 es la del BASIC de anillo 3 (consola virtual, se
+ * cambia con F1/F2). Con ptxt != NULL la consola dibuja en buffers de indices de color (modo
+ * escritorio) en vez de escribir directo en el framebuffer; la 0 y la 3 escriben directo. */
 struct con {
     u16 ccells[MAXR * MAXC];             /* ch | fg << 8 | bg << 12 */
     u16 cshown[MAXR * MAXC];             /* lo que hay dibujado ahora */
@@ -56,7 +57,8 @@ struct con {
     void *user;
     int used;
 };
-#define NCON 3
+#define NCON 4
+#define VC3  3                           /* consola virtual del BASIC de anillo 3 */
 static struct con con_all[NCON];
 static struct con *C = &con_all[0];
 #define cells (C->ccells)
@@ -1329,6 +1331,111 @@ void vga_con_select(int id)
     if (id >= 0 && id < NCON && con_all[id].used)
         C = &con_all[id];
 }
+
+/* ---- consolas virtuales de pantalla completa: F1 = BASIC de anillo 0, F2 = BASIC de anillo 3 ----
+ * La 0 es la del kernel y la VC3 la del BASIC de anillo 3. Las dos escriben directo en el framebuffer,
+ * cada una con su rejilla de texto, asi que cambiar es seleccionar y repintar. Lo dibujado con PLOT en
+ * anillo 0 NO se guarda (el kernel no tiene copia de la pantalla): al volver se repinta el texto. El de
+ * anillo 3 si conserva lo suyo, porque dibuja en su propia superficie (abajo) y se vuelve a volcar. */
+int vga_vc_open(void)
+{
+    struct con *k = &con_all[VC3];
+    if (!gfx)
+        return -1;
+    if (!k->used) {
+        k->used = 1;
+        k->ncol = con_all[0].ncol;
+        k->nrow = con_all[0].nrow;
+        k->cfg = 1;
+        k->cbg = 6;
+        k->crev = 0;
+        k->crow = k->ccol = 0;
+        k->ptxt = k->pgfx = NULL;
+        k->stride = 0;
+        k->dirty = NULL;
+        k->user = NULL;
+        con_blank(k);
+    }
+    return 0;
+}
+
+void vga_vc_select(int which)
+{
+    struct con *k = &con_all[which ? VC3 : 0];
+    int i;
+    if (!gfx || gui || C == k || !k->used)
+        return;
+    mouse_hide();
+    for (i = 0; i < MAXR * MAXC; i++)
+        k->cshown[i] = 0xFFFF;
+    C = k;
+    gdirty = 0;
+    refresh();
+}
+
+int vga_vc_current(void) { return C == &con_all[VC3]; }
+int vga_vc_ready(void)   { return gfx && !gui && con_all[VC3].used; }
+
+/* ---- superficie de graficos del BASIC de anillo 3 ----
+ * Un proceso de anillo 3 no puede tocar el framebuffer (es del kernel) y un syscall por pixel haria
+ * inservible un bucle de PLOT. Asi que el kernel le presta una superficie de UN BYTE POR PIXEL (indice de
+ * color 0-15, 255 = transparente), se la mapea en su espacio y el programa escribe ahi directo, sin pasar
+ * por el kernel. Cuando quiere verlo pide un volcado del rectangulo que cambio (syscall 405). */
+static u8 *g3buf;
+static int g3w, g3h;
+
+int vga_gfx3_setup(u8 *buf, int *w, int *h)
+{
+    if (!gfx)
+        return -1;
+    g3w = con_all[0].ncol * 8;
+    g3h = con_all[0].nrow * 16;
+    if (buf && buf != g3buf)
+        memset(buf, 255, (size_t)g3w * (size_t)g3h);     /* solo al prestarla por primera vez */
+    g3buf = buf;
+    if (w) *w = g3w;
+    if (h) *h = g3h;
+    return 0;
+}
+
+unsigned vga_gfx3_bytes(void)
+{
+    return (unsigned)(con_all[0].ncol * 8) * (unsigned)(con_all[0].nrow * 16);
+}
+
+void vga_gfx3_blit(int x, int y, int w, int h)
+{
+    int i, j;
+    if (!gfx || !g3buf || C != &con_all[VC3])
+        return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > g3w) w = g3w - x;
+    if (y + h > g3h) h = g3h - y;
+    if (w <= 0 || h <= 0)
+        return;
+    if (scale == 1 && bpp == 32) {                      /* camino rapido: un u32 por pixel */
+        vgpu_dirty(x0 + x, y0 + y, w, h);
+        for (j = 0; j < h; j++) {
+            const u8 *sp = g3buf + (size_t)(y + j) * (size_t)g3w + x;
+            volatile u32 *d = (volatile u32 *)(fb + (u32)(y0 + y + j) * pitch + (u32)(x0 + x) * 4);
+            for (i = 0; i < w; i++)
+                if (sp[i] != 255)
+                    d[i] = pal[sp[i] & 15];
+        }
+        gdirty = 1;
+        return;
+    }
+    for (j = 0; j < h; j++) {
+        const u8 *sp = g3buf + (size_t)(y + j) * (size_t)g3w + x;
+        for (i = 0; i < w; i++)
+            if (sp[i] != 255)
+                fill_rect((u32)(x0 + (x + i) * scale), (u32)(y0 + (y + j) * scale),
+                          (u32)scale, (u32)scale, pal[sp[i] & 15]);
+    }
+    gdirty = 1;
+}
+
 
 void vga_con_resize(int id, int ncols, int nrows)
 {

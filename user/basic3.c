@@ -20,12 +20,21 @@
 #include <sys/wait.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
+#include <errno.h>
 #include <strings.h>
 #include "basic.h"
 #include "store.h"
 #include "fs.h"
 
 static int column, dsk = -1;
+static int cur_fg = 1;                  /* la tinta de ahora: PLOT con color -1 la usa */
+
+/* graficos (la explicacion larga esta mas abajo, donde se usan) */
+static unsigned char *gbuf;
+static int gw, gh, gtried;
+static int dx0, dy0, dx1 = -1, dy1 = -1;
+static int gcount;
+static void gflush(void);
 static struct termios t_old;
 static char outb_[4096];
 static int outn;
@@ -55,10 +64,12 @@ void plat_putc(char c)
     column = c == '\r' ? 0 : column + 1;
 }
 int  plat_col(void)                 { return column; }
-void plat_clear(void)               { outs("\x1b[2J\x1b[H"); column = 0; flush_(); }
+void plat_clear(void)               { outs("\x1b[2J\x1b[H"); column = 0; flush_();
+                                      if (gbuf) { syscall(405, 3, 0, 0, 0); dx1 = dy1 = -1; } }
 void plat_color(int fg, int bg)
 {
     char b[48];
+    cur_fg = fg & 15;
     snprintf(b, sizeof b, "\x1b[38;5;%d;48;5;%dm", fg & 15, bg & 15);   /* la terminal de ring 3 los toma como la paleta */
     outs(b);
 }
@@ -90,6 +101,7 @@ static int key_raw(int wait_ms)
 
 int plat_readline(char *buf, int max)
 {
+    gflush();
     int n = 0;
     for (;;) {
         int c = key_raw(-1);
@@ -100,9 +112,90 @@ int plat_readline(char *buf, int max)
     }
 }
 static int brk_;
-int  plat_break(void)               { int c = key_raw(0); if (c == 27 || c == 3) brk_ = 1; int r = brk_; brk_ = 0; return r; }
-int  plat_inkey(void)               { return key_raw(0); }
-int  plat_keydown(int k)            { (void)k; return 0; }
+int  plat_break(void)
+{
+    int c, r;
+    if (gbuf && ++gcount >= 64)         /* en un bucle largo, ensenar lo dibujado de vez en cuando */
+        gflush();
+    c = key_raw(0);
+    if (c == 27 || c == 3) brk_ = 1;
+    r = brk_; brk_ = 0;
+    return r;
+}
+int  plat_inkey(void)               { gflush(); return key_raw(0); }
+int  plat_keydown(int k)            { return (int)syscall(408, 3, k); }
+
+
+/* ---- graficos: PLOT y LINE sin un syscall por pixel ------------------------------------------------
+ * El framebuffer es del kernel y un proceso de anillo 3 no lo puede tocar. Lo que hace el kernel es
+ * prestarnos una superficie de UN BYTE POR PIXEL (indice de color, 255 = transparente) y MAPEARLA aqui
+ * (syscall 405 op 1): a partir de ahi escribimos los pixeles como en anillo 0, sin pasar por el kernel.
+ * Solo se le pide volcar a la pantalla el rectangulo que cambio, y no en cada punto sino cuando BASIC
+ * hace una pausa, asi un  FOR X=0 TO 1000: PLOT X,100,1: NEXT  va a la misma velocidad que en anillo 0.
+ */
+static void gfx_open(void)
+{
+    int wh[2] = { 0, 0 };
+    long p;
+    if (gtried)
+        return;
+    gtried = 1;
+    if (syscall(405, 0, wh, 0, 0) != 1)         /* el kernel no esta en modo grafico */
+        return;
+    p = syscall(405, 1, 0, 0, 0);               /* mapear */
+    if (p <= 0)
+        return;
+    gbuf = (unsigned char *)p;
+    gw = wh[0];
+    gh = wh[1];
+    dx0 = dy0 = 1 << 28;
+    dx1 = dy1 = -1;
+}
+
+static void gmark(int x, int y, int w, int h)
+{
+    if (x < dx0) dx0 = x;
+    if (y < dy0) dy0 = y;
+    if (x + w > dx1) dx1 = x + w;
+    if (y + h > dy1) dy1 = y + h;
+}
+
+static void gflush(void)
+{
+    if (!gbuf || dx1 < 0)
+        return;
+    syscall(405, 2, dx0, dy0, dx1 - dx0, dy1 - dy0);
+    dx0 = dy0 = 1 << 28;
+    dx1 = dy1 = -1;
+    gcount = 0;
+}
+
+int plat_gfx_w(void) { gfx_open(); return gbuf ? gw : 0; }
+int plat_gfx_h(void) { gfx_open(); return gbuf ? gh : 0; }
+
+void plat_plot(int x, int y, int c)
+{
+    gfx_open();
+    if (!gbuf || x < 0 || y < 0 || x >= gw || y >= gh)
+        return;
+    gbuf[(long)y * gw + x] = (unsigned char)(c < 0 ? cur_fg : c & 15);
+    gmark(x, y, 1, 1);
+}
+
+void plat_hline(int x1, int x2, int y, int c)
+{
+    int t;
+    gfx_open();
+    if (!gbuf || y < 0 || y >= gh)
+        return;
+    if (x1 > x2) { t = x1; x1 = x2; x2 = t; }
+    if (x1 < 0) x1 = 0;
+    if (x2 >= gw) x2 = gw - 1;
+    if (x1 > x2)
+        return;
+    memset(gbuf + (long)y * gw + x1, (unsigned char)(c < 0 ? cur_fg : c & 15), (size_t)(x2 - x1 + 1));
+    gmark(x1, y, x2 - x1 + 1, 1);
+}
 
 /* ---- lo que en ring 3 no se puede (o no hace falta) ---- */
 void plat_reboot(void)              { flush_(); tcsetattr(0, TCSANOW, &t_old); exit(0); }
@@ -113,26 +206,45 @@ void plat_poke(unsigned int a, int v)
     else if (a == 646) plat_color(v, 6);
 }
 unsigned int plat_seed(void)        { return (unsigned)time(0) ^ (unsigned)getpid() * 2654435761u; }
-int  plat_pci_line(int i, char *o)  { (void)i; o[0] = 0; return 0; }
-int  plat_ram_line(int i, char *o)  { (void)i; o[0] = 0; return 0; }
+int  plat_pci_line(int i, char *o)  { return (int)syscall(409, 0, i, o); }
+int  plat_ram_line(int i, char *o)  { return (int)syscall(409, 1, i, o); }
 int  plat_task_line(int i, char *o) { return (int)syscall(400, i, o); }   /* TAREAS = la tabla de NPA */
 int  npa_line(int i, char *o)       { return (int)syscall(400, i, o); }
-int  plat_drive_line(int i, char *o){ if (i) return 0; strcpy(o, "HD0.1  (EN RING 3: POR SYSCALLS)"); return 1; }
-const char *plat_audio_info(void)   { return "AUDIO: NO HAY EN RING 3"; }
-int  plat_mouse(int w)              { (void)w; return 0; }
-void plat_beep(int ms, int hz)      { (void)hz; (void)ms; out("\a", 1); }
-void plat_sleep(int ms)             { flush_(); usleep((unsigned)ms * 1000); }
+int  plat_drive_line(int i, char *o){ return (int)syscall(409, 2, i, o); }
+const char *plat_audio_info(void)   { return "AUDIO: POR EL KERNEL (SYSCALL)"; }
+int  plat_mouse(int w)              { return (int)syscall(408, w, 0); }
+void plat_beep(int ms, int hz)      { syscall(406, 0, hz, 0, ms); }
+void plat_sleep(int ms)             { gflush(); flush_(); usleep((unsigned)ms * 1000); }
 void plat_stall(int s)              { flush_(); sleep((unsigned)s); }
-int  plat_sound(int k, int h, int a, int m) { (void)k; (void)h; (void)a; (void)m; return 0; }
-void plat_sndwait(void)             {}
-int  plat_cd_toc(int i, char *o)    { (void)i; (void)o; return -1; }
-int  plat_cd_play(int t)            { (void)t; return -1; }
-void plat_cd_stop(void)             {}
-int  plat_cd_eject(void)            { return -1; }
-int  plat_cd_status(int *t, int *s) { *t = 0; *s = 0; return 0; }
-int  plat_bmg(int op, int a, int b, int c, const char *s) { (void)op; (void)a; (void)b; (void)c; (void)s; return -1; }
-int  plat_exec(const char *n)       { (void)n; return -4; }              /* modulos de /SYS: solo desde el BASIC de ring 0 */
-int  plat_runbin(const char *s)     { (void)s; return -4; }
+int  plat_sound(int k, int h, int a, int m) { return (int)syscall(406, k, h, a, m); }
+void plat_sndwait(void)             { gflush(); syscall(407); }
+int  plat_cd_toc(int i, char *o)    { return (int)syscall(411, 0, i, o); }
+int  plat_cd_play(int t)            { return (int)syscall(411, 1, t, 0); }
+void plat_cd_stop(void)             { syscall(411, 2, 0, 0); }
+int  plat_cd_eject(void)            { return (int)syscall(411, 3, 0, 0); }
+int  plat_cd_status(int *t, int *s) { int v[2] = { 0, 0 }; int r = (int)syscall(411, 4, 0, v); *t = v[0]; *s = v[1]; return r; }
+int  plat_bmg(int op, int a, int b, int c, const char *s) { return (int)syscall(412, op, a, b, c, s); }
+
+/* Cargar codigo de ANILLO 0 (modulos de /SYS y .BIN de la tienda) desde aqui solo lo puede hacer root,
+ * como insmod en Linux: ese codigo entra en el kernel con todos los permisos. Con sudo si, sin sudo no. */
+static int ring0_load(int kind, const char *name)
+{
+    long r;
+    gflush();
+    errno = 0;
+    r = syscall(413, kind, name);
+    if (r < 0 && errno == EPERM) {
+        flush_();
+        outs("\nHACE FALTA SER ROOT PARA CARGAR CODIGO DE ANILLO 0 (PRUEBA: SUDO \"basic3\").\n");
+        flush_();
+        return 0;
+    }
+    return (int)r;
+}
+int  plat_ring_state(void)          { return 2; }      /* 2 = este es el BASIC de anillo 3 */
+int  plat_ring3(void)               { return 0; }
+int  plat_exec(const char *n)       { return ring0_load(0, n); }
+int  plat_runbin(const char *s)     { return ring0_load(1, s); }
 int  plat_keyb(const char *a)                                 /* KEYB [ES|LA|US]: el teclado del kernel (syscall 404) */
 {
     static const char *const nm[3] = { "ES  ESPANOL (ESPANA)", "LA  LATINOAMERICANO", "US  INGLES (ESTADOS UNIDOS)" };
@@ -147,12 +259,8 @@ int  plat_keyb(const char *a)                                 /* KEYB [ES|LA|US]
     return 0;
 }
 void plat_lag(void)                 {}
-int  plat_monitor(const char *a)    { (void)a; return -1; }
-int  plat_font(const char *a)       { (void)a; return -1; }
-int  plat_gfx_w(void)               { return 0; }
-int  plat_gfx_h(void)               { return 0; }
-void plat_plot(int x, int y, int c) { (void)x; (void)y; (void)c; }
-void plat_hline(int a, int b, int y, int c) { (void)a; (void)b; (void)y; (void)c; }
+int  plat_monitor(const char *a)    { return (int)syscall(410, 0, a); }
+int  plat_font(const char *a)       { return (int)syscall(410, 1, a); }
 
 /* RUN3 dentro de este BASIC: fork + exec + wait, como una shell */
 int plat_run3(const char *spec, const char *args)

@@ -1772,6 +1772,7 @@ static void st_help(void)
     puts_("CDTOC CDPLAY [N] CDSTOP CDEJECT CDSTAT\n");
     puts_("DESKTOP  YAAI  BASHTERM  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  RUN3 \"X.ELF\"  NPA  LOAD \"\" = PONG\n");
     puts_("RED: BN = LA PILA PROPIA  BNM = BN Y, SI NO, IPXE DE RESERVA  NET = CONSOLA DE IPXE (DIAGNOSTICO)\n");
+    puts_("RING 3 = ABRE EL BASIC DE ANILLO 3 EN SU PROPIA CONSOLA.  F1 = ANILLO 0   F2 = ANILLO 3\n");
     puts_("LOCATE COL,ROW  (TEXT CURSOR)\n");
     puts_("UNIX = LS CAT RM CLEAR MAN... (ATAJOS PARA LINUX)\n");
     puts_("PCI = LIST PCI DEVICES\n");
@@ -2043,6 +2044,33 @@ static void exec_statement(void)
         r = plat_run3(file, net_args);
         if (r < 0)
             exec_fail(r);
+    } else if (kw("RING")) {                    /* RING 3 = al BASIC de anillo 3; RING solo = como esta la cosa.
+                                                 * Con los dos abiertos se salta con F1 y F2 sin escribir nada. */
+        int n = -1;
+        skip_ws();
+        if (*tp >= '0' && *tp <= '9')
+            n = *tp++ - '0';
+        {
+            int est = plat_ring_state();        /* 0 = anillo 0 solo, 1 = anillo 0 con sesion en pausa, 2 = somos el de anillo 3 */
+            if (est == 2) {
+                if (n == 0)
+                    puts_("PULSA F1 PARA VOLVER AL BASIC DE ANILLO 0 (ESTE SIGUE VIVO).\n");
+                else if (n == 3)
+                    puts_("YA ESTAS EN EL BASIC DE ANILLO 3.\n");
+                else
+                    puts_("ESTAS EN EL BASIC DE ANILLO 3.   F1 = ANILLO 0   F2 = VOLVER AQUI\n");
+            } else if (n == 3) {
+                int r = plat_ring3();
+                if (r < 0)
+                    exec_fail(r);
+            } else if (n == 0) {
+                puts_("YA ESTAS EN EL BASIC DE ANILLO 0.\n");
+            } else {
+                puts_(est ? "HAY UN BASIC DE ANILLO 3 EN PAUSA: F2 PARA VOLVER A EL.\n"
+                          : "SOLO EL BASIC DE ANILLO 0. ESCRIBE RING 3 PARA ABRIR EL DE ANILLO 3.\n");
+                puts_("F1 = ANILLO 0   F2 = ANILLO 3\n");
+            }
+        }
     } else if (kw("SUDO")) {                    /* Super Usuario Destinado Orientado: como en Linux (SUDO "pkg install X") */
         int r, i;
         net_args[0] = 0;
