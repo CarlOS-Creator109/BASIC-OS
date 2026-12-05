@@ -1,0 +1,4 @@
+#!/bin/sh
+# musl-gcc que agrega -static-pie solo en el enlace final de busybox
+case " $* " in *" -o busybox_unstripped "*|*" -o busybox_unstripped"*) exec musl-gcc -static-pie "$@" ;; esac
+exec musl-gcc "$@"

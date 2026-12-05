@@ -125,7 +125,7 @@ static struct txd *txr;
 static u8 *rxbuf;
 static u8 *txbuf;
 static u8 *httpbuf;                     /* cuerpo de la respuesta HTTP, en el banco */
-#define HTTPMAX (24u * 1024 * 1024)
+#define HTTPMAX (34u * 1024 * 1024)      /* 32 MB de video del hub + cabeceras; el buffer va en el banco 2 de BN (64 MB) */
 static u32 rx_tail, tx_tail;
 static u8  mac[6];           /* la que usamos (con la firma IMBOS) */
 static u8  real_mac[6];      /* la que trae la tarjeta */
@@ -179,8 +179,9 @@ static int nic_init(void)
     mmio = (volatile u8 *)K->map_mmio(bar, 0x20000);
     if (!mmio) { pr("BN: no pude mapear el BAR de la tarjeta\n"); return 1; }
 
-    net_bank = K->ram(RAM_ALLOC, 0, 1, "BN");
-    if (!net_bank || net_bank >= 0x40000000ull) {
+    net_bank = K->ram(RAM_ALLOC, 0, 2, "BN");    /* 2 bancos: tarjeta + hasta 34 MB de respuesta */
+    if (!net_bank || net_bank + 0x4000000ull > 0x40000000ull) {
+        if (net_bank) K->ram(RAM_FREE, net_bank, 0, 0);
         pr("BN: sin banco de RAM utilizable para DMA (prueba con menos de 1 GB)\n");
         return 1;
     }

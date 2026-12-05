@@ -4,6 +4,7 @@
  *   ECHO hola | MAY | WC  tubos (hasta 6 programas)
  *   CAT X.TXT > Y.TXT     redireccion: > (crea), >> (agrega), < (entrada)
  *   PS, KILL n, CD, EXIT  (ESC mata todo; Ctrl+C solo el programa en primer plano)
+ *   LS, GREP, SED, AWK... si no hay /BIN/X.ELF se corre el comando de busybox (BUSYBOX.ELF)
  * Se lanza con RUN3 "HD0.1:/BIN/SH.ELF" o desde ARCHIVOS. */
 #include <stdio.h>
 
@@ -107,7 +108,9 @@ int main(void)
                 else snprintf(path, sizeof path, "HD0.1:/BIN/%s.ELF", c[i].v[0]);
                 c[i].v[c[i].n] = 0;
                 execv(path, c[i].v);
-                fprintf(stderr, "sh: %s: no existe (busque %s)\n", c[i].v[0], path);
+                if (!strchr(c[i].v[0], ':'))            /* no hay /BIN/X.ELF: quiza es un comando de busybox (ls, grep...) */
+                    execv("HD0.1:/BIN/BUSYBOX.ELF", c[i].v);
+                fprintf(stderr, "sh: %s: no existe (ni en /BIN ni en busybox)\n", c[i].v[0]);
                 exit(127);
             }
             pids[i] = npa;

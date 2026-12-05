@@ -1,0 +1,30 @@
+diff --git a/libbb/appletlib.c b/libbb/appletlib.c
+index d9cc484..6757ccd 100644
+--- a/libbb/appletlib.c
++++ b/libbb/appletlib.c
+@@ -179,6 +179,12 @@ int FAST_FUNC find_applet_by_name(const char *name)
+ 	unsigned i;
+ 	int j;
+ 	const char *p;
++	/* BASIC-OS: el teclado escribe en MAYUSCULAS; los applets se buscan sin distinguir (y sin ".ELF") */
++	char bos_low[32];
++	for (i = 0; name[i] && name[i] != '.' && i < sizeof(bos_low) - 1; i++)
++		bos_low[i] = (name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i];
++	bos_low[i] = '\0';
++	name = bos_low;
+ 
+ /* The commented-out word-at-a-time code is ~40% faster, but +160 bytes.
+  * "Faster" here saves ~0.5 microsecond of real time - not worth it.
+@@ -1100,6 +1106,12 @@ int main(int argc UNUSED_PARAM, char **argv)
+ #else
+ 
+ 	lbb_prepare("busybox" IF_FEATURE_INDIVIDUAL(, argv));
++	{	/* BASIC-OS: "HD0.1:/BIN/BUSYBOX.ELF" o "LS" -> "busybox" / "ls" (sin carpeta, extension ni mayusculas) */
++		char *a = argv[0], *b = a, *q;
++		for (q = a; *q; q++) if (*q == '/' || *q == ':') b = q + 1;
++		for (q = a; *b && *b != '.'; b++) *q++ = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
++		*q = '\0';
++	}
+ # if !ENABLE_BUSYBOX
+ 	if (argv[1] && is_prefixed_with(bb_basename(argv[0]), "busybox"))
+ 		argv++;

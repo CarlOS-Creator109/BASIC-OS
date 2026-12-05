@@ -39,6 +39,9 @@ enum { P_FREE, P_RUN, P_DONE, P_ZOMBIE, P_WAIT, P_SLEEP, P_READ, P_PIPE };
 #define F_CONS  0x100
 #define F_PR    0x200                           /* | numero de tubo: extremo de lectura */
 #define F_PW    0x300                           /* | numero de tubo: extremo de escritura */
+#define F_DIR   0x400                           /* | numero: carpeta abierta (getdents64) */
+#define NDIRH   8
+static struct dirh { int used, pos; char spec[96]; } dirs[NDIRH];
 #define NPIPE   8
 #define PIPESZ  4096
 static struct pipe { int used, rd, wr; unsigned head, cnt; u8 buf[PIPESZ]; } pipes[NPIPE];
@@ -54,6 +57,8 @@ struct proc {
     int fd[NFD];                                /* ver F_* */
     char lb[256];
     int lbn, lbp;
+    char drv[12], cwd[64];
+    char exe[96];                               /* ruta del programa (para /proc/self/exe) */                      /* unidad ("HD0.1:") y carpeta actual estilo Unix ("/BIN") */
 };
 
 static struct proc P[MAXP];
@@ -220,6 +225,8 @@ static int elf_ok(const u8 *f, unsigned len)
            e->id[4] == 2 && e->machine == 62 && (e->type == 2 || e->type == 3) && e->phoff + (u64)e->phn * e->phes <= len;
 }
 
+static u64 ax_phdr, ax_phnum, ax_entry;          /* para el auxv de la pila (musl los necesita) */
+
 /* con el cr3 del proceso activo */
 static int load_elf(struct proc *p, const u8 *f, unsigned len, u64 *entry)
 {
@@ -242,6 +249,7 @@ static int load_elf(struct proc *p, const u8 *f, unsigned len, u64 *entry)
             if (mappage(p, a, h->flags & 2)) return -3;
         memcpy((void *)(unsigned long)va, f + h->off, (size_t)h->filesz);
         if (va + h->memsz > end) end = va + h->memsz;
+        if (e->phoff >= h->off && e->phoff < h->off + h->filesz) ax_phdr = va + (e->phoff - h->off);
     }
     for (i = 0; e->type == 3 && i < e->phn; i++) {          /* reubicaciones R_X86_64_RELATIVE del PIE */
         const struct ph *h = (const struct ph *)(f + e->phoff + (u64)i * e->phes);
@@ -262,6 +270,8 @@ static int load_elf(struct proc *p, const u8 *f, unsigned len, u64 *entry)
     }
     if (!e->entry || !uok(e->entry + bias, 1, 0)) return -2;
     *entry = e->entry + bias;
+    ax_phnum = e->phn;
+    ax_entry = *entry;
     p->brk = (end + 0xFFF) & ~0xFFFull;
     return 0;
 }
@@ -273,21 +283,36 @@ static u64 build_stack(struct proc *p, int argc, char **argv)
     int i, l;
     for (a = USTACK - USTK_SZ; a < USTACK; a += 4096)
         if (mappage(p, a, 1)) return 0;
+    static const char *const env[] = { "PATH=/BIN", "HOME=/", "TERM=linux", "SHELL=/BIN/BUSYBOX.ELF", "USER=bos", "PWD=/" };
+    u64 eptr[6];
     if (argc > 31) argc = 31;
+    for (i = 0; i < 6; i++) {
+        l = (int)strlen(env[i]);
+        sp -= (u64)l + 1;
+        memcpy((void *)(unsigned long)sp, env[i], (size_t)l + 1);
+        eptr[i] = sp;
+    }
     for (i = 0; i < argc; i++) {
         l = (int)strlen(argv[i]);
         sp -= (u64)l + 1;
         memcpy((void *)(unsigned long)sp, argv[i], (size_t)l + 1);
         ptr[i] = sp;
     }
-    sp -= (u64)(argc + 7) * 8;
-    sp &= ~15ull;
-    w = (u64 *)(unsigned long)sp;
-    for (i = 0; i < argc + 7; i++) w[i] = 0;
-    w[0] = (u64)argc;
-    for (i = 0; i < argc; i++) w[1 + i] = ptr[i];
-    w[argc + 3] = 6;                                            /* AT_PAGESZ */
-    w[argc + 4] = 4096;
+    {
+        u64 rnd = (sp - 32) & ~15ull, aux[] = { 3, ax_phdr, 4, 56, 5, ax_phnum, 6, 4096, 7, 0, 9, ax_entry,
+                                                 11, 0, 12, 0, 13, 0, 14, 0, 23, 0, 25, rnd, 0, 0 };
+        int na = (int)(sizeof aux / sizeof aux[0]);
+        for (i = 0; i < 16; i++) ((u8 *)(unsigned long)rnd)[i] = (u8)(rdtsc() >> (i & 7)) ^ (u8)(i * 77);   /* AT_RANDOM */
+        sp = rnd - (u64)(1 + argc + 1 + 7 + na) * 8;
+        sp &= ~15ull;
+        w = (u64 *)(unsigned long)sp;
+        w[0] = (u64)argc;
+        for (i = 0; i < argc; i++) w[1 + i] = ptr[i];
+        w[1 + argc] = 0;                                        /* fin de argv */
+        for (i = 0; i < 6; i++) w[2 + argc + i] = eptr[i];      /* envp */
+        w[8 + argc] = 0;
+        for (i = 0; i < na; i++) w[9 + argc + i] = aux[i];      /* auxv como Linux */
+    }
     return sp;
 }
 
@@ -334,6 +359,8 @@ static int exec_into(struct proc *p, const char *spec, int argc, char **argv, in
     if (r || !sp) return r ? r : -3;
     fresh_regs(p, entry, sp);
     set_name(p, spec);
+    for (n = 0; spec[n] && n < 95; n++) p->exe[n] = spec[n];
+    p->exe[n] = 0;
     return 0;
 }
 
@@ -370,6 +397,7 @@ static void fd_ref(int v)
 static void fd_drop(int v)
 {
     struct pipe *pp;
+    if ((v & ~0xFF) == F_DIR) { dirs[v & 0xFF].used = 0; return; }
     if (v >= 1 && v <= KFD) { if (kref[v - 1] && !--kref[v - 1]) fd_close(v - 1); return; }
     if ((v & ~0xFF) != F_PR && (v & ~0xFF) != F_PW) return;
     pp = &pipes[v & 0xFF];
@@ -405,6 +433,8 @@ static struct proc *by_npa(int n)
         if (P[i].state != P_FREE && P[i].npa == n) return &P[i];
     return 0;
 }
+
+static int strcmp_(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (unsigned char)*a - (unsigned char)*b; }
 
 static char *itoa_(char *o, long v)
 {
@@ -452,6 +482,30 @@ int npa_line(int i, char *out)
     }
     return 0;
 }
+
+/* hora real (para date, ls -l...): el reloj CMOS al lanzar la sesion + lo que corrio el reloj desde entonces */
+static u64 epoch0, ticks0;
+static int cmos(int r) { outb(0x70, (u8)r); return inb(0x71); }
+static void rtc_init(void)
+{
+    int b, s_, mi, h, d, mo, y;
+    long days;
+    while (cmos(0x0A) & 0x80) ;                 /* que no este a media actualizacion */
+    s_ = cmos(0); mi = cmos(2); h = cmos(4); d = cmos(7); mo = cmos(8); y = cmos(9); b = cmos(0x0B);
+    if (!(b & 4)) {                             /* BCD */
+        s_ = (s_ & 15) + (s_ >> 4) * 10; mi = (mi & 15) + (mi >> 4) * 10; h = (h & 15) + ((h & 0x70) >> 4) * 10;
+        d = (d & 15) + (d >> 4) * 10; mo = (mo & 15) + (mo >> 4) * 10; y = (y & 15) + (y >> 4) * 10;
+    }
+    y += 2000;
+    {   /* dias desde 1970-01-01 (algoritmo de dias civiles) */
+        int yy = mo <= 2 ? y - 1 : y, era = yy / 400, yoe = yy - era * 400, mp = (mo + 9) % 12;
+        int doy = (153 * mp + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        days = (long)era * 146097 + doe - 719468;
+    }
+    epoch0 = (u64)days * 86400 + (u64)h * 3600 + (u64)mi * 60 + (u64)s_;
+    ticks0 = irq_ticks;
+}
+static u64 now_ms(void) { return epoch0 * 1000 + (irq_ticks - ticks0); }
 
 /* ---- llamadas al sistema (numeros de Linux x86-64) ---- */
 struct sregs { u64 r15, r14, r13, r12, rbp, rbx, r9, r8, r10, rdx, rsi, rdi, rax, rcx, r11, rsp; };
@@ -522,14 +576,126 @@ static long take_line(struct proc *p, char *dst, u64 n)            /* lo que que
     return (long)got;
 }
 
+/* ruta de un programa de Linux -> ruta de BASIC-OS: "/BIN/X" -> "HD0.1:/BIN/X", relativas desde la carpeta actual,
+ * con . y .. resueltos. Las que ya traen unidad ("HD1.1:/...") pasan tal cual. 0 bien */
+static int upath(u64 va, char *out, int max)
+{
+    char in[96], tmp[160], *seg[24];
+    int n = 0, i, k;
+    if (ustr(va, in, sizeof in)) return -1;
+    if (!strcmp_(in, "/proc/self/exe")) {       /* busybox se vuelve a ejecutar asi para correr un applet */
+        for (k = 0; cur->exe[k] && k < max - 1; k++) out[k] = cur->exe[k];
+        out[k] = 0;
+        return 0;
+    }
+    for (i = 0; in[i]; i++) if (in[i] == ':') { for (k = 0; in[k] && k < max - 1; k++) out[k] = in[k]; out[k] = 0; return 0; }
+    k = 0;
+    if (in[0] != '/') for (i = 0; cur->cwd[i] && k < 80; i++) tmp[k++] = cur->cwd[i];
+    tmp[k++] = '/';
+    for (i = 0; in[i] && k < 158; i++) tmp[k++] = in[i];
+    tmp[k] = 0;
+    for (i = 0; tmp[i];) {                      /* partir en pedazos y resolver . y .. */
+        while (tmp[i] == '/') tmp[i++] = 0;
+        if (!tmp[i]) break;
+        if (n < 24) seg[n++] = tmp + i;
+        while (tmp[i] && tmp[i] != '/') i++;
+        if (!strcmp_(seg[n - 1], ".")) n--;
+        else if (!strcmp_(seg[n - 1], "..")) { n--; if (n > 0) n--; }
+    }
+    for (k = 0; cur->drv[k] && k < max - 2; k++) out[k] = cur->drv[k];
+    if (!n) out[k++] = '/';
+    for (i = 0; i < n; i++) {
+        const char *p = seg[i];
+        out[k++] = '/';
+        while (*p && k < max - 1) out[k++] = *p++;
+    }
+    out[k] = 0;
+    return 0;
+}
+
+static void nocb(const char *n, unsigned s_, int d) { (void)n; (void)s_; (void)d; }
+
+/* "/BIN/HOLA" no existe pero "/BIN/HOLA.ELF" si: para que ash (PATH=/BIN) encuentre los programas de BASIC-OS.
+ * Si existe, le pega ".ELF" a sp (que tiene que tener lugar) y devuelve 2. */
+static int elf_alias(char *sp, u64 *size)
+{
+    unsigned total = 0;
+    char b[1];
+    int l = (int)strlen(sp), i;
+    for (i = l - 1; i >= 0 && sp[i] != '/' && sp[i] != ':'; i--) if (sp[i] == '.') return 0;
+    if (l + 5 > 95) return 0;
+    memcpy(sp + l, ".ELF", 5);
+    if (fs_read(sp, b, 0, &total) >= 0) { *size = total; return 2; }
+    sp[l] = 0;
+    return 0;
+}
+
+/* que es la ruta: 1 carpeta, 2 archivo (*size), 0 no existe */
+static int stat_path(char *sp, u64 *size)
+{
+    unsigned total = 0;
+    char b[1];
+    int r, l = (int)strlen(sp);
+    if (l && (sp[l - 1] == ':' || sp[l - 1] == '/')) return fs_dir(sp, nocb) >= 0 ? 1 : 0;
+    r = fs_read(sp, b, 0, &total);
+    if (r >= 0) { *size = total; return 2; }
+    if (fs_dir(sp, nocb) >= 0) return 1;
+    return elf_alias(sp, size);
+}
+
+/* struct stat de Linux x86-64 (144 bytes) */
+static void put_stat(u64 va, u32 mode, u64 size, u64 ino)
+{
+    u64 *st = (u64 *)(unsigned long)va;
+    int i;
+    for (i = 0; i < 18; i++) st[i] = 0;
+    st[0] = 1;                                  /* st_dev */
+    st[1] = ino;                                /* st_ino */
+    st[2] = 1;                                  /* st_nlink */
+    ((u32 *)(unsigned long)va)[6] = mode;       /* st_mode */
+    st[6] = size;                               /* st_size */
+    st[7] = 4096;                               /* st_blksize */
+    st[8] = (size + 511) / 512;                 /* st_blocks */
+}
+
+/* getdents64: llena buf con entradas linux_dirent64 desde la posicion pos de la carpeta */
+static struct { u64 buf, max, used; int skip, idx, full; } gd;
+static void gd_cb(const char *name, unsigned size, int isdir)
+{
+    u64 l = strlen(name), rl = (19 + l + 1 + 7) & ~7ull;
+    u8 *e;
+    (void)size;
+    if (gd.full || gd.idx++ < gd.skip) return;
+    if (gd.used + rl > gd.max) { gd.full = 1; gd.idx--; return; }
+    e = (u8 *)(unsigned long)(gd.buf + gd.used);
+    memset(e, 0, (size_t)rl);
+    *(u64 *)e = (u64)gd.idx + 1;                /* d_ino */
+    *(u64 *)(e + 8) = (u64)gd.idx;              /* d_off */
+    *(u16 *)(e + 16) = (u16)rl;
+    e[18] = isdir ? 4 : 8;                      /* DT_DIR / DT_REG */
+    memcpy(e + 19, name, (size_t)l);
+    gd.used += rl;
+}
+
 static long do_open(u64 path, int flags)
 {
-    char sp[80];
+    char sp[96];
     int fd, kfd, mode = flags & 3;
-    if (ustr(path, sp, sizeof sp)) return -E_FAULT;
+    u64 sz = 0;
+    if (upath(path, sp, sizeof sp)) return -E_FAULT;
     if (mode && (flags & 0x40)) mode = (flags & 0x400) ? (O_WR | O_APP) : (mode | O_NEW);
     for (fd = 0; fd < NFD && cur->fd[fd]; fd++) ;
     if (fd >= NFD) return -E_MFILE;
+    if ((flags & 0x10000) || (!mode && stat_path(sp, &sz) == 1)) {      /* O_DIRECTORY o es carpeta: para getdents64 */
+        int h;
+        if (stat_path(sp, &sz) != 1) return -20;                      /* ENOTDIR */
+        for (h = 0; h < NDIRH && dirs[h].used; h++) ;
+        if (h >= NDIRH) return -E_MFILE;
+        dirs[h].used = 1; dirs[h].pos = 0;
+        memcpy(dirs[h].spec, sp, sizeof sp);
+        cur->fd[fd] = F_DIR | h;
+        return fd;
+    }
     kfd = fd_open(sp, mode);
     if (kfd < 0) return kfd == FDERR_MANY ? -E_MFILE : kfd == FDERR_NOMEM ? -E_NOMEM : -E_NOENT;
     cur->fd[fd] = kfd + 1;
@@ -611,10 +777,11 @@ long sys_handler(struct sregs *r)
         u64 len = (b + 0xFFF) & ~0xFFFull, v, m;
         if (!(r->r10 & 0x20) || !len || len > 0x1000000) { res = -E_INVAL; break; }
         v = cur->mmap;
+        if ((r->r10 & 0x10) && a >= UMMAP && a + len < USTACK - USTK_SZ) v = a;   /* MAP_FIXED */
         for (m = 0; m < len; m += 4096)
             if (mappage(cur, v + m, 1)) break;
         if (m < len) { res = -E_NOMEM; break; }
-        cur->mmap += len;
+        if (v == cur->mmap) cur->mmap += len;
         res = (long)v;
         break;
     }
@@ -629,8 +796,11 @@ long sys_handler(struct sregs *r)
         }
         break;
     }
-    case 13: case 14: res = 0; break;           /* rt_sigaction / rt_sigprocmask: sin senales todavia */
-    case 16: res = -E_NOTTY; break;
+    case 13: case 14:                           /* rt_sigaction / rt_sigprocmask: sin senales todavia (lo viejo = vacio) */
+        if (c && uok(c, r->rax == 13 ? 32 : 8, 1)) memset((void *)(unsigned long)c, 0, r->rax == 13 ? 32 : 8);
+        res = 0;
+        break;
+
     case 20: {                                  /* writev */
         u64 i; long t = 0;
         if (!uok(b, c * 16, 0)) { res = -E_FAULT; break; }
@@ -666,6 +836,9 @@ long sys_handler(struct sregs *r)
         if (!q) { res = -E_AGAIN; break; }
         if (new_space(q) || copy_space(cur, q)) { ram_api(RAM_FREE, q->bank, 0, 0); q->state = P_FREE; res = -E_NOMEM; break; }
         memcpy(q->name, cur->name, sizeof q->name);
+        memcpy(q->drv, cur->drv, sizeof q->drv);
+        memcpy(q->cwd, cur->cwd, sizeof q->cwd);
+        memcpy(q->exe, cur->exe, sizeof q->exe);
         q->brk = cur->brk;
         q->mmap = cur->mmap;
         q->fsbase = cur->fsbase;
@@ -677,9 +850,9 @@ long sys_handler(struct sregs *r)
         break;
     }
     case 59: {                                  /* execve(path, argv, envp) */
-        char path[80];
+        char path[96];
         int n = 0, k = 0, e;
-        if (ustr(a, path, sizeof path)) { res = -E_FAULT; break; }
+        if (upath(a, path, sizeof path)) { res = -E_FAULT; break; }
         for (; b && n < 31; n++) {
             u64 s;
             int l;
@@ -698,6 +871,8 @@ long sys_handler(struct sregs *r)
             const u8 *img = (const u8 *)(unsigned long)(cur->bank + STAGE_OFF);
             unsigned total = 0;
             int m = fs_read(path, (char *)(unsigned long)img, 64, &total);
+            u64 sz;
+            if (m < 0 && elf_alias(path, &sz) == 2) m = fs_read(path, (char *)(unsigned long)img, 64, &total);
             if (m < 0) { res = -E_NOENT; break; }
             if (m < 64 || !elf_ok(img, total) || total > STAGE_MAX) { res = -E_NOEXEC; break; }
         }
@@ -737,20 +912,184 @@ long sys_handler(struct sregs *r)
         res = 0;
         break;
     }
-    case 79:                                    /* getcwd */
-        if (!uok(a, 2, 1)) { res = -E_FAULT; break; }
-        ((char *)(unsigned long)a)[0] = '/'; ((char *)(unsigned long)a)[1] = 0;
-        res = 2;
+    case 79: {                                  /* getcwd */
+        u64 l = strlen(cur->cwd) + 1;
+        if (b < l) { res = -34; break; }        /* ERANGE */
+        if (!uok(a, l, 1)) { res = -E_FAULT; break; }
+        memcpy((void *)(unsigned long)a, cur->cwd, (size_t)l);
+        res = (long)l;
         break;
+    }
     case 158:                                   /* arch_prctl(ARCH_SET_FS) */
         if (a == 0x1002) { wrmsr(0xC0000100, b); cur->fsbase = b; res = 0; } else res = -E_INVAL;
         break;
     case 228:                                   /* clock_gettime */
         if (!uok(b, 16, 1)) { res = -E_FAULT; break; }
-        ((u64 *)(unsigned long)b)[0] = irq_ticks / 1000;
-        ((u64 *)(unsigned long)b)[1] = (irq_ticks % 1000) * 1000000;
+        {   /* CLOCK_REALTIME (0): la hora de verdad; los demas: desde el arranque */
+            u64 t = a == 0 ? now_ms() : irq_ticks;
+            ((u64 *)(unsigned long)b)[0] = t / 1000;
+            ((u64 *)(unsigned long)b)[1] = (t % 1000) * 1000000;
+        }
         res = 0;
         break;
+
+    /* ---- compatibilidad con programas de Linux (musl, busybox) ---- */
+    case 4: case 6: case 262: case 21: case 269: {   /* stat, lstat, newfstatat, access, faccessat */
+        char sp[96];
+        u64 sz = 0, pa = (r->rax == 262 || r->rax == 269) ? b : a, bufp = r->rax == 262 ? c : b;
+        int k;
+        if (r->rax == 262 && (r->r10 & 0x1000) && uok(pa, 1, 0) && !*(const char *)(unsigned long)pa) {   /* AT_EMPTY_PATH = fstat */
+            r->rdi = a; r->rsi = c; r->rax = 5; res = sys_handler(r); goto out_nofix;
+        }
+        if (upath(pa, sp, sizeof sp)) { res = -E_FAULT; break; }
+        k = stat_path(sp, &sz);
+        if (!k) { res = -E_NOENT; break; }
+        if (r->rax == 21 || r->rax == 269) { res = 0; break; }
+        if (!uok(bufp, 144, 1)) { res = -E_FAULT; break; }
+        put_stat(bufp, k == 1 ? 040755 : 0100755, k == 1 ? 4096 : sz, 2);
+        res = 0;
+        break;
+    }
+    case 5: {                                   /* fstat */
+        int v = a < NFD ? cur->fd[a] : 0;
+        if (!v) { res = -E_BADF; break; }
+        if (!uok(b, 144, 1)) { res = -E_FAULT; break; }
+        if (v == F_CONS) put_stat(b, 020620, 0, 3);
+        else if ((v & ~0xFF) == F_PR || (v & ~0xFF) == F_PW) put_stat(b, 010600, 0, 4);
+        else if ((v & ~0xFF) == F_DIR) put_stat(b, 040755, 4096, 5);
+        else {
+            int p0 = fd_seek(v - 1, 0, 1), e = fd_seek(v - 1, 0, 2);
+            fd_seek(v - 1, p0, 0);
+            put_stat(b, 0100644, (u64)(e < 0 ? 0 : e), 6);
+        }
+        res = 0;
+        break;
+    }
+    case 257: res = do_open(b, (int)c); break;  /* openat (la carpeta de referencia es la actual) */
+    case 217: {                                 /* getdents64 */
+        int v = a < NFD ? cur->fd[a] : 0;
+        if ((v & ~0xFF) != F_DIR) { res = -20; break; }
+        if (!uok(b, c, 1)) { res = -E_FAULT; break; }
+        gd.buf = b; gd.max = c; gd.used = 0; gd.skip = dirs[v & 0xFF].pos; gd.idx = 0; gd.full = 0;
+        if (fs_dir(dirs[v & 0xFF].spec, gd_cb) < 0) { res = -E_NOENT; break; }
+        dirs[v & 0xFF].pos = gd.idx;
+        res = gd.used ? (long)gd.used : (gd.full ? -E_INVAL : 0);
+        break;
+    }
+    case 63: {                                  /* uname */
+        static const char *const f[6] = { "BASIC-OS", "basic-os", "1.4", "NPA ring 3", "x86_64", "" };
+        int i;
+        if (!uok(a, 390, 1)) { res = -E_FAULT; break; }
+        memset((void *)(unsigned long)a, 0, 390);
+        for (i = 0; i < 6; i++) memcpy((char *)(unsigned long)a + i * 65, f[i], strlen(f[i]));
+        res = 0;
+        break;
+    }
+    case 72:                                    /* fcntl */
+        if (a >= NFD || !cur->fd[a]) { res = -E_BADF; break; }
+        if (b == 0 || b == 1030) {              /* F_DUPFD / F_DUPFD_CLOEXEC */
+            int f;
+            for (f = (int)c; f < NFD && cur->fd[f]; f++) ;
+            if (f >= NFD) { res = -E_MFILE; break; }
+            cur->fd[f] = cur->fd[a]; fd_ref(cur->fd[f]);
+            res = f;
+        } else res = b == 3 ? 2 : 0;            /* F_GETFL: O_RDWR; lo demas no hace nada */
+        break;
+    case 16: {                                  /* ioctl: la consola se porta como una terminal */
+        int v = a < NFD ? cur->fd[a] : 0;
+        if (v != F_CONS) { res = -E_NOTTY; break; }
+        if (b == 0x5401) {                      /* TCGETS: termios "cocinado" (por lineas, con eco) */
+            if (!uok(c, 60, 1)) { res = -E_FAULT; break; }
+            memset((void *)(unsigned long)c, 0, 60);
+            ((u32 *)(unsigned long)c)[0] = 0x500;       /* iflag: ICRNL | IXON */
+            ((u32 *)(unsigned long)c)[1] = 0x5;         /* oflag: OPOST | ONLCR */
+            ((u32 *)(unsigned long)c)[2] = 0xBF;        /* cflag */
+            ((u32 *)(unsigned long)c)[3] = 0x8A3B;      /* lflag: ISIG ICANON ECHO ... */
+            res = 0;
+        } else if (b == 0x5413) {               /* TIOCGWINSZ */
+            if (!uok(c, 8, 1)) { res = -E_FAULT; break; }
+            ((u16 *)(unsigned long)c)[0] = (u16)vga_rows();
+            ((u16 *)(unsigned long)c)[1] = (u16)vga_cols();
+            ((u16 *)(unsigned long)c)[2] = ((u16 *)(unsigned long)c)[3] = 0;
+            res = 0;
+        } else if (b == 0x540F) {               /* TIOCGPGRP */
+            if (!uok(c, 4, 1)) { res = -E_FAULT; break; }
+            *(int *)(unsigned long)c = cur->npa;
+            res = 0;
+        } else res = 0;                         /* TCSETS*, TIOCSPGRP...: aceptados sin hacer nada */
+        break;
+    }
+    case 80: {                                  /* chdir */
+        char sp[96];
+        u64 sz;
+        int i, k;
+        if (upath(a, sp, sizeof sp)) { res = -E_FAULT; break; }
+        if (stat_path(sp, &sz) != 1) { res = -E_NOENT; break; }
+        for (k = 0; sp[k] && sp[k] != ':'; k++) ;
+        if (sp[k] == ':') {
+            for (i = 0; i <= k && i < 11; i++) cur->drv[i] = sp[i];
+            cur->drv[i] = 0;
+            k++;
+        }
+        for (i = 0; sp[k + i] && i < 63; i++) cur->cwd[i] = sp[k + i];
+        if (!i) cur->cwd[i++] = '/';
+        cur->cwd[i] = 0;
+        res = 0;
+        break;
+    }
+    case 83: case 258: case 84: case 87: case 263: {    /* mkdir, mkdirat, rmdir, unlink, unlinkat */
+        char sp[96];
+        u64 pa = (r->rax == 258 || r->rax == 263) ? b : a;
+        if (upath(pa, sp, sizeof sp)) { res = -E_FAULT; break; }
+        res = (r->rax == 83 || r->rax == 258) ? fs_mkdir(sp) : fs_remove(sp);
+        res = res == 0 ? 0 : res == FS_EEXIST ? -17 : res == FS_ENOTEMPTY ? -39 : res == FS_EROFS ? -30 : -E_NOENT;
+        break;
+    }
+    case 82: case 264: case 316: {              /* rename, renameat, renameat2 */
+        char s1[96], s2[96];
+        u64 p1 = r->rax == 82 ? a : b, p2 = r->rax == 82 ? b : r->r10;
+        if (upath(p1, s1, sizeof s1) || upath(p2, s2, sizeof s2)) { res = -E_FAULT; break; }
+        res = fs_rename(s1, s2) ? -E_NOENT : 0;
+        break;
+    }
+    case 89: case 267: res = -E_INVAL; break;   /* readlink: no hay enlaces */
+    case 58: r->rax = 57; res = sys_handler(r); goto out_nofix;   /* vfork = fork */
+    case 10: case 28: case 202: case 131: case 105: case 106: case 109: case 112: case 113: case 114: case 117: case 119:
+        res = 0; break;                         /* mprotect, madvise, futex, sigaltstack, setuid... */
+    case 111: case 121: case 124: res = cur->npa; break;      /* getpgrp, getpgid, getsid */
+    case 97: case 302: {                        /* getrlimit / prlimit64: sin limites */
+        u64 p = r->rax == 97 ? b : r->r10;
+        if (p && uok(p, 16, 1)) ((u64 *)(unsigned long)p)[0] = ((u64 *)(unsigned long)p)[1] = ~0ull;
+        res = 0;
+        break;
+    }
+    case 96:                                    /* gettimeofday */
+        if (a && uok(a, 16, 1)) { ((u64 *)(unsigned long)a)[0] = now_ms() / 1000; ((u64 *)(unsigned long)a)[1] = (now_ms() % 1000) * 1000; }
+        res = 0;
+        break;
+    case 201:                                   /* time */
+        res = (long)(now_ms() / 1000);
+        if (a && uok(a, 8, 1)) *(u64 *)(unsigned long)a = (u64)res;
+        break;
+    case 318: {                                 /* getrandom */
+        u64 i;
+        if (!uok(a, b, 1)) { res = -E_FAULT; break; }
+        for (i = 0; i < b; i++) ((u8 *)(unsigned long)a)[i] = (u8)(rdtsc() >> (i & 7)) ^ (u8)(i * 151);
+        res = (long)b;
+        break;
+    }
+    case 17: {                                  /* pread64 */
+        int v = a < NFD ? cur->fd[a] : 0, p0;
+        if (v < 1 || v > KFD) { res = -29; break; }
+        if (!uok(b, c, 1)) { res = -E_FAULT; break; }
+        p0 = fd_seek(v - 1, 0, 1);
+        fd_seek(v - 1, (int)r->r10, 0);
+        res = fd_read(v - 1, (void *)(unsigned long)b, (int)c);
+        fd_seek(v - 1, p0, 0);
+        break;
+    }
+    case 230:                                   /* clock_nanosleep: como nanosleep */
+        r->rax = 35; r->rdi = c; res = sys_handler(r); goto out_nofix;
     case 400: {                                 /* propio de BASIC-OS: npa_line(i, buf[96]) para "ps" */
         char ln[96];
         if (!uok(b, 96, 1)) { res = -E_FAULT; break; }
@@ -760,11 +1099,16 @@ long sys_handler(struct sregs *r)
     }
     }
 out:
+    if (0) {
+out_nofix:
+        return res;                             /* una llamada que se reenvio a otra: esa ya dejo rax */
+    }
     if (res == BLOCK) {                         /* tubo lleno o vacio: esperar y repetir el syscall */
         cur->state = P_PIPE;
         save_sregs(cur, r, r->rcx - 2, r->rax);
         user_back(1);
     }
+    if (cur) wrmsr(0xC0000100, cur->fsbase);   /* la BIOS (thunk.asm) recarga FS y le borra la base: la TLS del programa */
     r->rax = (u64)res;
     return res;
 }
@@ -843,6 +1187,8 @@ static void serve_console(void)
     int i, c;
     while (!line_ready && (c = kbd_inkey()) != 0) {
         if (c == 3) { ctrl_c(); return; }
+        if (c >= 'A' && c <= 'Z') c += 32;      /* en la terminal de Unix: minusculas normal, Shift o Bloq Mayus = mayusculas */
+        else if (c >= 'a' && c <= 'z') c -= 32;
         if (c == '\n' || c == '\r') { vga_putc('\n'); line[linen++] = '\n'; line_ready = 1; break; }
         if (c == 4 && !linen) { line_ready = 2; break; }
         if (c == '\b') { if (linen) { linen--; vga_putc('\b'); } continue; }
@@ -895,7 +1241,11 @@ int user_run(const char *spec, const char *args)
         return r;
     }
     sys_setup();
+    rtc_init();
     p->fd[0] = p->fd[1] = p->fd[2] = F_CONS;    /* entrada y salida: la consola */
+    for (i = 0; spec[i] && spec[i] != ':' && i < 10; i++) p->drv[i] = spec[i];      /* la unidad del programa */
+    if (spec[i] == ':') { p->drv[i] = ':'; p->drv[i + 1] = 0; } else memcpy(p->drv, "HD0.1:", 7);
+    p->cwd[0] = '/'; p->cwd[1] = 0;
     p->state = P_RUN;
     root_npa = p->npa;
     running = 1;

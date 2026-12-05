@@ -75,6 +75,24 @@ dentro de la shell (muere solo el, la shell sigue), todo tambien dentro de la te
 Probado en QEMU: `ECHO hola mundo | MAY`, `ECHO uno dos tres | MAY | WC`, `>` y `>>` a `/PRUEBA.TXT` en el BFS,
 `CAT < /PRUEBA.TXT | MAY`, y Ctrl+C sobre `TIC 50 200`.
 
+## Fase 4: programas de Linux (musl) y BusyBox
+
+* El ring 3 ya corre **binarios estaticos de Linux compilados con musl** (static-pie) sin cambiarlos: la pila trae
+  argv, **envp** (PATH=/BIN, HOME=/, TERM=linux...) y el **auxv completo** (AT_PHDR, AT_ENTRY, AT_RANDOM...).
+* **Rutas de Unix**: `/BIN/X` = `HD0.1:/BIN/X` (la unidad del programa), relativas desde la carpeta actual, con `.` y
+  `..`. `/proc/self/exe` es el propio programa. Si `/BIN/HOLA` no existe pero `/BIN/HOLA.ELF` si, se usa ese.
+* **Llamadas nuevas**: stat/lstat/fstat/newfstatat, access, openat, getdents64 (carpetas), chdir/getcwd, mkdir,
+  rmdir, unlink, rename, uname, fcntl, ioctl de terminal (TCGETS, TIOCGWINSZ: la consola es una tty), readlink,
+  vfork, getrandom, pread64, getrlimit, gettimeofday/time/clock_gettime con la **hora real del CMOS**...
+* **BusyBox 1.37** (tools/busybox/build.sh, 69 comandos: ash, ls, grep, sed, awk, find, sort, du, date, cal, bc, vi no):
+  `RUN3 "HD0.1:/BIN/BUSYBOX.ELF","sh"`. En SH.ELF, lo que no esta en /BIN se corre con busybox.
+* En la terminal de ring 3 el teclado escribe en **minusculas** (Shift o Bloq Mayus = mayusculas), como en Unix.
+* Arreglado: la BIOS (thunk.asm) borraba la base de FS (la TLS de musl) en cada lectura de disco: se restaura al
+  volver de cada syscall.
+
+Probado en QEMU: `ls -l /BIN | head -5`, `seq 1 10 | sort -rn | head -3 | tr 0-9 a-j`, `echo uno > /a.txt`,
+`cat /a.txt | grep o | sed s/o/0/g`, `find / -name *.TXT`, `du -s /BIN`, `date`, `cal`, bucles `for` de ash.
+
 ## Limites que quedan
 
 * Sin manejadores de senales (kill y Ctrl+C terminan el proceso) ni grupos de procesos.

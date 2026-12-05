@@ -58,4 +58,4 @@ barra de estado:
 | programa PCBM (`/get/X.BIN` del hub) | `HD0.1:/APPS/`: sale con su icono en el escritorio |
 | lo demas | `HD0.1:/DOWNLOADS/` |
 
-En discos FAT el nombre se acorta a 8.3 conservando la extension. Maximo 24 MB por peticion (lo que admite BN).
+En discos FAT el nombre se acorta a 8.3 conservando la extension. Maximo 32 MB por peticion (lo que admite BN).
