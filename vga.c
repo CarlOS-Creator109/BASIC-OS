@@ -348,16 +348,57 @@ static s16 spl_dy[SPL_MAXD];
 static u32 spl_col[SPL_MAXD][3];
 
 /* mensajes que rotan (cada uno con sus puntos que van creciendo) */
-static u8 spl_order[16];                            /* orden al azar de los mensajes (el primero, "Booting", siempre abre) */
+static u8 spl_order[64];                            /* orden al azar de los mensajes (el primero, "Booting", siempre abre) */
 static const char *const spl_msgs[] = {
     "Booting",
     "BASIC-OS es un sistema creado en 2 semanas",
     "hay comandos que con HELP no podrias ver",
     "si el sistema fuese un CD, lo seguirias usando?",
     "cuando tu utilizas el sistema tu dispositivo dice \"IMBOS\" en la red",
+    "Hey, has escuchado hablar sobre MINIX?, dicen que es donde Linus creo Linux.",
+    "Que es un HDD?",
+    "Cual es el mejor amigo del programador?, El psicologo y el caf\x82"", XD",
+    "BASIC-OS, Sistema Basico segun el nombre, no?, pues bueno, veras mas que solo eso, JAJJAJAJAJAJAJA",
+    "Si algo es todo, todo es nada?",
+    "Si tu fueses un NPC en una simulacion, Como responderias a eso?",
+    "El programador esta viendo desde tus ojos",
+    "Un sistema no se puede desarmar, pero si estropear",
+    "Cuando formateas o borras algo solo haces como si no existiera",
+    "Cientificamente puedo saber que estas sentado en una silla",
+    "Teoricamente Nunca has tocado nada, y nunca fuiste una sola pieza",
+    "Hola? Ahi alguien real ahi afuer-",
+    "Te estamos vigiland-",
+    "Ayuda, estoy en -----",
+    "????",
+    "Hey Hey estoy atras de esto porfavor ayudam-",
+    "[####] ----- [####]",
+    "Enviaremos la informacion a ----",
+    "Privet Moy Tovarish!",
+    "Ni Hao!",
+    "Konnichiwa!",
+    "Ol\xa0""!",
+    "Hola!",
+    "Hallo!",
+    "Arigato Gozaimas-u!",
+    "Yo reconosco a Kosovo, y tu?",
+    "Nunca e visto a el comunismo prechina funcionar....",
+    "Oj Kosove o dje lirie!",
+    "Flamurin Kuq e Zi",
+    "\xa8""Que es Molossia?",
+    "Peru es Clave",
+    "Vive la France!",
+    "Cual es la capital de Francia?",
+    "Cual es el nombre cientifico de la sal?",
+    "La capitale e italia e roma",
+    "wwwwww!",
+    "K",
+    "G",
+    "B",
+    /* easter eggs de COSMOS (cosmos_easter_eggs.txt); la fuente es la de la BIOS: acentos en CP437 */
 };
 #define SPL_NMSG ((int)(sizeof spl_msgs / sizeof spl_msgs[0]))
-#define SPL_MSG_MS 1100
+#define SPL_MSG_MS 1000                             /* 1 s por mensaje */
+#define SPL_MSG_MAX 5                               /* en los 5 s del arranque salen 5: "Booting" y 4 al azar */
 
 static int spl_sin(int a)                           /* a en 0..255 = una vuelta; devuelve -127..127 */
 {
@@ -444,8 +485,11 @@ static void spl_frame(u32 t)
 
 static void spl_msg_line(u32 t)
 {
-    int idx = spl_order[(int)((t / SPL_MSG_MS) % SPL_NMSG)];
-    int dots = (int)((t % SPL_MSG_MS) * 40 / SPL_MSG_MS);
+    u32 slot = t / SPL_MSG_MS;
+    int idx, dots;
+    if (slot >= SPL_MSG_MAX) slot = SPL_MSG_MAX - 1;   /* si el arranque tarda mas, se queda en el quinto */
+    idx = spl_order[slot];
+    dots = slot == SPL_MSG_MAX - 1 && t >= SPL_MSG_MAX * SPL_MSG_MS ? 40 : (int)((t % SPL_MSG_MS) * 40 / SPL_MSG_MS);
     char line[160];
     int n = 0, i;
     for (i = 0; spl_msgs[idx][i] && n < 100; i++) line[n++] = spl_msgs[idx][i];
