@@ -26,11 +26,11 @@ find_disk() {
 }
 t=0
 until find_disk; do
-  t=$((t+1)); [ $t -ge 25 ] && { echo "  (no encontre el disco compartido; /mnt queda vacio)"; break; }
+  t=$((t+1)); [ $t -ge 25 ] && { echo "  (no hay particion FAT: la del super es BFS y Linux no la lee; /mnt queda vacio. Usa make super SUPER_FS=fat si la quieres aqui)"; break; }
   sleep 0.4
 done
 ln -sf /mnt /root/disco 2>/dev/null
-echo "  Teclado: $KM   (cambia con: kmap us  /  kmap la)"
+echo "  Teclado: $KM   (cambia con: kmap es  /  kmap la  /  kmap us)"
 echo "  Escribe 'poweroff' o 'reboot' para salir. 'ls /mnt' muestra el USB/IMG."
 echo
 cat > /etc/profile <<'EOP'

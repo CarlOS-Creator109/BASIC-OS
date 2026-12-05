@@ -61,9 +61,23 @@ kernel y muere con FALLO DE SEGMENTACION), DIV0 (ERROR ARITMETICO), SPIN (bucle 
 Probado en QEMU: SH -> FORKT, TIC en segundo plano, SPIN en segundo plano mientras la shell responde, KILL, CRASH
 dentro de la shell (muere solo el, la shell sigue), todo tambien dentro de la terminal del escritorio.
 
+## Fase 3: tubos, redireccion y Ctrl+C
+
+* **Descriptores de verdad**: cada descriptor es la consola, un archivo (fd.c) o un extremo de un tubo, con cuenta de
+  referencias (fork y dup2 los comparten como en Unix). 0, 1 y 2 empiezan en la consola.
+* **Llamadas nuevas**: `pipe`/`pipe2` (8 tubos de 4 KB), `dup`, `dup2`/`dup3`. Leer un tubo vacio o escribir uno lleno
+  deja el proceso en "ESPERA TUBO" y corren los demas; sin escritores, leer da fin de archivo; sin lectores, -EPIPE.
+* **SH**: `ECHO hola | MAY | WC` (hasta 6 programas), `CAT < X.TXT`, `ECHO x > X.TXT`, `>>` para agregar, `CD`, y el
+  prompt muestra la carpeta. Programas nuevos: `ECHO`, `WC`, `MAY` (a mayusculas); `CAT` sin archivos lee la entrada.
+* **Teclado de terminal**: lo que escribes se ve y se guarda aunque el programa todavia no lea (escritura adelantada).
+  **Ctrl+C** termina el programa en primer plano (todos menos la shell; termina con la senal 2); ESC sigue matando todo.
+
+Probado en QEMU: `ECHO hola mundo | MAY`, `ECHO uno dos tres | MAY | WC`, `>` y `>>` a `/PRUEBA.TXT` en el BFS,
+`CAT < /PRUEBA.TXT | MAY`, y Ctrl+C sobre `TIC 50 200`.
+
 ## Limites que quedan
 
-* Sin pipes (`|`), redireccion (`>`), `dup2` ni senales de verdad (kill termina el proceso, no hay manejadores).
+* Sin manejadores de senales (kill y Ctrl+C terminan el proceso) ni grupos de procesos.
 * `fork` copia la memoria entera (sin copy-on-write) y cada proceso ocupa un banco de 32 MB: con 512 MB de RAM caben
   unos 10 procesos a la vez. Con 256 MB no alcanza (usa `-m 512` o mas).
 * Los descriptores de archivo de `fd.c` son 8 para todo el sistema (compartidos entre padre e hijo como en Unix).

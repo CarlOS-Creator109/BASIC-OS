@@ -6,7 +6,7 @@
 #              make TERMCAP_LIB="-ltinfo"
 # 3) busybox:  defconfig + CONFIG_STATIC=y, sin CONFIG_TC
 # 4) teclados: ckbcomp -compact latam | (solo lineas keymaps/keycode, U+ > 0xFF -> VoidSymbol) | loadkeys -b  -> la.bmap (igual us.bmap)
-# 5) initrd:   rootfs con /init (este directorio), /bin/{bash,busybox,kmap}, /etc/{la,us}.bmap, /usr/share/terminfo/l/linux;
+# 5) initrd:   rootfs con /init (este directorio), /bin/{bash,busybox,kmap}, /etc/{la,us,es}.bmap (es.bmap: python3 mkesbmap.py la.bmap es.bmap), /usr/share/terminfo/l/linux;
 #              gen_init_cpio (de usr/ del kernel) con nodos /dev/console (c 5 1), /dev/null (c 1 3), /dev/tty0 (c 4 0); gzip -9
 # 6) imagen:   tools/mkbashimg pc-basic-linux.img pc-basic.img BZIMAGE INITRD.GZ --mib 32
 echo "ver los comentarios de este archivo"

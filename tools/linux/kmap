@@ -1,5 +1,5 @@
 #!/bin/sh
 case "$1" in
-  us|la) loadkmap < /etc/$1.bmap && echo "teclado: $1" ;;
-  *) echo "uso: kmap us|la   (us = ingles, la = latinoamericano)" ;;
+  us|la|es) loadkmap < /etc/$1.bmap && echo "teclado: $1" ;;
+  *) echo "uso: kmap es|la|us   (es = Espana, la = latinoamericano, us = ingles)" ;;
 esac

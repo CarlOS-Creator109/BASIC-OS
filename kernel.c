@@ -215,7 +215,17 @@ static int  api_read(const char *spec, char *buf, int max, unsigned int *total)
 {
     return fs_read(spec, buf, max, total);
 }
-static int  api_exec(const char *name)    { return mod_exec(name, 0); }
+extern char net_args[];
+/* BASHTERM: Linux arranca con el mismo teclado que se eligio en BASIC (K->args = "kmap=es") */
+static void bash_kmap(const char *name)
+{
+    static const char *const km[KB_COUNT] = { "kmap=es", "kmap=la", "kmap=us" };
+    const char *k = km[kbd_get_layout()];
+    int i = 0;
+    if (name[0] != 'B' || name[1] != 'A' || name[2] != 'S' || name[3] != 'H') return;
+    while ((net_args[i] = k[i])) i++;
+}
+static int  api_exec(const char *name)    { bash_kmap(name); return mod_exec(name, 0); }
 static int  api_load_basic(const char *t, int n) { basic_load_text(t, n); return 0; }
 static unsigned int api_seed(void)        { return plat_seed(); }
 static int  api_saved(const char *name, char *buf, int max) { return store_load(name, buf, max); }
@@ -286,6 +296,7 @@ static int is_gui(const char *n)
 int plat_exec(const char *name)
 {
     int r;
+    bash_kmap(name);
     if (!is_gui(name))                          /* modulos de pantalla completa (YAAI...): sin escritorio */
     {
         int rr = mod_exec(name, 0);
@@ -425,7 +436,11 @@ void plat_reboot(void)
 /* ---- distribucion del teclado: menu con flechas al arrancar y comando KEYB ----
  * Se guarda en el LBA 514 de la imagen de arranque (hueco libre entre el directorio de SAVE, 512-513,
  * y sus datos, 520+). Si el disco no se puede escribir (CD), solo dura hasta apagar. */
+#ifdef __x86_64__
+#define KEYB_LBA 778                            /* 64 bits: el kernel ocupa hasta el 764; SAVE 776-777, este, datos 784+ */
+#else
 #define KEYB_LBA 514
+#endif
 static const char keyb_magic[8] = "PCBKEY1";
 
 /* el sector de ajustes guarda: [8] teclado, [9] tamano de letra (0 = automatico, 1..4),

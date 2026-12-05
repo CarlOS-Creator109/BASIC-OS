@@ -43,6 +43,9 @@ int    waitpid(int npa, int *status, int options);   /* npa -1 = cualquier hijo;
 int    wait(int *status);
 int    kill(int npa, int sig);
 int    sched_yield(void);
+int    pipe(int fds[2]);
+int    dup(int fd);
+int    dup2(int fd, int to);
 int    npa_line(int i, char *buf96);                 /* propio de BASIC-OS: linea i de la tabla de procesos */
 #define WNOHANG 1
 #define WIFEXITED(s)   (((s) & 0x7F) == 0)

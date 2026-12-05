@@ -249,6 +249,13 @@ int mod_main(const struct kapi *api)
         const char *c = cfg_cmd;
         u8 *d = (u8 *)CMD_ADDR;
         while ((*d++ = (u8)*c++)) ;
+#ifndef TCMODE
+        if (K->args && K->args[0] == 'k' && K->args[1] == 'm') {     /* "kmap=es": el teclado que se eligio en BASIC */
+            d[-1] = ' ';
+            for (c = K->args; *c; ) *d++ = (u8)*c++;
+            *d = 0;
+        }
+#endif
         wr32(bp + 0x228, CMD_ADDR);
     }
     for (i = 0; i < BI->e820n && ne < 128; i++) {   /* mapa de memoria E820 */

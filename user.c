@@ -33,7 +33,15 @@
 #define NFD       16
 #define KFD       8                             /* descriptores del kernel (fd.c) */
 
-enum { P_FREE, P_RUN, P_DONE, P_ZOMBIE, P_WAIT, P_SLEEP, P_READ };
+enum { P_FREE, P_RUN, P_DONE, P_ZOMBIE, P_WAIT, P_SLEEP, P_READ, P_PIPE };
+
+/* que hay en cada descriptor del proceso: 0 libre, 1..8 archivo de fd.c (+1), la consola, o un extremo de un tubo */
+#define F_CONS  0x100
+#define F_PR    0x200                           /* | numero de tubo: extremo de lectura */
+#define F_PW    0x300                           /* | numero de tubo: extremo de escritura */
+#define NPIPE   8
+#define PIPESZ  4096
+static struct pipe { int used, rd, wr; unsigned head, cnt; u8 buf[PIPESZ]; } pipes[NPIPE];
 
 struct uregs { u64 r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax, rip, cs, rflags, rsp, ss; };
 
@@ -43,7 +51,7 @@ struct proc {
     int npa, ppid, state, code;                 /* code: estado para wait (salida << 8, o la senal) */
     char name[12];
     u64 bank, off, cr3, brk, mmap, fsbase, wake, rbuf, rlen;
-    int fd[NFD];                                /* descriptor del kernel + 1 (0 = libre) */
+    int fd[NFD];                                /* ver F_* */
     char lb[256];
     int lbn, lbp;
 };
@@ -348,9 +356,26 @@ static struct proc *proc_new(int ppid)
     return &P[best];
 }
 
-static void fd_drop(int k)
+static void wake_pipes(void)                    /* algo cambio en un tubo: los que esperaban lo vuelven a intentar */
 {
-    if (k > 0 && kref[k - 1] && !--kref[k - 1]) fd_close(k - 1);
+    int i;
+    for (i = 0; i < MAXP; i++) if (P[i].state == P_PIPE) P[i].state = P_RUN;
+}
+static void fd_ref(int v)
+{
+    if (v >= 1 && v <= KFD) kref[v - 1]++;
+    else if ((v & ~0xFF) == F_PR) pipes[v & 0xFF].rd++;
+    else if ((v & ~0xFF) == F_PW) pipes[v & 0xFF].wr++;
+}
+static void fd_drop(int v)
+{
+    struct pipe *pp;
+    if (v >= 1 && v <= KFD) { if (kref[v - 1] && !--kref[v - 1]) fd_close(v - 1); return; }
+    if ((v & ~0xFF) != F_PR && (v & ~0xFF) != F_PW) return;
+    pp = &pipes[v & 0xFF];
+    if ((v & ~0xFF) == F_PR) pp->rd--; else pp->wr--;
+    if (pp->rd <= 0 && pp->wr <= 0) pp->used = 0;
+    wake_pipes();
 }
 
 static int live(const struct proc *p) { return p->state == P_RUN || p->state >= P_WAIT; }
@@ -359,7 +384,7 @@ static int live(const struct proc *p) { return p->state == P_RUN || p->state >= 
 static void release(struct proc *p, int st)
 {
     int i;
-    for (i = 3; i < NFD; i++) { fd_drop(p->fd[i]); p->fd[i] = 0; }
+    for (i = 0; i < NFD; i++) { fd_drop(p->fd[i]); p->fd[i] = 0; }
     ram_api(RAM_FREE, p->bank, 0, 0);
     p->bank = 0;
     p->code = st;
@@ -397,7 +422,7 @@ static char *pad_(char *o, const char *s, int w) { int n = 0; while (*s) { *o++ 
 int npa_line(int i, char *out)
 {
     static const char *const fixed[3] = { "KERNEL", "BASIC", "ESCRITORIO" };
-    static const char *const st[] = { "", "CORRIENDO", "TERMINO", "ZOMBI", "ESPERA HIJO", "DURMIENDO", "LEE TECLADO" };
+    static const char *const st[] = { "", "CORRIENDO", "TERMINO", "ZOMBI", "ESPERA HIJO", "DURMIENDO", "LEE TECLADO", "ESPERA TUBO" };
     char *o = out;
     int k, n = 0;
     if (i == 0) { cat_(o, "NPA PADRE NOMBRE      ESTADO")[0] = 0; return 1; }
@@ -443,6 +468,8 @@ struct sregs { u64 r15, r14, r13, r12, rbp, rbx, r9, r8, r10, rdx, rsi, rdi, rax
 #define E_MFILE  24
 #define E_NOTTY  25
 #define E_NOSYS  38
+#define E_PIPE   32
+#define BLOCK    (-1000)                         /* el syscall tiene que esperar (tubo lleno o vacio) */
 
 /* guarda los registros del syscall en cur->regs (para dejar el proceso y seguir despues en rip con rax) */
 static void save_sregs(struct proc *p, const struct sregs *r, u64 rip, u64 rax)
@@ -457,13 +484,35 @@ static void save_sregs(struct proc *p, const struct sregs *r, u64 rip, u64 rax)
 static long do_write(int fd, u64 buf, u64 n)
 {
     u64 i;
+    int v;
+    if (fd < 0 || fd >= NFD || !(v = cur->fd[fd])) return -E_BADF;
     if (!uok(buf, n, 0)) return -E_FAULT;
-    if (fd == 1 || fd == 2) {
+    if (v == F_CONS) {
         for (i = 0; i < n; i++) vga_putc(((const char *)(unsigned long)buf)[i]);
         return (long)n;
     }
-    if (fd < 3 || fd >= NFD || !cur->fd[fd]) return -E_BADF;
-    return fd_write(cur->fd[fd] - 1, (const void *)(unsigned long)buf, (int)n);
+    if ((v & ~0xFF) == F_PW) {
+        struct pipe *pp = &pipes[v & 0xFF];
+        if (pp->rd <= 0) return -E_PIPE;        /* nadie lee */
+        if (!n) return 0;
+        if (pp->cnt >= PIPESZ) return BLOCK;
+        for (i = 0; i < n && pp->cnt < PIPESZ; i++, pp->cnt++)
+            pp->buf[(pp->head + pp->cnt) % PIPESZ] = ((const u8 *)(unsigned long)buf)[i];
+        wake_pipes();
+        return (long)i;
+    }
+    if (v < 1 || v > KFD) return -E_BADF;
+    return fd_write(v - 1, (const void *)(unsigned long)buf, (int)n);
+}
+
+static long do_read_pipe(struct pipe *pp, u64 buf, u64 n)
+{
+    u64 i;
+    if (!pp->cnt) return pp->wr <= 0 ? 0 : BLOCK;      /* vacio: fin si ya nadie escribe */
+    for (i = 0; i < n && pp->cnt; i++, pp->cnt--, pp->head = (pp->head + 1) % PIPESZ)
+        ((u8 *)(unsigned long)buf)[i] = pp->buf[pp->head];
+    wake_pipes();
+    return (long)i;
 }
 
 static long take_line(struct proc *p, char *dst, u64 n)            /* lo que quede de la linea ya escrita */
@@ -479,7 +528,7 @@ static long do_open(u64 path, int flags)
     int fd, kfd, mode = flags & 3;
     if (ustr(path, sp, sizeof sp)) return -E_FAULT;
     if (mode && (flags & 0x40)) mode = (flags & 0x400) ? (O_WR | O_APP) : (mode | O_NEW);
-    for (fd = 3; fd < NFD && cur->fd[fd]; fd++) ;
+    for (fd = 0; fd < NFD && cur->fd[fd]; fd++) ;
     if (fd >= NFD) return -E_MFILE;
     kfd = fd_open(sp, mode);
     if (kfd < 0) return kfd == FDERR_MANY ? -E_MFILE : kfd == FDERR_NOMEM ? -E_NOMEM : -E_NOENT;
@@ -498,27 +547,65 @@ long sys_handler(struct sregs *r)
     uctx = cur;
     __asm__ volatile("sti");
     switch (r->rax) {
-    case 0:                                     /* read */
+    case 0: {                                   /* read */
+        int v = a < NFD ? cur->fd[a] : 0;
+        if (!v) { res = -E_BADF; break; }
         if (!uok(b, c, 1)) { res = -E_FAULT; break; }
-        if (a == 0) {                           /* consola: por lineas; si no hay, el proceso espera y otro corre */
+        if ((v & ~0xFF) == F_PR) { res = do_read_pipe(&pipes[v & 0xFF], b, c); break; }
+        if ((v & ~0xFF) == F_PW) { res = -E_BADF; break; }
+        if (v == F_CONS) {                      /* consola: por lineas; si no hay, el proceso espera y otro corre */
             if (cur->lbp < cur->lbn) { res = take_line(cur, (char *)(unsigned long)b, c); break; }
             cur->rbuf = b; cur->rlen = c;
             cur->state = P_READ;
             save_sregs(cur, r, r->rcx, 0);
             user_back(1);
         }
-        if (a < 3 || a >= NFD || !cur->fd[a]) { res = -E_BADF; break; }
-        res = fd_read(cur->fd[a] - 1, (void *)(unsigned long)b, (int)c);
+        res = fd_read(v - 1, (void *)(unsigned long)b, (int)c);
         break;
+    }
     case 1: res = do_write((int)a, b, c); break;
     case 2: res = do_open(a, (int)b); break;
     case 3:
-        if (a >= 3 && a < NFD && cur->fd[a]) { fd_drop(cur->fd[a]); cur->fd[a] = 0; res = 0; }
-        else res = a < 3 ? 0 : -E_BADF;
+        if (a < NFD && cur->fd[a]) { fd_drop(cur->fd[a]); cur->fd[a] = 0; res = 0; }
+        else res = -E_BADF;
         break;
     case 8:
-        if (a >= 3 && a < NFD && cur->fd[a]) res = fd_seek(cur->fd[a] - 1, (int)b, (int)c);
-        else res = -E_BADF;
+        if (a < NFD && cur->fd[a] >= 1 && cur->fd[a] <= KFD) res = fd_seek(cur->fd[a] - 1, (int)b, (int)c);
+        else res = a < NFD && cur->fd[a] ? -29 : -E_BADF;             /* ESPIPE en la consola y los tubos */
+        break;
+    case 22: case 293: {                        /* pipe / pipe2 */
+        int k, f0, f1;
+        if (!uok(a, 8, 1)) { res = -E_FAULT; break; }
+        for (k = 0; k < NPIPE && pipes[k].used; k++) ;
+        for (f0 = 0; f0 < NFD && cur->fd[f0]; f0++) ;
+        for (f1 = f0 + 1; f1 < NFD && cur->fd[f1]; f1++) ;
+        if (k >= NPIPE || f1 >= NFD) { res = -E_MFILE; break; }
+        memset(&pipes[k], 0, sizeof pipes[k] - PIPESZ);
+        pipes[k].used = 1; pipes[k].rd = 1; pipes[k].wr = 1;
+        cur->fd[f0] = F_PR | k;
+        cur->fd[f1] = F_PW | k;
+        ((int *)(unsigned long)a)[0] = f0;
+        ((int *)(unsigned long)a)[1] = f1;
+        res = 0;
+        break;
+    }
+    case 32: {                                  /* dup */
+        int f;
+        if (a >= NFD || !cur->fd[a]) { res = -E_BADF; break; }
+        for (f = 0; f < NFD && cur->fd[f]; f++) ;
+        if (f >= NFD) { res = -E_MFILE; break; }
+        cur->fd[f] = cur->fd[a]; fd_ref(cur->fd[f]);
+        res = f;
+        break;
+    }
+    case 33: case 292:                          /* dup2 / dup3 */
+        if (a >= NFD || b >= NFD || !cur->fd[a]) { res = -E_BADF; break; }
+        if (a != b) {
+            fd_ref(cur->fd[a]);
+            if (cur->fd[b]) fd_drop(cur->fd[b]);
+            cur->fd[b] = cur->fd[a];
+        }
+        res = (long)b;
         break;
     case 9: {                                   /* mmap: solo anonimo */
         u64 len = (b + 0xFFF) & ~0xFFFull, v, m;
@@ -550,8 +637,9 @@ long sys_handler(struct sregs *r)
         for (i = 0; i < c; i++) {
             const u64 *v = (const u64 *)(unsigned long)(b + i * 16);
             long w = do_write((int)a, v[0], v[1]);
-            if (w < 0) { t = w; break; }
+            if (w < 0) { if (!t) t = w; break; }
             t += w;
+            if ((u64)w < v[1]) break;
         }
         res = t;
         break;
@@ -582,7 +670,7 @@ long sys_handler(struct sregs *r)
         q->mmap = cur->mmap;
         q->fsbase = cur->fsbase;
         __asm__ volatile("fxsave64 (%0)" : : "r"(q->fx) : "memory");
-        for (i = 3; i < NFD; i++) if ((q->fd[i] = cur->fd[i])) kref[cur->fd[i] - 1]++;
+        for (i = 0; i < NFD; i++) if ((q->fd[i] = cur->fd[i])) fd_ref(q->fd[i]);
         save_sregs(q, r, r->rcx, 0);            /* el hijo sale del fork con 0 */
         q->state = P_RUN;
         res = q->npa;
@@ -672,6 +760,11 @@ long sys_handler(struct sregs *r)
     }
     }
 out:
+    if (res == BLOCK) {                         /* tubo lleno o vacio: esperar y repetir el syscall */
+        cur->state = P_PIPE;
+        save_sregs(cur, r, r->rcx - 2, r->rax);
+        user_back(1);
+    }
     r->rax = (u64)res;
     return res;
 }
@@ -728,35 +821,48 @@ static void enter(struct proc *p)
     cur = 0;
 }
 
-/* teclado para el proceso que espera una linea (eco y borrar, como kbd_readline) */
+/* el teclado de los procesos, como una terminal: lo escrito se ve y se arma por lineas aunque nadie este leyendo
+ * todavia (se puede escribir por adelantado). Ctrl+C termina el programa en primer plano (todos menos la shell de
+ * la sesion; si solo queda ella, a ella). Ctrl+D al principio de la linea = fin de archivo. */
+static int line_ready, root_npa;
+
+static void ctrl_c(void)
+{
+    int i, others = 0;
+    vga_puts("^C\n");
+    linen = 0;
+    line_ready = 0;
+    for (i = 0; i < MAXP; i++) others += live(&P[i]) && P[i].npa != root_npa;
+    for (i = 0; i < MAXP; i++)
+        if (live(&P[i]) && (P[i].npa != root_npa || !others)) release(&P[i], 2);     /* SIGINT */
+}
+
 static void serve_console(void)
 {
     struct proc *rd = 0;
     int i, c;
-    for (i = 0; i < MAXP; i++)
-        if (P[i].state == P_READ && (!rd || P[i].npa < rd->npa)) rd = &P[i];
-    if (!rd) return;
-    while ((c = kbd_inkey()) != 0) {
-        if (c == '\n' || c == '\r') {
-            vga_putc('\n');
-            line[linen++] = '\n';
-            memcpy(rd->lb, line, (size_t)linen);
-            rd->lbn = linen; rd->lbp = 0;
-            linen = 0;
-            load_cr3(rd->cr3);
-            rd->regs.rax = (u64)take_line(rd, (char *)(unsigned long)rd->rbuf, rd->rlen);
-            load_cr3(kcr3);
-            rd->state = P_RUN;
-            return;
-        }
-        if (c == 4 && !linen) {                 /* Ctrl+D al principio: fin de archivo */
-            rd->regs.rax = 0;
-            rd->state = P_RUN;
-            return;
-        }
+    while (!line_ready && (c = kbd_inkey()) != 0) {
+        if (c == 3) { ctrl_c(); return; }
+        if (c == '\n' || c == '\r') { vga_putc('\n'); line[linen++] = '\n'; line_ready = 1; break; }
+        if (c == 4 && !linen) { line_ready = 2; break; }
         if (c == '\b') { if (linen) { linen--; vga_putc('\b'); } continue; }
         if (((c >= 32 && c < 127) || c >= 160) && linen < 250) { line[linen++] = (char)c; vga_putc((char)c); }
     }
+    if (!line_ready) return;
+    for (i = 0; i < MAXP; i++)
+        if (P[i].state == P_READ && (!rd || P[i].npa < rd->npa)) rd = &P[i];
+    if (!rd) return;
+    if (line_ready == 2) rd->regs.rax = 0;
+    else {
+        memcpy(rd->lb, line, (size_t)linen);
+        rd->lbn = linen; rd->lbp = 0;
+        load_cr3(rd->cr3);
+        rd->regs.rax = (u64)take_line(rd, (char *)(unsigned long)rd->rbuf, rd->rlen);
+        load_cr3(kcr3);
+    }
+    linen = 0;
+    line_ready = 0;
+    rd->state = P_RUN;
 }
 
 int user_run(const char *spec, const char *args)
@@ -789,9 +895,12 @@ int user_run(const char *spec, const char *args)
         return r;
     }
     sys_setup();
+    p->fd[0] = p->fd[1] = p->fd[2] = F_CONS;    /* entrada y salida: la consola */
     p->state = P_RUN;
+    root_npa = p->npa;
     running = 1;
     linen = 0;
+    line_ready = 0;
     for (;;) {
         int alive = 0;
         struct proc *nx = 0;

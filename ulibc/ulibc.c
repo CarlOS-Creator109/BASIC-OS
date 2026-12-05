@@ -22,7 +22,17 @@ long syscall(long nr, long a, long b, long c, long d, long e, long f)
 #define SC3(n, a, b, c) syscall(n, (long)(a), (long)(b), (long)(c), 0, 0, 0)
 
 ssize_t read(int fd, void *buf, size_t n)        { return SC3(0, fd, buf, n); }
-ssize_t write(int fd, const void *buf, size_t n) { return SC3(1, fd, buf, n); }
+ssize_t write(int fd, const void *buf, size_t n)  /* hasta escribir todo (un tubo puede aceptar solo una parte) */
+{
+    size_t done = 0;
+    while (done < n) {
+        long r = SC3(1, fd, (const char *)buf + done, n - done);
+        if (r < 0) return done ? (ssize_t)done : r;
+        if (!r) break;
+        done += (size_t)r;
+    }
+    return (ssize_t)done;
+}
 int open(const char *p, int fl, ...)             { return (int)SC3(2, p, fl, 0); }
 int close(int fd)                                { return (int)SC3(3, fd, 0, 0); }
 long lseek(int fd, long off, int wh)             { return SC3(8, fd, off, wh); }
@@ -38,6 +48,9 @@ int execv(const char *p, char *const a[])        { return execve(p, a, 0); }
 int waitpid(int n, int *st, int o)               { return (int)syscall(61, n, (long)st, o, 0, 0, 0); }
 int wait(int *st)                                { return waitpid(-1, st, 0); }
 int kill(int n, int s)                           { return (int)SC3(62, n, s, 0); }
+int pipe(int f[2])                               { return (int)SC3(22, f, 0, 0); }
+int dup(int fd)                                  { return (int)SC3(32, fd, 0, 0); }
+int dup2(int fd, int to)                         { return (int)SC3(33, fd, to, 0); }
 int sched_yield(void)                            { return (int)SC3(24, 0, 0, 0); }
 int npa_line(int i, char *b)                     { return (int)SC3(400, i, b, 0); }
 void *sbrk(long inc)

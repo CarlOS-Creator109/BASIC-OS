@@ -4,6 +4,12 @@
   (1 KERNEL, 2 BASIC, 3 ESCRITORIO, programas desde el 4). `RUN3`, `NPA`, `tools/bos-user`, `ulibc/`, `user/`.
   Fase 2: varios procesos a la vez con planificador, fork/execve/wait4/kill, la shell `SH.ELF` (segundo plano con &,
   PS, KILL), funciona en la terminal del escritorio y ARCHIVOS abre los .ELF.
+  Fase 3: tubos y redireccion (`ECHO hola | MAY | WC`, `>`, `>>`, `<`), dup/dup2, Ctrl+C y escritura adelantada.
+* Kernel de 64 bits hasta 380 KB: SAVE en el LBA 776, ajustes del teclado en el 778, /SYS en el 2064. Super de 1 GB disperso.
+* BASHTERM: teclado de Espana (es.bmap) y Linux arranca con la misma distribucion que se eligio en BASIC.
+* Arreglado: la version de 32 bits se colgaba en la pantalla de carga (hlt sin reloj).
+* `super-basicos.img` ahora mide 1 GB (particion BFS de ~1 GB; `make super SUPER_BASE=64` para la chica de antes).
+  `basic.o` paso a -Os: con los GCC nuevos (Arch) el kernel con ring 3 no cabia en los 306 sectores.
 * De la bitacora "En busca de Bach" de Nomura: MP3/OGG **sin extension** se reconocen por contenido (NetSurf los guarda
   en /VIDEOS con extension; MPLAY los lista aunque no tengan extension); NetSurf muestra el progreso de la descarga cada
   64 KB; el aviso de TLS de BN dice por que no esta verificado (falta ROOTS.DER); el arranque ya dice V1.3.
