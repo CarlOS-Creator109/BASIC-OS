@@ -201,7 +201,6 @@ void ram_init(void);
  *   0x6400000  copia de la pantalla de DOOM                     sys/doom.c
  *   0x7000000  COSMOS.BIN (ventana, se queda residente)         sys/cosmosapp.c
  *   0x8000000  tablas y buffer de video de PLAY                 sys/play.c
- *   0x8F00000  copia limpia de NET.BIN que guarda COSMOS        tools/cosmos/cosmosmm.c
  *   0xA000000  buffers de SAY (dentro del banco TIENDA)         sys/say.c
  *   RAM_BANK_BASE  bancos de 32 MB que reparte el kernel        ram.c (K->ram)
  *
@@ -276,6 +275,7 @@ void vgpu_flush_now(void);                      /* la imagen entera ya (pantalla
 int  vgpu_set_mode(int w, int h);               /* 0 = bien, -1 no hay, -2 sin RAM, -3 no se pudo */
 void delay_ms(int ms);                /* kernel.c */
 void plat_sleep(int ms);
+unsigned int plat_seed(void);            /* kernel.c: semilla con el reloj y el TSC */
 void usb_probe(void);
 void atapi_probe(void);               /* atapi.c: lectoras ATAPI IDE */                 /* usb.c: da de alta las unidades USB con blk_add() */
 int pci_line(int i, char *out);

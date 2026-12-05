@@ -4,8 +4,8 @@
  * Aqui va lo que en Linux hacen gfx.c / net.c / main.c:
  *   - texto con la fuente 8x16 del sistema (CP437), escalada x2/x3 para titulos grandes; negrita = doble trazo
  *   - colores 0xRRGGBB -> los 16 del C64 (el mas cercano), con correccion de contraste para el texto
- *   - la red: carga NET.BIN (iPXE) por su cuenta y le pasa  dhcp;imgfetch;bosstash  (la URL va troceada en
- *     variables de iPXE, asi no hay limite de 160 letras); la salida de iPXE se guarda para la pagina de error
+ *   - la red: cada URL se le pide a BN por BNM ("@bnm raw", ver tools/bn/bnraw.h), igual que NetSurf; si BN
+ *     no da servicio, BNM pasa a iPXE de reserva. La pagina cae en el banco de RAM propio de COSMOS
  *   - archivos locales:  HD0.1:PAGINA.HTM, USB0.1:... (con K->read)
  *   - ventana del escritorio: barra de direccion, atras/adelante, recargar, inicio, scroll y barra de estado
  * Sin JavaScript ni imagenes (por ahora). Se enlaza a 0x7000000 como COSMOS.BIN (va en la particion FAT,
@@ -555,32 +555,31 @@ static void redraw_status(void)
     Wc->damage(Wc, 0, WH - STATH, WW, STATH);
 }
 
-/* ================= red: NET.BIN (iPXE) cargado aqui mismo ================= */
-#define NET_BASE   0x700000u
-#define NET_MAX    0x800000u
-#define NET_CACHE  0x8F00000u                    /* copia limpia de NET.BIN (cabe en 1 MB) */
-#define NET_CMAX   0x100000u
-#define STASH      0x9000000u                    /* bosstash app: aqui deja iPXE lo que bajo */
-#define STASH_MAX  0x2000000u
-#define MBOX       0xB100000u
-#define MBOX_MAGIC 0x48545342u
+/* ================= red: todo por BNM (BOS Net Manager) =================
+ * Antes COSMOS era el unico que NO pasaba por BNM: cargaba NET.BIN (iPXE) aqui mismo con su propio cargador,
+ * se guardaba la configuracion del DHCP como texto de comandos de iPXE, y dejaba la pagina en 0x9000000 fijo
+ * (la misma direccion que usa PKG, asi que con las dos ventanas abiertas se pisaban).
+ *
+ * Ahora pide cada URL a BN con "@bnm raw", igual que NetSurf (ver tools/bn/bnraw.h). Lo que se gana:
+ *   - BN la baja con la pila propia y, si no da servicio, BNM pasa a iPXE de RESERVA: un solo camino.
+ *   - la respuesta se escribe en el banco de RAM de COSMOS, que es suyo: ninguna otra ventana lo toca.
+ *   - BN deja la tarjeta encendida y la IP del DHCP en la cache entre peticiones, asi que no hay que repetir
+ *     el DHCP en cada pagina (eso es lo que hacia a mano el "netcfg" de antes).
+ *   - se ve el codigo HTTP de verdad: una pagina de error 404 ya se puede mostrar en vez de "no se pudo bajar".
+ */
+#include "tools/bn/bnraw.h"
 
-struct bos_boot {
-    int (*poll)(void);
-    void (*print)(const char *s);
-    void *(*map_mmio)(unsigned long long phys, unsigned size);
-    unsigned (*ms)(void);
-    int (*read)(const char *spec, char *buf, int max, unsigned *total);
-    int (*write)(const char *spec, const void *buf, unsigned n);
-    const char *args;
-};
-struct hdr { uint32_t magic, end, entry, base; };
-struct mbox { uint32_t magic, app_len, list_len, spare; };
+#define PAGE_MAX   0x2000000u                     /* 32 MB: un banco entero */
+static u8 *pagebuf;                               /* banco de COSMOS: la pagina o el video que se esta bajando */
+static unsigned long long pagebank;
 
-static unsigned net_len;                          /* 0 = todavia no se ha leido */
 static char netlog[2048];
 static int nlog;
-static char netcmd[4096];
+
+/* cache de BN entre peticiones (la llena y la relee el propio BN) */
+static unsigned nraw_ip, nraw_mask, nraw_gw, nraw_dns;
+static unsigned char nraw_gwmac[6], nraw_gwmac_ok;
+static unsigned long long nraw_nicbank;
 
 static void net_print(const char *s)
 {
@@ -596,59 +595,6 @@ static void net_print(const char *s)
     }
     netlog[nlog] = 0;
 }
-static int poll_nokeys(void) { return K->poll(), 0; }   /* que iPXE no se coma las teclas */
-
-static int net_load(void)
-{
-    static const char *const where[] = {
-        "USB0.1:NET.BIN", "USB1.1:NET.BIN", "HD0.1:NET.BIN", "HD1.1:NET.BIN", "HD2.1:NET.BIN", "HD0:NET.BIN",
-        "HD1:NET.BIN", "FD1:NET.BIN", "FD0:NET.BIN", 0
-    };
-    int i, n = -1;
-    unsigned total;
-    if (net_len)
-        return 1;
-    for (i = 0; where[i]; i++) {
-        total = 0;
-        n = kread(where[i], (char *)(unsigned long)NET_CACHE, (int)NET_CMAX, &total);
-        if (n > 16 && (unsigned)n == total)
-            break;
-        n = -1;
-    }
-    if (n < 0)
-        return 0;
-    {
-        const struct hdr *h = (const struct hdr *)(unsigned long)NET_CACHE;
-        if (h->magic != 0x4D424350u || h->base != NET_BASE || h->end > NET_BASE + NET_MAX ||
-            h->entry < NET_BASE || h->entry >= NET_BASE + (unsigned)n)
-            return 0;
-    }
-    net_len = (unsigned)n;
-    return 1;
-}
-
-/* corre una linea de comandos de iPXE (separados por ;) */
-static int net_run(const char *cmd)
-{
-    static struct bos_boot b;
-    const struct hdr *h = (const struct hdr *)(unsigned long)NET_CACHE;
-    int (*entry)(const struct bos_boot *);
-    if (!net_load())
-        return -1;
-    memcpy((void *)(unsigned long)NET_BASE, (void *)(unsigned long)NET_CACHE, net_len);
-    memset((void *)(unsigned long)(NET_BASE + net_len), 0, h->end - (NET_BASE + net_len));
-    b.poll = poll_nokeys;
-    b.print = net_print;
-    b.map_mmio = K->map_mmio;
-    b.ms = K->ms;
-    b.read = K->read;
-    b.write = 0;
-    b.args = cmd;
-    entry = (int (*)(const struct bos_boot *))(unsigned long)h->entry;
-    entry(&b);
-    sse_on();
-    return 0;
-}
 
 static void cat(char *d, int *k, int max, const char *s)
 {
@@ -657,90 +603,105 @@ static void cat(char *d, int *k, int max, const char *s)
     d[*k] = 0;
 }
 
-/* baja url a STASH; devuelve los bytes o -1 (el porque queda en netlog) */
-/* lo que dio el DHCP, para no esperarlo en cada pagina: "ifopen net0;set net0/ip ...;..." */
-static char netcfg[200];
-static void remember_net(void)
+/* pide el banco de la pagina (una vez, al abrir la ventana). 0 = no hay memoria */
+static int net_open(void)
 {
-    char *p = strstr(netlog, "BOSIP "), *f[4];
-    int n = 0, k = 0;
-    if (!p) return;
-    p += 6;
-    while (n < 4) {                               /* ip mascara puerta dns */
-        while (*p == ' ') p++;
-        if (!*p || *p == '\n') break;
-        f[n++] = p;
-        while (*p && *p != ' ' && *p != '\n') p++;
-        if (*p == ' ') *p++ = 0; else if (*p == '\n') { *p = 0; break; }
-    }
-    if (n < 2 || !strchr(f[0], '.')) return;
-    netcfg[0] = 0;
-    cat(netcfg, &k, sizeof netcfg, "ifopen net0;set net0/ip ");
-    cat(netcfg, &k, sizeof netcfg, f[0]);
-    cat(netcfg, &k, sizeof netcfg, ";set net0/netmask ");
-    cat(netcfg, &k, sizeof netcfg, f[1]);
-    if (n > 2 && strchr(f[2], '.')) { cat(netcfg, &k, sizeof netcfg, ";set net0/gateway "); cat(netcfg, &k, sizeof netcfg, f[2]); }
-    if (n > 3 && strchr(f[3], '.')) { cat(netcfg, &k, sizeof netcfg, ";set dns "); cat(netcfg, &k, sizeof netcfg, f[3]); }
+    if (pagebuf)
+        return 1;
+    if (!K->ram)
+        return 0;
+    pagebank = K->ram(RAM_ALLOC, 0, 1, "COSMOS");
+    if (!pagebank)
+        return 0;
+    pagebuf = (u8 *)(unsigned long)pagebank;
+    return 1;
 }
 
-static long net_fetch2(const char *url, int retry)
+/* al cerrar la ventana: que BN apague la tarjeta (si no, sigue escribiendo por DMA) y devolver el banco */
+static void net_close(void)
 {
-    struct mbox *m = (struct mbox *)(unsigned long)MBOX;
-    char enc[URLMAX * 3], part[128];
-    int k = 0, i, j, np = 0;
-    const char *hx = "0123456789ABCDEF";
-    /* sin #fragmento; lo que iPXE no se traga va como %XX */
-    for (i = 0; url[i] && url[i] != '#' && k < (int)sizeof enc - 4; i++) {
-        unsigned char c = (unsigned char)url[i];
-        if (c <= ' ' || c >= 127 || c == ';' || c == '$' || c == '"' || c == '\'' || c == '\\' || c == '{' || c == '}') {
-            enc[k++] = '%'; enc[k++] = hx[c >> 4]; enc[k++] = hx[c & 15];
-        } else
-            enc[k++] = (char)c;
+    if (nraw_nicbank) {
+        struct bnraw r;
+        memset(&r, 0, sizeof r);
+        r.magic = BNRAW_MAGIC;
+        r.size = sizeof r;
+        r.nicbank = nraw_nicbank;
+        snprintf((char *)K->args, 150, "@bnm raw-close 0x%lx", (unsigned long)&r);
+        K->exec("BN.APP");
+        sse_on();
+        nraw_nicbank = 0;
     }
-    enc[k] = 0;
-    k = 0;
-    netcmd[0] = 0;
-    /* la primera vez dhcp (y se anota lo que dio); las siguientes, esa misma configuracion sin esperar al DHCP */
-    if (netcfg[0])
-        cat(netcmd, &k, sizeof netcmd, netcfg);
-    else
-        cat(netcmd, &k, sizeof netcmd, "dhcp;echo BOSIP ${net0/ip} ${net0/netmask} ${net0/gateway} ${dns}");
-    for (i = 0; enc[i]; ) {                   /* la URL en trozos de 100 letras: set u0 ...;set u1 ... */
-        char nm[24];
-        int pl = 0;
-        for (j = 0; j < 100 && enc[i]; j++)
-            part[pl++] = enc[i++];
-        part[pl] = 0;
-        snprintf(nm, sizeof nm, ";set u%d ", np++);
-        cat(netcmd, &k, sizeof netcmd, nm);
-        cat(netcmd, &k, sizeof netcmd, part);
+    nraw_ip = 0;
+    nraw_gwmac_ok = 0;
+    if (pagebank && K->ram) {
+        K->ram(RAM_FREE, pagebank, 0, 0);
+        pagebank = 0;
+        pagebuf = 0;
     }
-    cat(netcmd, &k, sizeof netcmd, ";imgfetch -n cosmospage ");
-    for (i = 0; i < np; i++) {
-        char nm[16];
-        snprintf(nm, sizeof nm, "${u%d}", i);
-        cat(netcmd, &k, sizeof netcmd, nm);
-    }
-    cat(netcmd, &k, sizeof netcmd, ";bosstash cosmospage app");
-    m->magic = 0; m->app_len = 0;
-    nlog = 0; netlog[0] = 0;
-    if (net_run(netcmd) < 0) {
-        net_print("No encuentro NET.BIN en la particion FAT (usa pc-basic-doom.img o super-basicos.img).\n");
-        return -1;
-    }
-    if (m->magic != MBOX_MAGIC || m->app_len == 0) {
-        if (netcfg[0] && !retry) {                /* la red cambio? otra vez con dhcp */
-            netcfg[0] = 0;
-            return net_fetch2(url, 1);
-        }
-        return -1;
-    }
-    if (!netcfg[0])
-        remember_net();
-    return (long)m->app_len;
 }
 
-static long net_fetch(const char *url) { return net_fetch2(url, 0); }
+/* baja url al banco de COSMOS; devuelve los bytes del CUERPO o -1 (el porque queda en netlog) */
+static long net_fetch(const char *url)
+{
+    static char u[URLMAX + 1];
+    struct bnraw r;
+    int exec, i;
+
+    if (!net_open()) {
+        net_print("COSMOS: no hay un banco de RAM libre para la pagina (cierra alguna ventana).\n");
+        return -1;
+    }
+    for (i = 0; url[i] && url[i] != '#' && i < URLMAX; i++)    /* el #fragmento no se manda */
+        u[i] = url[i];
+    u[i] = 0;
+
+    memset(&r, 0, sizeof r);
+    r.magic = BNRAW_MAGIC;
+    r.size = sizeof r;
+    r.method = (unsigned long long)(unsigned long)"GET";
+    r.url = (unsigned long long)(unsigned long)u;
+    r.buf = (unsigned long long)(unsigned long)pagebuf;
+    r.cap = PAGE_MAX - 1;
+    r.ip = nraw_ip; r.mask = nraw_mask; r.gw = nraw_gw; r.dns = nraw_dns;
+    memcpy(r.gwmac, nraw_gwmac, 6);
+    r.gwmac_ok = nraw_gwmac_ok;
+    r.nicbank = nraw_nicbank;
+
+    snprintf((char *)K->args, 150, "@bnm raw 0x%lx", (unsigned long)&r);
+    exec = K->exec("BN.APP");
+    sse_on();                                     /* BN y iPXE apagan CR4.OSFXSR */
+
+    if (r.ip) { nraw_ip = r.ip; nraw_mask = r.mask; nraw_gw = r.gw; nraw_dns = r.dns; }
+    nraw_gwmac_ok = r.gwmac_ok;
+    if (r.gwmac_ok)
+        memcpy(nraw_gwmac, r.gwmac, 6);
+    nraw_nicbank = r.nicbank;
+
+    if (exec < 0) {
+        net_print("No encuentro BN.APP: la imagen esta incompleta (usa super-basicos.img).\n");
+        return -1;
+    }
+    if ((r.err != BNRAW_OK && r.err != BNRAW_SMALL) || r.len == 0) {
+        nraw_ip = 0;                              /* que la siguiente repita el DHCP y el ARP */
+        nraw_gwmac_ok = 0;
+        net_print(r.err == BNRAW_NONIC  ? "BN: no hay tarjeta de red e1000, y iPXE de reserva tampoco pudo.\n" :
+                  r.err == BNRAW_NODHCP ? "BN: sin DHCP. Revisa el cable o la red.\n" :
+                                          "BN: no se pudo bajar la pagina (ni con iPXE de reserva).\n");
+        return -1;
+    }
+    if (r.err == BNRAW_SMALL)
+        net_print("La pagina no cabe entera en 32 MB: se corto.\n");
+    if (r.status >= 400) {
+        char msg[48];
+        snprintf(msg, sizeof msg, "El servidor contesto %d.\n", r.status);
+        net_print(msg);
+    }
+    if (r.hdrlen) {                               /* el motor quiere el cuerpo, sin las cabeceras HTTP */
+        memmove(pagebuf, pagebuf + r.hdrlen, (size_t)(r.len - r.hdrlen));
+        r.len -= r.hdrlen;
+    }
+    return (long)r.len;
+}
 
 static int is_drive_path(const char *u)
 {
@@ -778,8 +739,8 @@ static const char home_html[] =
     "<b>\xe2\x86\x91 \xe2\x86\x93</b> desplazar &middot; <b>Espacio</b> p\xc3\xa1gina siguiente &middot; "
     "<b>\xe2\x86\x90</b> o <b>Retroceso</b> atr\xc3\xa1s &middot; <b>\xe2\x86\x92</b> adelante</p>"
     "<p>Tambi\xc3\xa9n abre archivos del disco: <b>HD0.1:PAGINA.HTM</b></p>"
-    "<p style=\"color:#959595\">Sin JavaScript ni im\xc3\xa1genes en esta versi\xc3\xb3n. La red usa NET.BIN (iPXE): "
-    "hace falta la imagen con partici\xc3\xb3n FAT (pc-basic-doom.img o super-basicos.img) y una tarjeta de red.</p>"
+    "<p style=\"color:#959595\">Sin JavaScript ni im\xc3\xa1genes en esta versi\xc3\xb3n. La red va por BN (BOS NET), "
+    "con iPXE de reserva: hace falta una tarjeta de red e1000 y la imagen completa (super-basicos.img).</p>"
     "</body></html>";
 
 /* escapa texto para meterlo en una pagina */
@@ -891,7 +852,7 @@ static void error_page(const char *url, const char *why)
     cat(e, &k, sizeof e, "</p>");
     if (nlog) {
         from = nlog > 1500 ? nlog - 1500 : 0;
-        cat(e, &k, sizeof e, "<h2>Lo que dijo iPXE</h2><pre style=\"color:#b8c76f\">");
+        cat(e, &k, sizeof e, "<h2>Lo que dijo la red</h2><pre style=\"color:#b8c76f\">");
         put_esc(e, &k, sizeof e, netlog + from, nlog - from);
         cat(e, &k, sizeof e, "</pre>");
     }
@@ -923,14 +884,15 @@ static int is_bvc(const char *u)
     return n > 4 && !strncasecmp(u + n - 4, ".bvc", 4);
 }
 
-/* los videos no se abren como pagina: se bajan a 0x9000000 y PLAY los reproduce a pantalla completa (modo MEM:) */
+/* los videos no se abren como pagina: se bajan al banco de COSMOS y PLAY los reproduce a pantalla completa
+ * (modo MEM:, al que ahora se le pasa tambien la direccion: "MEM:bytes@direccion") */
 static void play_video(const char *u)
 {
     long n;
-    const unsigned char *v = (const unsigned char *)(unsigned long)STASH;
+    const unsigned char *v = (const unsigned char *)pagebuf;
     if (is_drive_path(u)) {
         unsigned total = 0;
-        int r = kread(u, (char *)(unsigned long)STASH, (int)STASH_MAX, &total);
+        int r = net_open() ? kread(u, (char *)pagebuf, (int)PAGE_MAX, &total) : -1;
         n = (r > 0 && (unsigned)r == total) ? r : -1;
     } else {
         scopy(status, "Bajando el video...", sizeof status);
@@ -942,7 +904,7 @@ static void play_video(const char *u)
         redraw_status();
         return;
     }
-    snprintf((char *)K->args, 160, "MEM:%ld", n);
+    snprintf((char *)K->args, 160, "MEM:%ld@%lx", n, (unsigned long)pagebuf);
     snprintf(status, sizeof status, "Video: %ld KB (Espacio = pausa, ESC = salir)", n / 1024);
     redraw_status();
     Wc->launch("PLAY.APP");                     /* el escritorio lo corre a pantalla completa y luego repinta todo */
@@ -1035,16 +997,16 @@ static void save_media(const char *u)
     clean_part(u + a, (int)(dot - a), stem, 32);
     clean_part(u + dot + 1, dot < n ? (int)(n - dot - 1) : 0, ext, 4);
     if (dot >= n || !media_ext(ext))
-        strcpy(ext, sniff_ext((const unsigned char *)(unsigned long)STASH, got));
+        strcpy(ext, sniff_ext((const unsigned char *)pagebuf, got));
     snprintf(lname, sizeof lname, "%s.%s", stem, ext);
     snprintf(sname, sizeof sname, "%.8s.%.3s", stem, ext);
     snprintf(status, sizeof status, "Guardando %s (%ld KB) en el disco...", lname, got / 1024);
     redraw_status();
-    r = cm_save(K, "VIDEOS     ", lname, (const void *)(unsigned long)STASH, (unsigned)got, where);
+    r = cm_save(K, "VIDEOS     ", lname, (const void *)pagebuf, (unsigned)got, where);
     if (r == 1) {                            /* disco FAT: nombre corto 8.3, con la extension intacta */
         sse_on();
         name = sname;
-        r = cm_save(K, "VIDEOS     ", sname, (const void *)(unsigned long)STASH, (unsigned)got, where);
+        r = cm_save(K, "VIDEOS     ", sname, (const void *)pagebuf, (unsigned)got, where);
     }
     sse_on();
     if (r == 100)
@@ -1092,22 +1054,21 @@ static void do_load(void)
         set_page(home_html, (long)sizeof home_html - 1, "cosmos:home");
     } else if (is_drive_path(u)) {
         unsigned total = 0;
-        int r = kread(u, (char *)(unsigned long)STASH, (int)STASH_MAX, &total);
+        int r = net_open() ? kread(u, (char *)pagebuf, (int)PAGE_MAX, &total) : -1;
         nlog = 0;
         if (r < 0)
             error_page(u, "No existe ese archivo (o la unidad)."), failed = 1;
         else
-            set_page((const char *)(unsigned long)STASH, r, u), n = r;
+            set_page((const char *)pagebuf, r, u), n = r;
     } else {
         unsigned tn = K->ms();
         n = net_fetch(u);
         net_ms = K->ms() - tn;
         if (n < 0)
-            error_page(u, "No se pudo bajar. Revisa la direcci\xc3\xb3n, el cable de red y que la p\xc3\xa1gina exista "
-                          "(iPXE no muestra p\xc3\xa1ginas de error 404/500)."), failed = 1;
+            error_page(u, "No se pudo bajar. Revisa la direcci\xc3\xb3n, el cable de red y que la p\xc3\xa1gina exista."), failed = 1;
         else {
             unsigned tp = K->ms();
-            set_page((const char *)(unsigned long)STASH, n, u);
+            set_page((const char *)pagebuf, n, u);
             page_ms = K->ms() - tp;
         }
     }
@@ -1528,6 +1489,7 @@ static __attribute__((noinline)) void do_start(struct wctx *c)
     closed = 0;
     PIX = c->pix; STR = c->stride; WW = c->w; WH = c->h;
     noclip();
+    net_open();                                  /* el banco de la pagina: lo usan la red y los archivos locales */
     if (hpos < 0)
         navigate("cosmos:home", 1);
     else
@@ -1682,7 +1644,7 @@ static __attribute__((noinline)) void do_resize(struct wctx *c)
     redraw();
 }
 
-static void do_stop(struct wctx *c) { (void)c; closed = 1; Wc = 0; }
+static void do_stop(struct wctx *c) { (void)c; closed = 1; Wc = 0; net_close(); }
 
 /* envoltorios: SSE encendido antes de entrar al motor (sin instrucciones SSE aqui) */
 static void w_start(struct wctx *c) { sse_on(); do_start(c); }

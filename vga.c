@@ -516,7 +516,7 @@ void vga_splash(int pct, const char *msg)
     int W = (int)scr_w, H = (int)scr_h;
     int bs = H / 500 < 1 ? 1 : H / 500, ts = H / 190 < 2 ? 2 : H / 190, tw, ccols;
     const char *credits =
-        "BASIC OS - Cosmos. GPLv2 or later, BOS es una recreacion de el sistema de las C64 que por puro accidente "
+        "BASIC OS - Cosmos. Software libre con licencia GPL (ver LICENSES.md), BOS es una recreacion de el sistema de las C64 que por puro accidente "
         "termino siendo esto, agradecemos a: \"Nomura\" - El primer seguidor del proyecto en la comunidad de fcuba.net, "
         "\"Carlos J.\" Creador del proyecto, y al equipo de GNU Public License (GPL) por la licencia del sistema. Muchas Gracias";
     int ptop;

@@ -156,7 +156,8 @@ static int host_eq(const char *pat, int pl, const char *host)
     }
     for (i = 0; i < pl; i++) {
         char a = pat[i], b = host[i];
-        if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32;
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
         if (!b || a != b) return 0;
     }
     return host[pl] == 0;

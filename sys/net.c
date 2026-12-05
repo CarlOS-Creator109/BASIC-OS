@@ -54,7 +54,7 @@ int mod_main(const struct kapi *K)
         K->print("NET.BIN esta danado o no es de esta version\n");
         return 1;
     }
-    for (u8 *p = (u8 *)(NET_BASE + (unsigned)n); p < (u8 *)h->end; p++)
+    for (u8 *p = (u8 *)(unsigned long)(NET_BASE + (unsigned)n); p < (u8 *)(unsigned long)h->end; p++)
         *p = 0;
     b.poll = K->poll;
     b.print = K->print;

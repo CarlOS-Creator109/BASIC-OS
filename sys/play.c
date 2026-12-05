@@ -20,7 +20,8 @@
  *
  * Uso:  PLAY "VIDEO.BVC"   (o  EXEC "PLAY.APP"  para VIDEO.BVC).  Espacio = pausa, ESC = salir.
  * Memoria: copia de pantalla 0x6000000, tablas 0x8000000, el archivo entero desde 0x8800000.
- * Desde COSMOS (videos del hub): K->args = "MEM:bytes" y el video ya esta en 0x9000000 (lo dejo iPXE). En ese modo las tablas
+ * Desde COSMOS (videos del hub): K->args = "MEM:bytes@direccion" y el video ya esta ahi (en el banco de COSMOS;
+ * sin "@direccion" se usa 0x9000000, como en las imagenes de antes). En ese modo las tablas
  * van a 0xB400000 para no pisar el monticulo de COSMOS (0x7400000-0x8F00000), que sigue abierto en su ventana.
  */
 #include "kapi.h"
@@ -304,15 +305,33 @@ int mod_main(const struct kapi *api)
     name = (K->args && K->args[0]) ? K->args : "VIDEO.BVC";
     if (name[0] == 'M' && name[1] == 'E' && name[2] == 'M' && name[3] == ':') {
         const char *q = name + 4;
+        unsigned long membuf = MEMBUF;
         while (*q >= '0' && *q <= '9')
             size = size * 10 + (u32)(*q++ - '0');
+        if (*q == '@') {                /* "MEM:bytes@direccion": el que llama dice DONDE esta el video (su banco).
+                                         * Sin la direccion se usa MEMBUF, como en las imagenes de antes. */
+            unsigned long v = 0;
+            for (q++; ; q++) {
+                int d = *q >= '0' && *q <= '9' ? *q - '0' :
+                        *q >= 'a' && *q <= 'f' ? *q - 'a' + 10 :
+                        *q >= 'A' && *q <= 'F' ? *q - 'A' + 10 : -1;
+                if (d < 0) break;
+                v = v * 16 + (unsigned long)d;
+            }
+            if (v)
+                membuf = v;
+        }
         ((char *)K->args)[0] = 0;       /* que un PLAY posterior no lo herede */
         if (ram_end() < MEMTBL + 0x700000u) {
             K->print("PLAY: NO HAY RAM SUFICIENTE (usa -m 256 o mas)\n");
             return 1;
         }
+        if (ram_end() < (u64)membuf + size) {
+            K->print("PLAY: EL VIDEO NO ESTA EN RAM VALIDA\n");
+            return 1;
+        }
         mem = 1;
-        base = (const u8 *)(unsigned long)MEMBUF;
+        base = (const u8 *)membuf;
         tbase = MEMTBL;
         rc = 0;
         t_load = 0;

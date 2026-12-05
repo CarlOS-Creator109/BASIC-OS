@@ -10,7 +10,11 @@
 #include <termios.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <errno.h>
 
+/* El kernel (syscall 401) guarda la clave hasheada con una sal y lleva su PROPIO contador de fallos: a partir
+ * del tercero seguido no vuelve a mirar la clave hasta que pase el castigo, y contesta EAGAIN. Estos 3 intentos
+ * de aqui son solo para que el aviso se vea bien: el limite de verdad ya no depende de este programa. */
 static int ask(void)
 {
     struct termios o, r;
@@ -28,7 +32,12 @@ static int ask(void)
         fputs("\n", stdout);
         n = (int)strlen(pw);
         while (n && (pw[n - 1] == '\n' || pw[n - 1] == '\r')) pw[--n] = 0;
+        errno = 0;
         if (syscall(401, pw) == 0) return 0;
+        if (errno == EAGAIN) {                  /* el kernel esta castigando: no sirve seguir probando */
+            puts("sudo: demasiados intentos seguidos; espera unos segundos.");
+            return 1;
+        }
         if (t < 2) puts("Lo siento, intentalo otra vez.");
     }
     puts("sudo: 3 intentos de contrasena incorrectos");

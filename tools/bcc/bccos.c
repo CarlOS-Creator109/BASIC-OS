@@ -28,10 +28,6 @@ static void plat_msg(const char *s);
 #define OUT_ADDR   0xAF00000ul
 #define OUT_MAX    0x100000
 #define NEED_RAM   0xB300000ull
-#define FW_FAT     0xB200000u
-#define FW_ROOT    0xB220000u
-#define FW_BUF     0xB230000u
-#define FW_SCR     0xB240000u
 #include "sys/fatw.h"
 
 struct bootinfo { u32 magic; u16 w, h, pitch; u8 bpp, gfx; u32 fb; u8 rs, rp, gs, gp, bs, bp; u16 e820n; u16 extkb; } __attribute__((packed));

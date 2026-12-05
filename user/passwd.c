@@ -1,4 +1,5 @@
-/* passwd - cambia la clave de sudo (hay que ser root: sudo passwd) */
+/* passwd - cambia la clave de sudo (hay que ser root: sudo passwd).
+ * El kernel la guarda HASHEADA con una sal nueva en HD0.1:/ETC/SUDO.PW: el archivo ya no lleva la clave. */
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -23,6 +24,6 @@ int main(void)
     if (strcmp(a, b)) { puts("passwd: no coinciden; no se cambio nada"); return 1; }
     if (!a[0]) { puts("passwd: vacia no"); return 1; }
     if (syscall(403, a)) { puts("passwd: no pude guardarla"); return 1; }
-    puts("passwd: contrasena cambiada (HD0.1:/ETC/SUDO.PW, solo root la puede leer)");
+    puts("passwd: contrasena cambiada (se guarda hasheada con sal en HD0.1:/ETC/SUDO.PW)");
     return 0;
 }

@@ -16,6 +16,36 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public 
 ```
 
 "o posterior" es a proposito: asi tu codigo se puede combinar con codigo GPL-3.0 (como los formantes de espeak-ng de `SAY.APP`).
+
+**Lo que declara cada archivo hoy.** La mayoria del codigo propio dice GPL-2.0-or-later, pero estos archivos,
+tambien propios, llevan GPL-3.0-or-later en su cabecera:
+
+```
+version.h  bfs.h  bfs.c  ext4.c  sys/say.c
+tools/mkbfs.c  tools/mkbvc.c  tools/bvcplay.c
+tools/bas2bin/{b2b.c,b2b.h,main.c,rt_native.c,rt_pack.c}
+tools/cosmos/{cosmosmm.c,cmsave.c,libc.c}
+```
+
+De esos, `sys/say.c` tiene motivo (los formantes de espeak-ng, ver la tabla de abajo). Los demas no documentan
+ninguno. La consecuencia practica es que la **imagen combinada** (que lleva `bfs.c` y `version.h` dentro del
+kernel) queda bajo GPL-3.0-or-later, no bajo GPL-2.0-or-later: GPL-2.0-or-later + GPL-3.0-or-later se combinan
+como GPL-3.0-or-later. Dos salidas, las dos validas, y es decision del autor:
+
+- **Dejarlo asi** y decir en el README que el sistema se distribuye bajo GPL-3.0-or-later, salvo los
+  componentes de terceros de la tabla.
+- **Poner GPL-2.0-or-later** en esos archivos (menos `sys/say.c`), que es la licencia que este documento declara
+  para el proyecto. Como son codigo propio, el autor puede hacerlo:
+
+  ```
+  sed -i "s/GPL-3\.0-or-later/GPL-2.0-or-later/" version.h bfs.h bfs.c ext4.c \
+      tools/mkbfs.c tools/mkbvc.c tools/bvcplay.c tools/bas2bin/*.c tools/bas2bin/*.h \
+      tools/cosmos/cosmosmm.c tools/cosmos/cmsave.c tools/cosmos/libc.c
+  ```
+
+Lo que **no** conviene es que el documento diga una cosa y los archivos otra, que es como estaba.
+Nota aparte: `tools/net/overlay/include/mii.h` es GPL-2.0-only (viene de Linux) y su propia cabecera ya avisa
+que es incompatible con GPLv3; eso solo afecta a `NET.BIN`, que se distribuye aparte.
 Los programas que la gente sube al hub (`store/`, `liberty/`) son de sus autores y llevan la licencia que ellos pongan.
 
 ## Componentes de terceros

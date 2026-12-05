@@ -1770,7 +1770,8 @@ static void st_help(void)
     puts_("SOUND KICK|SNARE,HZ,MS  HIHAT,MS  OFF\n");
     puts_("SOUND DRUMKIT,HZ,KIT(0-3),MS  SNDWAIT\n");
     puts_("CDTOC CDPLAY [N] CDSTOP CDEJECT CDSTAT\n");
-    puts_("DESKTOP  YAAI  BASHTERM  TINYCORE  NET  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  RUN3 \"X.ELF\"  NPA  LOAD \"\" = PONG\n");
+    puts_("DESKTOP  YAAI  BASHTERM  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  RUN3 \"X.ELF\"  NPA  LOAD \"\" = PONG\n");
+    puts_("RED: BN = LA PILA PROPIA  BNM = BN Y, SI NO, IPXE DE RESERVA  NET = CONSOLA DE IPXE (DIAGNOSTICO)\n");
     puts_("LOCATE COL,ROW  (TEXT CURSOR)\n");
     puts_("UNIX = LS CAT RM CLEAR MAN... (ATAJOS PARA LINUX)\n");
     puts_("PCI = LIST PCI DEVICES\n");
@@ -1844,7 +1845,7 @@ static void st_unix_table(void)
     puts_("./PROG.BAS        LOAD \"HD0.1:PROG.BAS\" Y LUEGO RUN\n");
     puts_("LSBLK / DF        DRIVES\n");
     puts_("LSPCI             PCI\n");
-    puts_("CP MV MKDIR CD    TODAVIA NO: USA BASHTERM (BASH DE VERDAD)\n");
+    puts_("CD                TODAVIA NO: LA RUTA VA COMPLETA, O USA BASHTERM\n");
 }
 
 static void exec_statement(void)

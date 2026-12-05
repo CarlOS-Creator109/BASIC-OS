@@ -79,9 +79,27 @@ entry.o: entry.asm thunk.bin
 KOS      := basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
 
-# SUDO: el mismo basic.c en ring 3 (musl). Si no hay musl-gcc se usa el BASIC3.ELF que ya viene en user/bin
+# ---- programas de anillo 3 (user/*.c -> user/bin/NOMBRE.ELF) --------------------------------------
+# Se compilan con musl (paquete 'musl' en Arch: da musl-gcc). Los .ELF van EN EL REPO, asi que quien no
+# tenga musl-gcc puede armar la imagen igual con los que ya estan. Antes no habia regla para ninguno menos
+# BASIC3: al cambiar user/sudo.c el SUDO.ELF de la imagen seguia siendo el viejo sin que nada avisara.
+# 'make user' los rehace todos; cada uno se rehace solo si su .c es mas nuevo.
+MUSL := musl-gcc
+MUSLFLAGS := -static-pie -Os -I. -w
+
 user/bin/BASIC3.ELF: user/basic3.c basic.c basic.h store.c store.h fs.h
-	-command -v musl-gcc > /dev/null && musl-gcc -static-pie -Os -I. -w user/basic3.c basic.c store.c -o $@
+	-command -v $(MUSL) > /dev/null && $(MUSL) $(MUSLFLAGS) user/basic3.c basic.c store.c -o $@
+
+define UPROG
+user/bin/$(shell echo $(1) | tr a-z A-Z).ELF: user/$(1).c
+	-command -v $(MUSL) > /dev/null && $(MUSL) $(MUSLFLAGS) user/$(1).c -o $$@
+endef
+UPROGS := $(filter-out basic3,$(basename $(notdir $(wildcard user/*.c))))
+$(foreach p,$(UPROGS),$(eval $(call UPROG,$(p))))
+
+user: user/bin/BASIC3.ELF $(foreach p,$(UPROGS),user/bin/$(shell echo $(p) | tr a-z A-Z).ELF)
+	@command -v $(MUSL) > /dev/null || echo "OJO: no hay musl-gcc (pacman -S musl): se usan los .ELF del repo"
+.PHONY: user
 
 # basic.o cambio de banderas (-Os) y store/sys de layout: que se rehagan si cambia el Makefile
 basic.o store.o sys.o: Makefile
@@ -328,6 +346,13 @@ tools/mkbfs: tools/mkbfs.c bfs.c bfs.h
 	cc -O2 -Wall -I. -DBFS_HOST -o $@ tools/mkbfs.c bfs.c
 tools/bfstest: tools/bfstest.c bfs.c bfs.h
 	cc -O2 -Wall -I. -DBFS_HOST -o $@ tools/bfstest.c bfs.c
+# prueba de la clave de sudo en Linux, con el mismo pw.h que usa el kernel
+tools/pwtest: tools/pwtest.c pw.h sha256.h
+	cc -O2 -Wall -Wextra -I. -o $@ $<
+pw-test: tools/pwtest
+	./tools/pwtest
+.PHONY: pw-test
+
 bfs-test: tools/bfstest
 	for s in 1 2 3; do tools/bfstest $$s || exit 1; done
 

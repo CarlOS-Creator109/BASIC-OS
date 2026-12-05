@@ -252,7 +252,9 @@ static int der_rs(const u8 *sig, int sl, u8 r[32], u8 s[32])
     int rl, sll, i, p = 0;
     if (sl < 8 || sig[0] != 0x30) return -1;
     p = 2; if (sig[1] & 0x80) p = 2 + (sig[1] & 0x7F);
-    if (sig[p] != 0x02) return -1; rl = sig[p + 1]; const u8 *rp = sig + p + 2;
+    if (sig[p] != 0x02) return -1;
+    rl = sig[p + 1];
+    const u8 *rp = sig + p + 2;
     p = p + 2 + rl; if (sig[p] != 0x02) return -1; sll = sig[p + 1]; const u8 *sp = sig + p + 2;
     while (rl > 32 && *rp == 0) { rp++; rl--; } while (sll > 32 && *sp == 0) { sp++; sll--; }
     if (rl > 32 || sll > 32) return -1;

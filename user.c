@@ -22,6 +22,8 @@
 
 #ifdef __x86_64__
 
+#include "sha256.h"                             /* para pw.h: la clave de sudo (el anillo 3 es solo de 64 bits) */
+
 #define UBASE     0x8000000000ull               /* segunda entrada de la PML4 */
 #define UTOP      0x10000000000ull
 #define UEXE      0x8000400000ull               /* donde cae un ELF PIE */
@@ -784,6 +786,8 @@ static int sys_path(const char *sp)             /* 1 = es del sistema */
     return (n == 3 && (up_eq(p, "BIN", 3) || up_eq(p, "SYS", 3) || up_eq(p, "ETC", 3))) || (n == 4 && up_eq(p, "APPS", 4));
 }
 static int may_write(const char *sp) { return !cur->uid || !sys_path(sp); }
+#include "pw.h"
+
 static int secret_path(const char *sp)          /* la clave de sudo: ni leerla sin ser root */
 {
     int l = (int)strlen(sp);
@@ -1325,29 +1329,44 @@ long sys_handler(struct sregs *r)
         save_sregs(cur, r, r->rcx - 2, r->rax);
         user_back(1);
     }
-    case 401: {                                 /* propio: sudo(clave) -> 0 y el proceso pasa a ser root */
-        char pw[64], ok[64];
-        unsigned tot = 0;
-        int n, i;
+    case 401: {                                 /* propio: sudo(clave) -> 0 y el proceso pasa a ser root
+                                                 *   -13 = clave equivocada,  -11 = demasiados intentos, espera */
+        char pw[64], salt[33], hash[65], plano[64], mio[65];
+        int kind, bien = 0;
+        if (irq_ticks < pw_until) { res = -11; break; }                /* castigo: ni se mira la clave */
         if (ustr(a, pw, sizeof pw)) { res = -E_FAULT; break; }
-        n = fs_read("HD0.1:/ETC/SUDO.PW", ok, sizeof ok - 1, &tot);
-        if (n < 0) { memcpy(ok, "bos", 4); n = 3; }                    /* sin archivo: la de fabrica, "bos" */
-        while (n > 0 && (ok[n - 1] == '\n' || ok[n - 1] == '\r' || ok[n - 1] == ' ')) n--;
-        ok[n] = 0;
-        for (i = 0; pw[i] && pw[i] == ok[i]; i++) ;
-        if (pw[i] || ok[i]) { res = -13; break; }
+        salt[0] = hash[0] = plano[0] = 0;
+        kind = pw_load(salt, hash, plano);
+        if (kind == 1) {                                               /* formato nuevo: comparar hashes */
+            pw_hash(salt, pw, mio);
+            bien = pw_same(mio, hash, 64);
+        } else {                                                       /* texto plano (archivo viejo) o de fabrica */
+            const char *esperada = kind == 0 ? plano : "bos";
+            int i;
+            for (i = 0; pw[i] && pw[i] == esperada[i]; i++) ;
+            bien = !pw[i] && !esperada[i];
+        }
+        if (!bien) {
+            if (pw_fails < 20) pw_fails++;
+            if (pw_fails >= 3)                                         /* 1s, 2s, 3s... hasta 30s */
+                pw_until = irq_ticks + (u64)1000 * (pw_fails - 2 > 30 ? 30 : pw_fails - 2);
+            res = -13;
+            break;
+        }
+        pw_fails = 0;
+        pw_until = 0;
         cur->uid = 0;
+        if (kind != 1)                                                 /* era texto plano: pasarlo a hash ya */
+            pw_store(pw);
         res = 0;
         break;
     }
     case 403: {                                 /* propio: cambiar la clave de sudo (solo root) */
         char pw[64];
-        int l;
         if (cur->uid) { res = -1; break; }
         if (ustr(a, pw, sizeof pw)) { res = -E_FAULT; break; }
-        l = (int)strlen(pw);
-        fs_mkdir("HD0.1:/ETC");
-        res = fs_write("HD0.1:/ETC/SUDO.PW", pw, (unsigned)l) ? -5 : 0;
+        if (!pw[0]) { res = -1; break; }
+        res = pw_store(pw);                     /* se guarda hasheada con una sal nueva */
         break;
     }
     case 402: {                                 /* propio: bajar(url, buf, cap, *status) por BN -> bytes del cuerpo */
