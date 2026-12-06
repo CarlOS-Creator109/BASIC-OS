@@ -20,6 +20,20 @@
 void plat_putc(char c)                    { vga_putc(c); }
 int  plat_col(void)                       { return vga_col(); }
 void plat_clear(void)                     { vga_clear(); bmg_api(8, 0, 0, 0, 0); }
+
+int plat_tema(int n, char *nombre, int max)
+{
+    const char *s;
+    int i;
+    if (n >= 0 && vga_tema(n) < 0)
+        return -1;
+    s = vga_tema_nombre(vga_tema_n());
+    for (i = 0; i < max - 1 && s[i]; i++)
+        nombre[i] = s[i];
+    if (max > 0)
+        nombre[i] = 0;
+    return vga_temas();
+}
 int  plat_bmg(int op, int a, int b, int c, const char *s) { return bmg_api(op, a, b, c, s); }
 int  plat_keydown(int code)               { return kbd_held(code); }
 
@@ -256,7 +270,7 @@ static void api_basic_run(const char *line)
     if (basic_exec_line(buf)) {
         if (vga_col())
             vga_putc('\n');
-        vga_puts("READY.\n");
+        basic_prompt();
     }
     basic_running--;
 }
@@ -371,6 +385,19 @@ int plat_ring3(void)
 }
 
 int plat_ring_state(void) { return user_suspended(); }   /* 0 = no hay sesion, 1 = la hay en pausa */
+
+void plat_run3_inline(void) { user_inline(1); }
+
+int plat_capa(int op, int r, int c, int g)
+{
+    switch (op) {
+    case 0: return vga_capa(0);
+    case 1: return vga_capa(1);
+    case 2: return vga_capa_put(r, c, (unsigned)g, vga_get_fg(), vga_get_bg());
+    case 3: vga_capa_limpia(); return 0;
+    }
+    return -1;
+}
 
 int plat_run3(const char *spec, const char *args)
 {
@@ -609,11 +636,19 @@ static void keyb_boot(void)
     if (cfg_mw && vgpu_present())                       /* resolucion guardada con MONITOR (virtio-gpu) */
         moved = monitor_apply(cfg_mw, cfg_mh) == 0;
     if (moved && !cfg_font) {
-        vga_puts("\n" SYSNAME " " PCB_VERSION " (" BITS_STR ")\n\n");
+        vga_puts("\n");
+        vga_fuente(1);                      /* el nombre del sistema, con la fuente del logo */
+        vga_puts(SYSNAME);
+        vga_fuente(0);
+        vga_puts(" " PCB_VERSION " (" BITS_STR ")\n\n");
         sysinfo_print();
     }
     if (cfg_font && vga_set_scale(cfg_font) > 0) {      /* letra guardada con LETRA: se repinta lo de arriba */
-        vga_puts("\n" SYSNAME " " PCB_VERSION " (" BITS_STR ")\n\n");
+        vga_puts("\n");
+        vga_fuente(1);                      /* el nombre del sistema, con la fuente del logo */
+        vga_puts(SYSNAME);
+        vga_fuente(0);
+        vga_puts(" " PCB_VERSION " (" BITS_STR ")\n\n");
         sysinfo_print();
     }
     r = keyb_menu(kbd_get_layout(), 8);
@@ -889,14 +924,26 @@ void kmain(void)
     vga_splash(0, "INICIANDO...");
     audio_tune_boot();                      /* suena desde que aparece la B (no bloquea; sin tarjeta de sonido no hace nada) */
     mouse_init();
+    {                                       /* las fuentes viven en /SYS, no dentro del kernel */
+        static char fbuf[20480];
+        unsigned int tot = 0;
+        int n = sys_read("FONT.BIN", fbuf, (int)sizeof fbuf, &tot);
+        if (n > 0)
+            vga_font_set((const u8 *)fbuf, n);
+        /* si falta el archivo no se dice nada: la consola se queda con CP437 y funciona igual */
+    }
     vga_splash(15, "DETECTANDO HARDWARE");
-    vga_puts("\n" SYSNAME " " PCB_VERSION " (" BITS_STR ")\n\n");
+    vga_puts("\n");
+        vga_fuente(1);                      /* el nombre del sistema, con la fuente del logo */
+        vga_puts(SYSNAME);
+        vga_fuente(0);
+        vga_puts(" " PCB_VERSION " (" BITS_STR ")\n\n");
     sysinfo_print();
     vga_splash(45, "CARGANDO BASIC");
     g_vc_tick = vc_service;                 /* F1/F2 entre el BASIC de anillo 0 y el de anillo 3 */
     basic_init();
     vga_splash(100, "LISTO");
-    vga_splash_wait(5000);                  /* que se vea la bandera y se alcancen a leer los mensajes (una tecla la salta) */
+    vga_splash_wait(SPLASH_MS);             /* una tecla la salta; el valor esta en kernel.h */
     vga_splash_end();
     keyb_boot();
 #ifdef BOS_MINI
@@ -909,7 +956,7 @@ void kmain(void)
         if (basic_exec_line(line)) {
             if (vga_col())
                 vga_putc('\n');
-            vga_puts("READY.\n");
+            basic_prompt();
         }
     }
 }

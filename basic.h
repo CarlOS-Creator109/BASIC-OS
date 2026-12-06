@@ -6,12 +6,22 @@
 void basic_init(void);
 int  basic_exec_line(char *line);   /* devuelve 1 si ejecuto un comando directo */
 void basic_banner(void);
+void basic_prompt(void);            /* la ruta y "basic@os READY #:" (dos lineas) */
+const char *basic_cwd(void);        /* carpeta actual, siempre empezando por '/' */
 int  basic_bytes_free(void);
 
 /* Plataforma: la implementa el kernel (kernel.c) o el arnes de pruebas */
 void         plat_putc(char c);
 int          plat_col(void);
 void         plat_clear(void);
+/* temas de color. n >= 0: poner ese tema. n < 0: no cambiar nada.
+ * En los dos casos deja en 'nombre' el del tema que quedo puesto.
+ * Devuelve cuantos temas hay, o -1 si n no vale. */
+int          plat_tema(int n, char *nombre, int max);
+void         plat_run3_inline(void);
+/* Capa de encima de la consola. op: 0 apagar, 1 encender, 2 poner celda (r,c,glifo,tinta),
+ * 3 limpiar. Devuelve 0 si bien, <0 si no se pudo. */
+int          plat_capa(int op, int r, int c, int g);   /* el siguiente plat_run3 escribe en esta consola, sin cambiar de pantalla */
 void         plat_color(int fg, int bg);
 int          plat_readline(char *buf, int max);
 int          plat_break(void);        /* 1 si el usuario pulso ESC */

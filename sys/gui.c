@@ -190,9 +190,9 @@ static void d_text(int x, int y, const char *s, int fg, int bg)
 
 static void d_bevel(int x, int y, int w, int h, int bg, int down)
 {
-    d_rect(x, y, w, h, C_DGREY);
-    d_rect(x, y, w - 1, h - 1, down ? C_GREY : C_WHITE);
-    d_rect(x + 1, y + 1, w - 2, h - 2, down ? C_GREY : C_LGREY);
+    d_rect(x, y, w, h, C_T_SOMBRA);
+    d_rect(x, y, w - 1, h - 1, down ? C_T_SOMBRA : C_T_RESALTE2);
+    d_rect(x + 1, y + 1, w - 2, h - 2, down ? C_T_SOMBRA : C_T_CARA);
     d_rect(x + 2, y + 2, w - 4, h - 4, bg);
 }
 
@@ -504,19 +504,19 @@ static void icons_draw(void)
         icon_pos(i, &x, &y);
         if (x >= cl_x1 || x + ICON_W <= cl_x0 || y >= cl_y1 || y + ICON_H <= cl_y0)
             continue;
-        d_rect(x, y, ICON_W, ICON_H, i == hover_icon ? C_LBLUE : C_BLUE);
-        d_rect(x, y, ICON_W, 1, C_LGREY);
-        d_rect(x, y, 1, ICON_H, C_LGREY);
+        d_rect(x, y, ICON_W, ICON_H, i == hover_icon ? C_T_ACENTO_CL : C_T_ACENTO_OS);
+        d_rect(x, y, ICON_W, 1, C_T_RESALTE);
+        d_rect(x, y, 1, ICON_H, C_T_RESALTE);
         {   /* el icono se dibuja con bloques de 3x3, recortado */
             const struct icon *ic = icon_of(i);
             int bx = x + (ICON_W - 16 * 3) / 2, by = y + 6, a, b;
             if (!ic->ok)
-                d_rect(bx, by, 48, 48, C_GREY);
+                d_rect(bx, by, 48, 48, C_T_CARA);
             else
                 for (b = 0; b < ic->h; b++)
                     for (a = 0; a < ic->w; a++) {
                         u8 v = ic->px[b * ICB_MAX + a];
-                        if (v < 16)
+                        if (v != C_NONE)
                             d_rect(bx + a * 3, by + b * 3, 3, 3, v);
                     }
         }
@@ -524,7 +524,7 @@ static void icons_draw(void)
             int len = 0;
             while (label_of(i)[len])
                 len++;
-            d_text(x + ICON_W / 2 - len * 4, y + 6 + 48 + 6, label_of(i), C_WHITE, hover_icon == i ? C_LBLUE : C_BLUE);
+            d_text(x + ICON_W / 2 - len * 4, y + 6 + 48 + 6, label_of(i), C_WHITE, hover_icon == i ? C_T_ACENTO_CL : C_T_ACENTO_OS);
         }
     }
 }
@@ -564,8 +564,8 @@ static void taskbar_draw(void)
     char t[8], lab[32];
     if (y >= cl_y1)
         return;
-    d_rect(0, y, SW, TBAR, C_LGREY);
-    d_rect(0, y, SW, 1, C_WHITE);
+    d_rect(0, y, SW, TBAR, C_T_CARA);
+    d_rect(0, y, SW, 1, C_T_RESALTE2);
     for (i = 0; i < nz; i++) {
         struct win *w = &wins[zord[i]];
         int n = 0;
@@ -573,8 +573,8 @@ static void taskbar_draw(void)
         lab[n] = 0;
         if (x + TB_BTN_W > tb_bg_x() - 4)
             break;
-        d_bevel(x, y + 2, TB_BTN_W, TBAR - 4, zord[i] == focus_w ? C_GREY : C_LGREY, zord[i] == focus_w);
-        d_text(x + 6, y + 4, lab, C_BLACK, -1);
+        d_bevel(x, y + 2, TB_BTN_W, TBAR - 4, zord[i] == focus_w ? C_T_SOMBRA : C_T_CARA, zord[i] == focus_w);
+        d_text(x + 6, y + 4, lab, C_T_TEXTO, -1);
         x += TB_BTN_W + 4;
     }
     {
@@ -583,13 +583,13 @@ static void taskbar_draw(void)
         while (bgname[bgmode][k] && n < 30)
             s[n++] = bgname[bgmode][k++];
         s[n] = 0;
-        d_bevel(tb_bg_x(), y + 2, 160, TBAR - 4, C_LGREY, 0);
-        d_text(tb_bg_x() + 8, y + 4, s, C_BLACK, -1);
+        d_bevel(tb_bg_x(), y + 2, 160, TBAR - 4, C_T_CARA, 0);
+        d_text(tb_bg_x() + 8, y + 4, s, C_T_TEXTO, -1);
     }
     clock_text(t);
-    d_text(tb_clock_x() + 14, y + 4, t, C_BLACK, -1);
+    d_text(tb_clock_x() + 14, y + 4, t, C_T_TEXTO, -1);
     d_bevel(tb_exit_x(), y + 2, 60, TBAR - 4, C_LRED, 0);
-    d_text(tb_exit_x() + 6, y + 4, "SALIR", C_BLACK, -1);
+    d_text(tb_exit_x() + 6, y + 4, "SALIR", C_T_TEXTO, -1);
 }
 
 /* ---- ventanas ---- */
@@ -618,23 +618,28 @@ static void win_draw(struct win *w, int foc)
     int j, i, n, x0, x1, y0, y1;
     if (x >= cl_x1 || x + ww <= cl_x0 || y >= cl_y1 || y + hh <= cl_y0)
         return;
-    d_rect(x, y, ww, hh, C_BLACK);
-    d_rect(x + 1, y + 1, ww - 2, hh - 2, C_LGREY);
-    d_rect(x + BD, y + BD, ww - 2 * BD, TH, foc ? C_LBLUE : C_GREY);
+    d_rect(x, y, ww, hh, C_T_SOMBRA2);
+    d_rect(x + 1, y + 1, ww - 2, hh - 2, C_T_CARA);
+    if (foc) {                                  /* barra de titulo con degradado (paleta del tema) */
+        int r;
+        for (r = 0; r < TH; r++)
+            d_rect(x + BD, y + BD + r, ww - 2 * BD, 1, C_T_TITULO(15 - r * 16 / TH));
+    } else
+        d_rect(x + BD, y + BD, ww - 2 * BD, TH, C_T_TIT_INA);
     {   /* titulo recortado para que no pise los botones */
         int maxc = (ww - 2 * BD - 12 - (w->resizable ? 40 : 22)) / 8, k;
         char t[32];
         for (k = 0; k < maxc && k < 31 && w->title[k]; k++)
             t[k] = w->title[k];
         t[k] = 0;
-        d_text(x + BD + 6, y + BD + 2, t, foc ? C_WHITE : C_LGREY, -1);
+        d_text(x + BD + 6, y + BD + 2, t, foc ? C_T_TIT_TXT : C_T_TEXTO_DIS, -1);
     }
     d_bevel(x + ww - BD - 18, y + BD + 2, 16, 16, C_LRED, 0);
     d_text(x + ww - BD - 18 + 4, y + BD + 2, "X", C_WHITE, -1);
     if (w->resizable) {
-        d_bevel(x + ww - BD - 36, y + BD + 2, 16, 16, C_LGREY, 0);
-        d_rect(x + ww - BD - 36 + 4, y + BD + 2 + 4, 8, 8, C_BLACK);
-        d_rect(x + ww - BD - 36 + 5, y + BD + 2 + 6, 6, 5, C_LGREY);
+        d_bevel(x + ww - BD - 36, y + BD + 2, 16, 16, C_T_CARA, 0);
+        d_rect(x + ww - BD - 36 + 4, y + BD + 2 + 4, 8, 8, C_T_TEXTO);
+        d_rect(x + ww - BD - 36 + 5, y + BD + 2 + 6, 6, 5, C_T_CARA);
     }
     /* zona interior */
     x0 = ox > cl_x0 ? ox : cl_x0;
@@ -649,7 +654,7 @@ static void win_draw(struct win *w, int foc)
             if (w->gfx) {
                 const u8 *g = w->gfx + (j - oy) * SW + (x0 - ox);
                 for (i = 0; i < n; i++)
-                    d[i] = g[i] < 16 ? g[i] : s[i];
+                    d[i] = g[i] != C_NONE ? g[i] : s[i];
             } else {
                 for (i = 0; i < n; i++)
                     d[i] = s[i];
@@ -659,7 +664,7 @@ static void win_draw(struct win *w, int foc)
         int cx = x + ww - 4, cy = y + hh - 4;
         for (i = 0; i < 3; i++)
             for (j = 0; j <= i * 3 + 2; j++) {
-                d_rect(cx - 3 - i * 3 + j, cy - j, 1, 1, C_DGREY);
+                d_rect(cx - 3 - i * 3 + j, cy - j, 1, 1, C_T_SOMBRA);
             }
     }
 }
@@ -888,7 +893,7 @@ static int win_new(int term, const struct wapp *app, const char *appname)
         {
             int j;
             for (j = 0; j < ch; j++)
-                memset(w->surf + j * SW, C_LGREY, (size_t)cw);
+                memset(w->surf + j * SW, C_T_CARA, (size_t)cw);
         }
         if (app->start)
             app->start(&w->ctx);

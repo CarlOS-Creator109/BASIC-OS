@@ -34,6 +34,36 @@ static const struct kapi *K;
 #define C_LGREY 15
 #define C_NONE  255
 
+/* ---- colores por rol (tema) -------------------------------------------------------------
+ * Los 16 de arriba son los del C64 y no se tocan: el BASIC, PLOT y las apps viejas siguen
+ * igual. Lo de aqui abajo son nombres por lo que HACE el color, no por el color que es, para
+ * que cambiar de tema sea tocar la rampa en vga.c y no cada programa.
+ *   16-31 grises del chrome (16 el mas oscuro, 31 el mas claro)
+ *   32-47 rampa del acento (morado)
+ *   48-63 degradado de la barra de titulo activa
+ */
+#define C_T_SOMBRA2   17        /* borde exterior hundido */
+#define C_T_SOMBRA    20        /* cara oscura del bisel */
+#define C_T_CARA      26        /* cara de botones, paneles y barras */
+#define C_T_RESALTE   30        /* cara clara del bisel */
+#define C_T_RESALTE2  31        /* brillo del borde */
+
+#define C_T_TEXTO     64        /* texto normal (lo pone el tema: negro o blanco) */
+#define C_T_TEXTO_DIS 65        /* texto deshabilitado */
+#define C_T_PAPEL     66        /* fondo de listas y cajas de texto */
+
+#define C_T_ACENTO    38        /* acento: seleccion y foco */
+#define C_T_ACENTO_CL 43
+#define C_T_ACENTO_OS 34
+
+#define C_T_TIT_ACT   56        /* barra de titulo con foco (base del degradado 48-63) */
+#define C_T_TIT_INA   22        /* barra de titulo sin foco */
+#define C_T_TIT_TXT   C_WHITE
+
+#define C_T_GRIS(n)   (16 + ((n) & 15))     /* rampa de grises, 0 = oscuro, 15 = claro */
+#define C_T_MORADO(n) (32 + ((n) & 15))     /* rampa del acento */
+#define C_T_TITULO(n) (48 + ((n) & 15))     /* degradado del titulo, linea a linea */
+
 #define FONT ((const u8 *)FONT_ADDR)
 
 struct surf { u8 *p; int stride, w, h; };
@@ -230,7 +260,7 @@ static inline void icon_draw(const struct surf *s, const struct icon *ic, int x,
     for (j = 0; j < ic->h; j++)
         for (i = 0; i < ic->w; i++) {
             u8 v = ic->px[j * ICB_MAX + i];
-            if (v < 16)
+            if (v != C_NONE)
                 s_rect(s, x + i * blk, y + j * blk, blk, blk, v);
         }
 }

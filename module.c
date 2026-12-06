@@ -22,6 +22,32 @@ struct modhdr {
     u32 reserved;
 };
 
+
+/* Ranura de carga de cada modulo. Los PCBM la traen en su cabecera; los ELF son PIE y pueden ir a
+ * cualquier lado, pero mientras el kernel no reparta ranuras solo hay que darles una fija para que
+ * el escritorio y una app abierta a la vez no se pisen. Mismos valores que tenia mod.ld. */
+static const struct { const char *name; unsigned base; } mod_slot[] = {
+    { "GUI.SYS",      0x300000 }, { "PONG.APP",     0x400000 }, { "CALC.APP",     0x410000 },
+    { "FILES.APP",    0x420000 }, { "YAAI.APP",     0x440000 }, { "BASHTERM.APP", 0x450000 },
+    { "TINYCORE.APP", 0x460000 }, { "NET.APP",      0x470000 }, { "DOOM.APP",     0x480000 },
+    { "PKG.APP",      0x490000 }, { "FORO.APP",     0x4D0000 }, { "IA.APP",       0x4E0000 },
+    { "INSTALL.APP",  0x4F0000 }, { "PLAY.APP",     0x500000 }, { "SAY.APP",      0x510000 },
+    { "COSMOS.APP",   0x540000 }, { "BN.APP",       0x550000 }, { "EDITOR.APP",   0x560000 },
+};
+
+static unsigned slot_de(const char *name)
+{
+    const char *b = name;
+    unsigned i, k;
+    for (i = 0; name[i]; i++)                      /* quitar "SYS:" u otra unidad delante */
+        if (name[i] == ':') b = name + i + 1;
+    for (i = 0; i < sizeof mod_slot / sizeof mod_slot[0]; i++) {
+        for (k = 0; b[k] && mod_slot[i].name[k] && b[k] == mod_slot[i].name[k]; k++) { }
+        if (!b[k] && !mod_slot[i].name[k]) return mod_slot[i].base;
+    }
+    return 0;
+}
+
 /* Carga "SYS:name" en la direccion que dice su cabecera y lo ejecuta. base != 0 solo se usa si
  * el modulo no declara direccion. */
 int mod_exec(const char *name, unsigned int base)
@@ -43,7 +69,8 @@ int mod_exec(const char *name, unsigned int base)
         unsigned long long sc;
         unsigned long entry_addr;
         int r;
-        if (base == 0) base = 0x400000u;      /* PIE: no trae base, el kernel la elige (slot de app) */
+        if (base == 0) base = slot_de(name);  /* PIE: no trae base; se la damos por nombre */
+        if (base == 0) base = 0x400000u;      /* desconocido: ranura generica de app */
         if (base < 0x300000u || base + MOD_MAX > 0xF00000u || (base & 0xFFF))
             return MODERR_BADHDR;
         sc = ram_api(RAM_ALLOC, 0, 1, "ELFLOAD");

@@ -39,7 +39,7 @@ struct dtr { u16 lim; u64 base; } __attribute__((packed));
 static struct idt_e idt[256] __attribute__((aligned(16)));
 static struct tss tss __attribute__((aligned(16)));
 static u64 gdt[7] __attribute__((aligned(16)));
-static u8 ist1[16384] __attribute__((aligned(16)));    /* reloj */
+static u8 ist1[16384] __attribute__((aligned(16)));    /* sin usar: el reloj ya no lleva IST (ver set_gate 0x20) */
 static u8 ist2[16384] __attribute__((aligned(16)));    /* excepciones (tambien si la pila se rompio) */
 
 void user_fault(u64 vec, u64 rip, u64 cr2, u64 err);     /* user.c */
@@ -133,6 +133,16 @@ void exc_handler(struct xframe *f)
         const u64 *st = (const u64 *)(unsigned long)f->rsp;
         vga_puts("\nPILA ");
         for (i = 0; i < 3; i++) { hex(b, st[i]); vga_puts(b); vga_puts(" "); }
+        /* Si lo de arriba de la pila parece un marco de IRET a ring 3 (CS = 0x23), enseñarlo entero:
+         * sin SS y RSP no se puede saber por que fallo el iretq. */
+        if (st[1] == 0x23) {
+            vga_puts("\nMARCO IRET  RIP "); hex(b, st[0]); vga_puts(b);
+            vga_puts("  CS "); hex(b, st[1]); vga_puts(b);
+            vga_puts("\n            FLAGS "); hex(b, st[2]); vga_puts(b);
+            vga_puts("  RSP "); hex(b, st[3]); vga_puts(b);
+            vga_puts("  SS "); hex(b, st[4]); vga_puts(b);
+            vga_puts(st[4] == 0x1B ? "  (SS correcto)" : "  <<< SS MALO: deberia ser 0x1B");
+        }
     }
     if (f->rip >= 0x9000000ull && f->rip < 0xB000000ull)
         vga_puts("\n(EL FALLO FUE EN UN PROGRAMA DE LA TIENDA)");
@@ -309,7 +319,13 @@ void irq_init(void)
     set_gate(10, exc10, 2); set_gate(11, exc11, 2); set_gate(12, exc12, 2); set_gate(13, exc13, 2);
     set_gate(14, exc14, 2); set_gate(16, exc16, 2); set_gate(17, exc17, 2); set_gate(18, exc18, 2);
     set_gate(19, exc19, 2); set_gate(20, exc20, 2); set_gate(21, exc21, 2);
-    set_gate(0x20, irq0_entry, 1);
+    /* El reloj NO puede usar pila IST. Las pilas IST son fijas: si llega un tic mientras el
+     * manejador sigue encima de ella (task_yield() hace sti tras cambiar de tarea), el procesador
+     * recarga RSP a la cima de ist1 y machaca el marco en uso -> #GP al volver. En QEMU por software
+     * casi nunca se daba; con KVM, o en una maquina de verdad, revienta al primer tic desde ring 3.
+     * Con ist 0 el procesador usa tss.rsp0 cuando viene de ring 3 (lo pone irq_set_rsp0 por proceso)
+     * y la pila actual cuando viene de ring 0: las dos anidan bien. */
+    set_gate(0x20, irq0_entry, 0);
     for (i = 0x21; i < 0x28; i++) set_gate(i, irq_other_m, 0);
     for (i = 0x28; i < 0x30; i++) set_gate(i, irq_other_s, 0);
     set_gate(0x27, irq_spurious, 0);

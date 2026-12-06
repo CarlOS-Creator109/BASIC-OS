@@ -7,6 +7,13 @@
  *   LS, GREP, SED, AWK... si no hay /BIN/X.ELF se corre el comando de busybox (BUSYBOX.ELF)
  * Se lanza con RUN3 "HD0.1:/BIN/SH.ELF" o desde ARCHIVOS. */
 #include <stdio.h>
+#include <unistd.h>
+#include <string.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/syscall.h>
 
 #define MAXC 6
 static char dir[64] = "HD0.1:";
@@ -52,6 +59,10 @@ static int parse(char *s, struct cmd *c, int *bg)
     }
     return nc;
 }
+
+/* npa_line vivia en ulibc, que ya no entra en la compilacion. Es el syscall propio 400:
+ * deja en 'o' la linea i de la tabla de procesos. OJO: el kernel escribe hasta 96 bytes. */
+static int npa_line(int i, char *o) { return (int)syscall(400, (long)i, (long)o); }
 
 int main(void)
 {

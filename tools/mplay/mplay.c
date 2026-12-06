@@ -763,7 +763,17 @@ static void toggle_pause(void)
 #define BIGSTACK (4u << 20)
 static uint8_t *bigstack;
 static int ev_k, ev_x, ev_y, ev_btn, ev_prev;
-static void on_big(void (*fn)(void)) { if (bigstack) bos_on_stack(fn, bigstack + BIGSTACK); else fn(); }
+static int big_dentro;            /* ya estamos corriendo sobre la pila grande */
+
+/* Cambia a la pila grande solo si no estamos ya en ella. Sin esta guarda, una llamada anidada volvia a poner RSP en la
+ * misma cima y pisaba el marco de la de afuera: al volver, el RET saltaba a basura (EXCEPCION 06/13). */
+static void on_big(void (*fn)(void))
+{
+    if (!bigstack || big_dentro) { fn(); return; }
+    big_dentro = 1;
+    bos_on_stack(fn, bigstack + BIGSTACK);
+    big_dentro = 0;
+}
 
 static void start_impl(void)
 {

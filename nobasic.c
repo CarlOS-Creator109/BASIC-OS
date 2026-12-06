@@ -12,6 +12,8 @@ char net_args[160];                         /* K->args: los modulos (BN, NET...)
 
 void basic_init(void) {}
 void basic_banner(void) {}
+void basic_prompt(void) { vga_puts("\nbasic@os READY #:\n"); }   /* sin interprete: solo el prompt */
+const char *basic_cwd(void) { return "/"; }
 int  basic_exec_line(char *line) { (void)line; return 0; }
 int  basic_do(const char *stmt) { (void)stmt; return -1; }
 int  basic_eval(const char *e, int *val) { (void)e; *val = 0; return -1; }

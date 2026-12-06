@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <unistd.h>
+#include <string.h>
 /* lee lineas de la consola con fgets (read(0)) y las repite; "salir" termina */
 int main(void)
 {

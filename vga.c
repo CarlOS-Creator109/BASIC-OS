@@ -16,6 +16,67 @@
 #include "kernel.h"
 
 #define FONT     ((const u8 *)0x6800)
+#include "utf8.h"
+/* ---- fuentes cargadas de /SYS/FONT.BIN --------------------------------------------------
+ * Los glifos que no son de la BIOS viven en un archivo, no dentro del kernel: son datos, pesaban
+ * ~18 KB de binario y dejaban la build de 32 bits sin margen. Los carga vga_font_set() al
+ * arrancar. Si el archivo falta, la consola se queda con CP437 y no pasa nada mas.
+ *
+ * Indice de glifo: 0x000-0x0FF la BIOS, 0x100-0x1FF la fuente del logo, 0x200 en adelante
+ * cirilico, kanas y texturas (ver tools/genext.py).
+ */
+#define FONT_MAX 0x600                       /* hasta donde llega la tabla de punteros */
+static const u8 *font_tab[FONT_MAX];         /* NULL = ese glifo no existe */
+static u8 font_dat[24576];                   /* los glifos tal cual vienen del archivo */
+
+/* Carga FONT.BIN. Devuelve cuantos glifos entraron, o <0 si el archivo no vale. */
+int vga_font_set(const u8 *d, int n)
+{
+    int p = 6, nb, i, puestos = 0, usado = 0;
+    if (n < 6 || d[0] != 'B' || d[1] != 'O' || d[2] != 'S' || d[3] != 'F')
+        return -1;
+    nb = d[4] | (d[5] << 8);
+    for (i = 0; i < FONT_MAX; i++) font_tab[i] = 0;
+    while (nb-- > 0 && p + 4 <= n) {
+        int lo = d[p] | (d[p+1] << 8), cnt = d[p+2] | (d[p+3] << 8), k;
+        p += 4;
+        for (k = 0; k < cnt && p + 16 <= n; k++, p += 16) {
+            if (lo + k >= FONT_MAX || usado + 16 > (int)sizeof font_dat) continue;
+            { int j; for (j = 0; j < 16; j++) font_dat[usado + j] = d[p + j]; }
+            font_tab[lo + k] = font_dat + usado;
+            usado += 16;
+            puestos++;
+        }
+    }
+    return puestos;
+}
+
+/* ---- formato de celda de consola -------------------------------------------------------------
+ * Antes era un u16: 8 bits de caracter, 4 de tinta y 4 de fondo. Eso topaba en 256 glifos (CP437
+ * entero, ni uno libre) y en 16 colores, aunque la paleta ya es de 256. Ahora:
+ *
+ *     bits  0-15  indice de glifo   0-255 la fuente de la BIOS, 256-511 la del logo (font_bos)
+ *     bits 16-23  tinta             indice de la paleta de 256
+ *     bits 24-31  fondo             idem
+ *
+ * Cuesta el doble de memoria (400 -> 800 KB para las cuatro consolas), que cabe de sobra en la
+ * ventana de bss del kernel (0x100000..0x300000). Las capas de texto, si llegan, no caben ahi y
+ * habra que mover los bufferes a un banco de RAM.
+ */
+#define GF_BOS   0x100                       /* bit que elige la fuente del logo */
+#define CELL(g, f, b)  ((u32)(unsigned)(g) | ((u32)(u8)(f) << 16) | ((u32)(u8)(b) << 24))
+#define CELL_G(v)      ((unsigned)((v) & 0xFFFF))
+#define CELL_F(v)      ((u8)(((v) >> 16) & 0xFF))
+#define CELL_B(v)      ((u8)(((v) >> 24) & 0xFF))
+
+/* Los 16 bytes de un glifo. Si no esta en la tabla cargada, se cae al de la BIOS: asi una fuente
+ * incompleta o ausente nunca deja huecos negros. */
+static const u8 *glifo(unsigned g)
+{
+    if (g < FONT_MAX && font_tab[g])
+        return font_tab[g];
+    return FONT + (g & 0xFF) * 16;
+}
 #define VGA_TEXT ((volatile u16 *)0xB8000)
 #define MAXC     256
 #define MAXR     100
@@ -38,7 +99,7 @@ static u32 scr_w, scr_h, pitch, bpp;
 static int scale = 1;                    /* tamano de pixel logico (2 en pantallas >= 1600) */
 static int gdirty;                       /* hay pixeles de PLOT/LINE sobre las celdas */
 static volatile u8 *fb;
-static u32 pal[16];
+static u32 pal[256];        /* 0-15 C64, 16-254 tema, 255 transparente */
 static u8 rs, rp, gs, gp, bs, bp;
 
 /* Una consola = cuadricula de texto + color + cursor. La 0 es la del kernel; las 1 y 2 son las
@@ -46,8 +107,9 @@ static u8 rs, rp, gs, gp, bs, bp;
  * cambia con F1/F2). Con ptxt != NULL la consola dibuja en buffers de indices de color (modo
  * escritorio) en vez de escribir directo en el framebuffer; la 0 y la 3 escriben directo. */
 struct con {
-    u16 ccells[MAXR * MAXC];             /* ch | fg << 8 | bg << 12 */
-    u16 cshown[MAXR * MAXC];             /* lo que hay dibujado ahora */
+    u32 ccells[MAXR * MAXC];             /* ver CELL() arriba: glifo | tinta << 16 | fondo << 24 */
+    u32 cshown[MAXR * MAXC];             /* lo que hay dibujado ahora (ya compuesto) */
+    u32 *cover;                          /* capa de encima, o NULL si esta consola no la usa */
     int ncol, nrow;                      /* tamano de la cuadricula de texto */
     int crow, ccol;                      /* ccol == ncol: salto de linea pendiente */
     int cfg, cbg, crev;
@@ -89,6 +151,95 @@ static u32 rgb(u8 r, u8 g, u8 b)
            ((u32)(b >> (8 - bs)) << bp);
 }
 
+/* ---- temas de color (indices 16-254) -----------------------------------------------------
+ * 0-15   los 16 del C64: no se tocan, el BASIC y todo lo de antes siguen igual
+ * 16-31  rampa de grises del chrome, de oscuro a claro
+ * 32-47  rampa del color de acento
+ * 48-63  degradado de la barra de titulo activa
+ * 64-254 libres
+ * 255    transparente
+ *
+ * Un tema son solo seis colores: los dos extremos de cada rampa. Lo de en medio se interpola.
+ * Para agregar un tema se agrega una linea en temas[] y ya; no hay que tocar ningun programa.
+ */
+struct tema {
+    const char *nombre;
+    u8 gris0[3], gris1[3];                /* rampa 16-31: oscuro -> claro */
+    u8 ac0[3],   ac1[3];                  /* rampa 32-47: acento */
+    u8 tit0[3],  tit1[3];                 /* rampa 48-63: degradado del titulo */
+    u8 txt[3],   txt2[3];                 /* 64 texto normal, 65 texto apagado */
+    u8 papel[3];                          /* 66: fondo de listas y cajas de texto */
+    u8 fondo;                             /* indice para el fondo del escritorio */
+};
+
+static const struct tema temas[] = {
+    { "MORADO",
+      { 0x18,0x18,0x1C }, { 0xE8,0xE8,0xF0 },
+      { 0x3A,0x24,0x6E }, { 0xB0,0x92,0xE8 },
+      { 0x3A,0x26,0x7C }, { 0x7B,0x5A,0xCA },
+      { 0x10,0x10,0x14 }, { 0x78,0x78,0x84 }, { 0xFC,0xFC,0xFF },  33 },
+    { "CARBON",
+      { 0x10,0x10,0x10 }, { 0xC8,0xC8,0xC8 },
+      { 0x20,0x50,0x70 }, { 0x78,0xC0,0xE0 },
+      { 0x18,0x2A,0x38 }, { 0x3C,0x6E,0x8E },
+      { 0xE0,0xE0,0xE4 }, { 0x80,0x80,0x88 }, { 0x1A,0x1A,0x1E },  17 },
+    { "PLATA",
+      { 0x30,0x30,0x30 }, { 0xFF,0xFF,0xFF },
+      { 0x40,0x50,0x78 }, { 0xA8,0xBC,0xE0 },
+      { 0x60,0x68,0x88 }, { 0xB8,0xC0,0xD8 },
+      { 0x00,0x00,0x00 }, { 0x70,0x70,0x78 }, { 0xFF,0xFF,0xFF },  28 },
+    { "SELVA",
+      { 0x14,0x1A,0x14 }, { 0xDC,0xE8,0xDC },
+      { 0x1E,0x50,0x2A }, { 0x90,0xD8,0xA0 },
+      { 0x1C,0x46,0x28 }, { 0x4E,0x92,0x60 },
+      { 0x0C,0x16,0x0E }, { 0x6C,0x80,0x70 }, { 0xF4,0xFA,0xF4 },  33 },
+};
+#define NTEMAS ((int)(sizeof temas / sizeof temas[0]))
+static int tema_n;
+
+static void rampa(int base, const u8 a[3], const u8 b[3])
+{
+    int i, k;
+    for (i = 0; i < 16; i++) {
+        int c[3];
+        for (k = 0; k < 3; k++)
+            c[k] = a[k] + (b[k] - a[k]) * i / 15;
+        pal[base + i] = rgb((u8)c[0], (u8)c[1], (u8)c[2]);
+    }
+}
+
+static void pal_tema(void)
+{
+    const struct tema *t = &temas[tema_n];
+    int i;
+    rampa(16, t->gris0, t->gris1);
+    rampa(32, t->ac0,   t->ac1);
+    rampa(48, t->tit0,  t->tit1);
+    pal[64] = rgb(t->txt[0],   t->txt[1],   t->txt[2]);
+    pal[65] = rgb(t->txt2[0],  t->txt2[1],  t->txt2[2]);
+    pal[66] = rgb(t->papel[0], t->papel[1], t->papel[2]);
+    for (i = 67; i < 255; i++)
+        pal[i] = pal[26];                 /* resto: la cara del chrome */
+}
+
+int  vga_temas(void) { return NTEMAS; }
+int  vga_tema_n(void) { return tema_n; }
+const char *vga_tema_nombre(int n) { return (n >= 0 && n < NTEMAS) ? temas[n].nombre : ""; }
+int  vga_tema_fondo(void) { return temas[tema_n].fondo; }
+
+/* Cambia de tema en caliente. El compositor tiene su propia copia de la paleta, asi que hay que
+ * avisarle; si el escritorio no esta abierto, no hay nada que avisar. */
+int vga_tema(int n)
+{
+    if (n < 0 || n >= NTEMAS)
+        return -1;
+    tema_n = n;
+    pal_tema();
+    if (gui)
+        fb_repal();
+    return 0;
+}
+
 static void px_put(volatile u8 *p, u32 v)
 {
     if (bpp == 32) {
@@ -123,10 +274,10 @@ static void fill_rect(u32 x, u32 y, u32 w, u32 h, u32 v)
 /* ---- dibujo de celdas ---- */
 
 /* Celda en un plano de indices (modo escritorio): 8x16 pixeles logicos */
-static void draw_plane(int r, int c, u16 v)
+static void draw_plane(int r, int c, u32 v)
 {
-    const u8 *g = FONT + (v & 0xFF) * 16;
-    u8 f = (u8)((v >> 8) & 15), b = (u8)((v >> 12) & 15);
+    const u8 *g = glifo(CELL_G(v));
+    u8 f = CELL_F(v), b = CELL_B(v);
     u8 *d = C->ptxt + (r * 16) * C->stride + c * 8;
     int i, j;
     for (i = 0; i < 16; i++, d += C->stride)
@@ -138,24 +289,24 @@ static void draw_plane(int r, int c, u16 v)
 
 static int splash_on, splash_init;
 
-static void draw_value(int r, int c, u16 v)
+static void draw_value(int r, int c, u32 v)
 {
-    u8 ch = (u8)(v & 0xFF);
+    const u8 *gl = glifo(CELL_G(v));
 
     if (splash_on)
         return;
-    int f = (v >> 8) & 15, b = (v >> 12) & 15;
+    int f = CELL_F(v), b = CELL_B(v);
 
     if (C->ptxt) {
         draw_plane(r, c, v);
         return;
     }
     if (!gfx) {
-        VGA_TEXT[r * 80 + c] = (u16)((((c64vga[b] << 4) | c64vga[f]) << 8) | ch);
+        VGA_TEXT[r * 80 + c] = (u16)((((c64vga[b & 15] << 4) | c64vga[f & 15]) << 8) | (CELL_G(v) & 0xFF));
         return;
     }
 
-    const u8 *g = FONT + ch * 16;
+    const u8 *g = gl;
     int i;
     volatile u8 *dst;
 
@@ -219,31 +370,107 @@ static void draw_value(int r, int c, u16 v)
     }
 }
 
+/* ---- capa de encima --------------------------------------------------------------------------
+ * No es una segunda terminal: no tiene cursor, ni scroll, ni saltos de linea. Es un plano de
+ * celdas que se pinta ENCIMA del texto, para que los programas de terminal dibujen sin pelearse
+ * con lo que el BASIC esta escribiendo debajo. Una celda con glifo 0 deja ver la de abajo.
+ *
+ * Por eso cuesta la mitad que una terminal de verdad: solo un buffer por consola, no dos, y se
+ * reserva la primera vez que alguien la usa.
+ */
+static void refresh(void);
+
+#define COVER_VACIA 0u                   /* glifo 0 = transparente, se ve el texto de abajo */
+
+static u32 cover_pool[2][MAXR * MAXC];   /* dos consolas pueden tener capa a la vez */
+static int cover_usada[2];
+
+/* La celda que toca pintar en (r,c): la de la capa si hay algo, si no la del texto. */
+static u32 cell_vista(int i)
+{
+    if (C->cover) {
+        u32 v = C->cover[i];
+        if (CELL_G(v) != COVER_VACIA)
+            return v;
+    }
+    return cells[i];
+}
+
+/* Enciende la capa de esta consola (o la apaga). 0 = bien, <0 = no hay sitio. */
+int vga_capa(int on)
+{
+    int i;
+    if (!on) {
+        if (C->cover) {
+            for (i = 0; i < 2; i++)
+                if (C->cover == cover_pool[i]) cover_usada[i] = 0;
+            C->cover = 0;
+            refresh();
+        }
+        return 0;
+    }
+    if (C->cover)
+        return 0;
+    for (i = 0; i < 2; i++)
+        if (!cover_usada[i]) {
+            cover_usada[i] = 1;
+            C->cover = cover_pool[i];
+            for (int k = 0; k < MAXR * MAXC; k++) C->cover[k] = 0;
+            return 0;
+        }
+    return -1;
+}
+
+/* Pone una celda en la capa. glifo 0 = borrar (deja ver el texto). */
+int vga_capa_put(int r, int c, unsigned g, int fg, int bg)
+{
+    if (!C->cover || r < 0 || c < 0 || r >= MAXR || c >= MAXC)
+        return -1;
+    C->cover[r * MAXC + c] = g ? CELL(g, fg, bg) : 0;
+    if (r < rows && c < cols) {
+        int i = r * MAXC + c;
+        u32 v = cell_vista(i);
+        if (shown[i] != v) { draw_value(r, c, v); shown[i] = v; }
+    }
+    return 0;
+}
+
+void vga_capa_limpia(void)
+{
+    int i;
+    if (!C->cover) return;
+    for (i = 0; i < MAXR * MAXC; i++) C->cover[i] = 0;
+    refresh();
+}
+
 static void refresh(void)
 {
     int r, c;
     for (r = 0; r < rows; r++)
         for (c = 0; c < cols; c++) {
             int i = r * MAXC + c;
-            if (cells[i] != shown[i]) {
+            u32 vis = cell_vista(i);
+            if (vis != shown[i]) {
                 draw_value(r, c, cells[i]);
                 shown[i] = cells[i];
             }
         }
 }
 
-static u16 blank_cell(void)
+static u32 blank_cell(void)
 {
-    return (u16)(' ' | (fg_c << 8) | (bg_c << 12));
+    return CELL(' ', fg_c, bg_c);
 }
 
-static void put_cell(int r, int c, u16 v)
+static void put_cell(int r, int c, u32 v)
 {
     int i = r * MAXC + c;
+    u32 vis;
     cells[i] = v;
-    if (shown[i] != v) {
-        draw_value(r, c, v);
-        shown[i] = v;
+    vis = cell_vista(i);                 /* si la capa tapa aqui, no se ve el cambio */
+    if (shown[i] != vis) {
+        draw_value(r, c, vis);
+        shown[i] = vis;
     }
 }
 
@@ -706,7 +933,7 @@ int vga_vid(int op, const u8 *chars, int w, int h)
     oy = (rows - h) / 2;
     for (r = 0; r < h; r++)
         for (c = 0; c < w; c++)
-            cells[(oy + r) * MAXC + ox + c] = (u16)(chars[r * w + c] | (0 << 8) | (1 << 12));
+            cells[(oy + r) * MAXC + ox + c] = CELL(chars[r * w + c], 0, 1);
     refresh();
     return 0;
 }
@@ -740,6 +967,7 @@ void vga_init(void)
         }
         for (i = 0; i < 16; i++)
             pal[i] = rgb(c64rgb[i][0], c64rgb[i][1], c64rgb[i][2]);
+        pal_tema();
         scale = scr_w >= 2880 ? 3 : (scr_w >= 1600 ? 2 : 1);
         cols = (int)(scr_w - 2 * BORDER * scale) / (8 * scale);
         rows = (int)(scr_h - 2 * BORDER * scale) / (16 * scale);
@@ -837,7 +1065,7 @@ void vga_plot(int x, int y, int c)
         return;
     }
     fill_rect((u32)(x0 + x * scale), (u32)(y0 + y * scale), (u32)scale, (u32)scale,
-              pal[(c < 0 ? fg_c : c) & 15]);
+              pal[(c < 0 ? fg_c : c) & 255]);
     gdirty = 1;
 }
 
@@ -856,7 +1084,7 @@ void vga_hline(int x1, int x2, int y, int c)
         return;
     }
     fill_rect((u32)(x0 + x1 * scale), (u32)(y0 + y * scale), (u32)((x2 - x1 + 1) * scale),
-              (u32)scale, pal[(c < 0 ? fg_c : c) & 15]);
+              (u32)scale, pal[(c < 0 ? fg_c : c) & 255]);
     gdirty = 1;
 }
 
@@ -931,7 +1159,7 @@ void vga_sprite(int x, int y, int w, int h, const u8 *pix, int stride)
         const u8 *sp = pix + j * stride;
         for (i = 0; i < w; i++)
             if (sp[i] != 255)
-                fill_rect((u32)(x0 + (x + i) * scale), (u32)(y0 + (y + j) * scale), (u32)scale, (u32)scale, pal[sp[i] & 15]);
+                fill_rect((u32)(x0 + (x + i) * scale), (u32)(y0 + (y + j) * scale), (u32)scale, (u32)scale, pal[sp[i]]);
     }
     gdirty = 1;
 }
@@ -949,7 +1177,7 @@ void vga_geom(struct vgeom *g)
     g->scale = scale;
     g->w = gfx ? con_all[0].ncol * 8 : 0;
     g->h = gfx ? con_all[0].nrow * 16 : 0;
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < 256; i++)
         g->pal[i] = pal[i];
 }
 
@@ -1012,9 +1240,9 @@ void vga_set_bg(int c)
     bg_c = c & 15;
     for (r = 0; r < rows; r++)
         for (k = 0; k < cols; k++) {
-            u16 v = cells[r * MAXC + k];
-            if (((v >> 12) & 15) == old)
-                cells[r * MAXC + k] = (u16)((v & 0x0FFF) | (bg_c << 12));
+            u32 v = cells[r * MAXC + k];
+            if (CELL_B(v) == old)
+                cells[r * MAXC + k] = CELL(CELL_G(v), CELL_F(v), bg_c);
         }
     refresh();
 }
@@ -1046,9 +1274,9 @@ int vga_col(void)
 void vga_cursor_show(int on)
 {
     int c = col < cols ? col : cols - 1;
-    u16 v = cells[row * MAXC + c];
+    u32 v = cells[row * MAXC + c];
     if (on)
-        v = (u16)((v & 0x00FF) | (((v >> 12) & 15) << 8) | (((v >> 8) & 15) << 12));
+        v = CELL(CELL_G(v), CELL_B(v), CELL_F(v));          /* inverso: tinta y fondo al reves */
     draw_value(row, c, v);
     shown[row * MAXC + c] = v;
 }
@@ -1057,9 +1285,9 @@ void vga_cursor_show(int on)
 /* ---- raton: cursor de bloque, seleccion con arrastre y pegado (estilo consola BSD) ---- */
 
 
-static u16 swapnib(u16 v)
+static u32 swapnib(u32 v)                                   /* intercambia tinta y fondo */
 {
-    return (u16)((v & 0x00FF) | (((v >> 12) & 15) << 8) | (((v >> 8) & 15) << 12));
+    return CELL(CELL_G(v), CELL_B(v), CELL_F(v));
 }
 
 static void toggle_range(int lo, int hi)
@@ -1201,9 +1429,111 @@ static void newline(void)
         scroll();
 }
 
+/* Estado del decodificador de UTF-8: la consola recibe byte a byte, asi que hay que juntar la
+ * secuencia (2 a 4 bytes) antes de poder traducirla a un glifo. Si llega algo que no cuadra, se
+ * suelta tal cual: asi el texto de 8 bits de toda la vida sigue saliendo igual. */
+static unsigned u8_acc, u8_falta, u8_min;
+
+/* Fuente del logo encendida: lo que se escriba a partir de ahora usa font_bos. Se conmuta con
+ * Alt+B desde el teclado, o desde el codigo con vga_fuente(). No cambia lo ya escrito. */
+static int fuente_bos;
+
+/* Parser de (CHR-nombre). Se va guardando lo que llega mientras parezca uno; si acaba en ')' y
+ * el nombre existe, sale el glifo; si no, se suelta todo tal cual y no se pierde texto. */
+static char nom_buf[24];
+static int  nom_n = -1;                  /* -1 = no estamos dentro de un (CHR- */
+static int  nom_off;                     /* 1 = soltando el buffer: no volver a parsear */
+
+static int nom_igual(const char *a, const char *b, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return 0;
+    }
+    return b[n] == 0;
+}
+
+int  vga_fuente(int on) { int p = fuente_bos; if (on >= 0) fuente_bos = on ? 1 : 0; return p; }
+
 void vga_putc(char ch)
 {
     u8 c = (u8)ch;
+    unsigned g_dir = 0;                     /* != 0: indice de glifo completo (mas de 8 bits) */
+
+    /* ---- (CHR-nombre): atajo para los caracteres propios, para no recordar numeros ----
+     * Se va guardando mientras la cosa pueda ser un nombre. Al cerrar el parentesis, si el
+     * nombre existe sale su glifo; si no, se suelta lo guardado tal cual. Nunca se come texto. */
+    if (!nom_off) {
+        if (nom_n >= 0) {
+            if (nom_n < (int)sizeof nom_buf - 1)
+                nom_buf[nom_n++] = (char)c;
+            if (c == ')') {
+                unsigned i;
+                for (i = 0; i < sizeof chr_nom / sizeof chr_nom[0]; i++)
+                    if (nom_igual(nom_buf + 5, chr_nom[i].nom, nom_n - 6)) {
+                        nom_n = -1;
+                        g_dir = chr_nom[i].g;
+                        goto pintar;        /* nombre reconocido */
+                    }
+            }
+            /* sigue siendo posible? "(CHR-" y luego letras, digitos o '-' */
+            if (nom_n <= 5) {
+                static const char pref[] = "(CHR-";
+                char a = nom_buf[nom_n - 1], b = pref[nom_n - 1];
+                if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+                if (a == b) return;
+            } else if (c != ')' &&
+                       ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '-')) {
+                return;
+            }
+            {                               /* no cuajo: soltar lo guardado y seguir */
+                int i, n = nom_n;
+                nom_n = -1;
+                nom_off = 1;
+                for (i = 0; i < n; i++)
+                    vga_putc(nom_buf[i]);
+                nom_off = 0;
+                return;
+            }
+        }
+        if (c == '(') {                     /* quiza empieza un (CHR-...) */
+            nom_buf[0] = '(';
+            nom_n = 1;
+            return;
+        }
+    }
+pintar:
+
+    {
+        int ya = 0;                             /* 1 = 'c' ya es un glifo traducido, no un byte crudo */
+        if (u8_falta) {                         /* a media secuencia UTF-8 */
+            if ((c & 0xC0) == 0x80) {
+                u8_acc = (u8_acc << 6) | (c & 0x3F);
+                if (--u8_falta)
+                    return;
+                { unsigned g = u8_acc >= u8_min ? cp437_de(u8_acc) : 0;
+                  if (g > 0xFF) { g_dir = g; c = '?'; }   /* banco propio: el indice va entero */
+                  else c = (u8)(g ? g : '?'); }           /* sin glifo en ninguna fuente: '?' */
+                u8_acc = 0;
+                ya = 1;                         /* OJO: sin esto, un glifo como 0xC4 volveria a
+                                                 * entrar abajo como "inicio de secuencia" y se
+                                                 * comeria a si mismo (las lineas desaparecian). */
+            } else {                            /* secuencia rota: se olvida y sigue este byte */
+                u8_falta = 0;
+                u8_acc = 0;
+            }
+        }
+        if (!ya && c >= 0xC2 && c <= 0xF4) {    /* arranque de secuencia (0xC0 y 0xC1 no valen) */
+            if (c < 0xE0)      { u8_acc = c & 0x1F; u8_falta = 1; u8_min = 0x80; }
+            else if (c < 0xF0) { u8_acc = c & 0x0F; u8_falta = 2; u8_min = 0x800; }
+            else               { u8_acc = c & 0x07; u8_falta = 3; u8_min = 0x10000; }
+            return;
+        }
+    }
 
     if (!C->ptxt) {
         mouse_hide();
@@ -1256,9 +1586,15 @@ void vga_putc(char ch)
         }
         {
             int f = rev ? bg_c : fg_c, b = rev ? fg_c : bg_c;
-            put_cell(row, col, (u16)(c | (f << 8) | (b << 12)));
+            unsigned g = g_dir ? g_dir : (c | (fuente_bos ? GF_BOS : 0));
+            put_cell(row, col, CELL(g, f, b));
+            col++;
+            if (es_ancho(g)) {           /* kana: su mitad derecha va en la celda siguiente */
+                if (col >= cols) { col = 0; row++; if (row >= rows) scroll(); }
+                put_cell(row, col, CELL(g + 1, f, b));
+                col++;
+            }
         }
-        col++;
         break;
     }
 }
@@ -1284,7 +1620,7 @@ void vga_puts(const char *s)
 static void con_blank(struct con *k)
 {
     int i;
-    u16 b = (u16)(' ' | (k->cfg << 8) | (k->cbg << 12));
+    u32 b = CELL(' ', k->cfg, k->cbg);
     for (i = 0; i < MAXR * MAXC; i++) {
         k->ccells[i] = b;
         k->cshown[i] = 0xFFFF;
@@ -1421,7 +1757,7 @@ void vga_gfx3_blit(int x, int y, int w, int h)
             volatile u32 *d = (volatile u32 *)(fb + (u32)(y0 + y + j) * pitch + (u32)(x0 + x) * 4);
             for (i = 0; i < w; i++)
                 if (sp[i] != 255)
-                    d[i] = pal[sp[i] & 15];
+                    d[i] = pal[sp[i]];
         }
         gdirty = 1;
         return;
@@ -1431,7 +1767,7 @@ void vga_gfx3_blit(int x, int y, int w, int h)
         for (i = 0; i < w; i++)
             if (sp[i] != 255)
                 fill_rect((u32)(x0 + (x + i) * scale), (u32)(y0 + (y + j) * scale),
-                          (u32)scale, (u32)scale, pal[sp[i] & 15]);
+                          (u32)scale, (u32)scale, pal[sp[i]]);
     }
     gdirty = 1;
 }
@@ -1457,7 +1793,7 @@ void vga_con_resize(int id, int ncols, int nrows)
         k->crow -= delta;
     }
     {
-        u16 b = (u16)(' ' | (k->cfg << 8) | (k->cbg << 12));
+        u32 b = CELL(' ', k->cfg, k->cbg);
         for (r = 0; r < MAXR; r++)
             for (c = 0; c < MAXC; c++)
                 if (r >= nrows || c >= ncols || r >= k->nrow || c >= k->ncol) {

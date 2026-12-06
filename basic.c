@@ -71,6 +71,61 @@ static void print_int(int v)
         plat_putc(b[--i]);
 }
 
+/* ---- carpeta actual y prompt estilo Unix ------------------------------------------------
+ * El BASIC clasico no tiene carpeta actual: las rutas van completas ("HD0.1:/BIN/COSA"). Aqui
+ * se le anade una, solo para el prompt y para CD; los comandos siguen aceptando rutas completas.
+ * La raiz de la unidad se escribe "~", y debajo cuelgan las carpetas del sistema:
+ *     ~               -> la raiz
+ *     ~/BIN           -> /BIN
+ *     ~/HOME/BOS      -> /HOME/BOS
+ */
+static char cwd[96] = "/";
+static char prompt_sig = '#';               /* '#' root, '$' usuario normal (lo movera SUDO) */
+
+const char *basic_cwd(void) { return cwd; }
+
+/* Normaliza en sitio: quita "." y resuelve "..", deja siempre una ruta que empieza por '/'
+ * y que no termina en '/' (salvo la raiz). */
+static void cwd_norm(char *p)
+{
+    char out[96];
+    int i = 0, o = 0;
+    out[o++] = '/';
+    while (p[i]) {
+        int ini, len;
+        while (p[i] == '/') i++;
+        ini = i;
+        while (p[i] && p[i] != '/') i++;
+        len = i - ini;
+        if (!len) continue;
+        if (len == 1 && p[ini] == '.') continue;
+        if (len == 2 && p[ini] == '.' && p[ini + 1] == '.') {
+            while (o > 1 && out[o - 1] != '/') o--;
+            if (o > 1) o--;
+            continue;
+        }
+        if (o > 1 && o < (int)sizeof out - 1) out[o++] = '/';
+        { int k; for (k = 0; k < len && o < (int)sizeof out - 1; k++) out[o++] = p[ini + k]; }
+    }
+    out[o] = 0;
+    { int k = 0; while (out[k] && k < (int)sizeof out - 1) { p[k] = out[k]; k++; } p[k] = 0; }
+}
+
+/* Imprime la ruta y el prompt, en dos lineas:
+ *     ~/BIN
+ *     basic@os READY #:
+ */
+void basic_prompt(void)
+{
+    puts_("~");
+    if (cwd[1])
+        puts_(cwd);
+    puts_("\nbasic@os READY ");
+    plat_putc(prompt_sig);
+    puts_(":\n");
+}
+
+
 static void fail(const char *msg)
 {
     if (!err)
@@ -1894,6 +1949,31 @@ static void exec_statement(void)
         st_input();
     } else if (kw("CLS")) {
         plat_clear();
+    } else if (kw("TEMA")) {
+        char nom[24];
+        int tot;
+        skip_ws();
+        if (!*tp || *tp == ':') {                       /* TEMA solo: decir cual esta puesto */
+            tot = plat_tema(-1, nom, sizeof nom);
+            puts_("TEMA ");
+            puts_(nom);
+            puts_("  (HAY ");
+            print_int(tot);
+            puts_(", DE 0 A ");
+            print_int(tot - 1);
+            puts_(")\n");
+        } else {
+            int n = (int)expr();
+            if (plat_tema(n, nom, sizeof nom) < 0) {
+                fail("ILLEGAL QUANTITY  ERROR");
+                return;
+            }
+            puts_("TEMA ");
+            print_int(n);
+            puts_(" ");
+            puts_(nom);
+            puts_("\n");
+        }
     } else if (kw("COLOR")) {
         int fg = expr(), bg = 0;
         skip_ws();
@@ -1923,6 +2003,57 @@ static void exec_statement(void)
         const char *rest = alias_quote();
         st_scratch();
         if (rest && !err) tp = rest;
+    } else if (kw("CD") || kw("CHDIR")) {       /* CD, CD .., CD /BIN, CD CARPETA, CD ~ */
+        char nueva[96];
+        const char *arg;
+        int i = 0;
+        skip_ws();
+        arg = tp;
+        if (!*arg || *arg == ':' || *arg == '~') {      /* CD solo, o CD ~: a la raiz */
+            cwd[0] = '/'; cwd[1] = 0;
+            while (*tp && *tp != ':') tp++;
+        } else {
+            if (*arg == '"') {                          /* CD "RUTA CON ESPACIOS" */
+                arg++;
+                while (arg[i] && arg[i] != '"' && i < (int)sizeof nueva - 2) i++;
+            } else {
+                while (arg[i] && arg[i] != ' ' && arg[i] != ':' && i < (int)sizeof nueva - 2) i++;
+            }
+            {
+                int k = 0, j;
+                if (arg[0] != '/') {                    /* relativa: se pega a la actual */
+                    for (j = 0; cwd[j] && k < (int)sizeof nueva - 2; j++) nueva[k++] = cwd[j];
+                    if (k && nueva[k - 1] != '/') nueva[k++] = '/';
+                }
+                for (j = 0; j < i && k < (int)sizeof nueva - 1; j++) nueva[k++] = arg[j];
+                nueva[k] = 0;
+            }
+            cwd_norm(nueva);
+            { int k = 0; while (nueva[k]) { cwd[k] = nueva[k]; k++; } cwd[k] = 0; }
+            tp = arg + i + (*tp == '"' ? 1 : 0);
+        }
+    } else if (kw("CAPA")) {                    /* CAPA 1 / CAPA 0 / CAPA 3 (limpiar) / CAPA fila,col,glifo */
+        int a = (int)expr(), r;
+        skip_ws();
+        if (*tp == ',') {                       /* tres numeros: poner una celda */
+            int f, g;
+            tp++;
+            f = (int)expr();
+            skip_ws();
+            if (*tp != ',') { fail("SYNTAX  ERROR"); return; }
+            tp++;
+            g = (int)expr();
+            r = plat_capa(2, a, f, g);
+        } else
+            r = plat_capa(a, 0, 0, 0);          /* 0 apagar, 1 encender, 3 limpiar */
+        if (r < 0) {
+            fail("ILLEGAL QUANTITY  ERROR");
+            return;
+        }
+    } else if (kw("PWD")) {
+        puts_("~");
+        if (cwd[1]) puts_(cwd);
+        plat_putc('\n');
     } else if (kw("CLEAR")) {
         plat_clear();
     } else if (kw("MAN")) {
@@ -2083,6 +2214,53 @@ static void exec_statement(void)
             net_args[i] = 0;
         }
         r = plat_run3("HD0.1:/BIN/SUDO.ELF", net_args);
+        if (r < 0)
+            exec_fail(r);
+    } else if (kw("BUSYBOX") || kw("BB")) {     /* BUSYBOX "ls -l /BIN": el busybox de /BIN, en anillo 3.
+                                                 * Sin argumentos saca su propia lista de comandos. */
+        int r, i;
+        net_args[0] = 0;
+        skip_ws();
+        if (*tp == '"') {
+            if (!get_spec())
+                return;
+            for (i = 0; spec[i] && i < (int)sizeof net_args - 1; i++)
+                net_args[i] = spec[i];
+            net_args[i] = 0;
+        } else if (*tp && *tp != ':') {         /* sin comillas: el resto de la linea tal cual */
+            for (i = 0; tp[i] && tp[i] != ':' && i < (int)sizeof net_args - 1; i++)
+                net_args[i] = tp[i];
+            net_args[i] = 0;
+            tp += i;
+        }
+        /* El teclado del BASIC es estilo C64: sin shift escribe MAYUSCULAS. Los applets y las
+         * opciones de busybox son minusculas ("ls -l"), pero los nombres de archivo de BFS son
+         * mayusculas ("/BIN"). Asi que se baja cada palabra salvo las que parecen ruta: las que
+         * empiezan por '/' o llevan ':' (unidad). Para forzar mayusculas en una palabra que no
+         * es ruta, metela entre comillas simples: 'HOLA'. */
+        {
+            int j = 0;
+            while (net_args[j]) {
+                int ini, ruta = 0, lit = 0;
+                while (net_args[j] == ' ') j++;
+                ini = j;
+                if (net_args[j] == '\'') { lit = 1; }
+                for (; net_args[j] && net_args[j] != ' '; j++)
+                    if (net_args[j] == '/' || net_args[j] == ':') ruta = 1;
+                if (lit) {                       /* 'PALABRA': quitar las comillas, dejar el caso */
+                    int k = ini, n = j;
+                    if (n - 1 > ini && net_args[n - 1] == '\'') n--;
+                    for (k = ini; k < n - 1; k++) net_args[k] = net_args[k + 1];
+                    for (; k < j; k++) net_args[k] = ' ';
+                    continue;
+                }
+                if (ruta) continue;
+                { int k; for (k = ini; k < j; k++)
+                    if (net_args[k] >= 'A' && net_args[k] <= 'Z') net_args[k] = (char)(net_args[k] + 32); }
+            }
+        }
+        plat_run3_inline();                 /* su salida va aqui, no a la pantalla de anillo 3 */
+        r = plat_run3("HD0.1:/BIN/BUSYBOX.ELF", net_args);
         if (r < 0)
             exec_fail(r);
     } else if (kw("NPA")) {                     /* procesos activos: NPA 1-3 son el sistema, los programas desde el 4 */
@@ -2393,10 +2571,12 @@ int basic_bytes_free(void)
     return (MAX_LINES - nlines) * LINE_LEN - 1;
 }
 
+
 void basic_banner(void)
 {
     print_int(basic_bytes_free());
-    puts_(" BASIC BYTES FREE\n\nREADY.\n");
+    puts_(" BASIC BYTES FREE\n\n");
+    basic_prompt();
 }
 
 void basic_init(void)

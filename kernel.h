@@ -66,6 +66,10 @@ size_t strlen(const char *s);
 /* vga.c */
 void vga_init(void);
 void vga_clear(void);
+/* Cuanto se queda la pantalla de carga despues de estar todo listo, en milisegundos. Es espera pura:
+ * bajalo a 0 si quieres que arranque de golpe, subelo si quieres leer los mensajes. Una tecla la salta. */
+#define SPLASH_MS 1500
+
 void vga_splash(int pct, const char *msg);
 void vga_splash_end(void);
 void vga_splash_tick(void);              /* repinta un cuadro de la bandera (si ya pasaron 40 ms) */
@@ -119,9 +123,26 @@ struct vgeom {
     volatile u8 *fb;
     u32 pitch, bpp;
     int x0, y0, scale, w, h;            /* w x h = area logica (la de PLOT) */
-    u32 pal[16];
+    u32 pal[256];                       /* 0-15 C64, 16-254 tema, 255 transparente */
 };
 void vga_geom(struct vgeom *g);
+int  vga_fuente(int on);
+int  vga_font_set(const u8 *d, int n);      /* carga /SYS/FONT.BIN; <0 si el archivo no vale */
+
+/* Capa de encima de la consola (vga.c). NO es una segunda terminal: sin cursor, sin scroll, sin
+ * saltos de linea. Un plano de celdas que tapa el texto donde hay algo; glifo 0 = transparente.
+ * Para que los programas dibujen sin pelearse con lo que el BASIC escribe debajo. */
+int  vga_capa(int on);                                  /* encender/apagar; <0 si no hay sitio */
+int  vga_capa_put(int r, int c, unsigned g, int fg, int bg);  /* glifo 0 = borrar esa celda */
+void vga_capa_limpia(void);                    /* fuente del logo: 1 on, 0 off, -1 solo preguntar */
+void fb_repal(void);                        /* el tema cambio: recargar la paleta del compositor */
+
+/* temas de color (vga.c) */
+int  vga_temas(void);                       /* cuantos hay */
+int  vga_tema_n(void);                      /* cual esta puesto */
+int  vga_tema(int n);                       /* cambiarlo; -1 si n no vale */
+const char *vga_tema_nombre(int n);
+int  vga_tema_fondo(void);                  /* indice de color para el fondo del escritorio */
 
 /* consolas adicionales (ventanas de terminal): cada una con su cuadricula de texto y su plano de PLOT */
 typedef void (*con_dirty_fn)(void *user, int x, int y, int w, int h);
@@ -223,6 +244,7 @@ int fd_close(int fd);
 /* user.c: ring 3 (programas ELF con su espacio de direcciones y NPA) */
 int  user_run(const char *spec, const char *args);   /* 0 bien, <0 error */
 int  npa_line(int i, char *out);
+void user_inline(int on);                   /* 1 = el siguiente programa de ring 3 escribe en esta consola */
 
 /* task.c: tareas cooperativas */
 void task_yield(void);

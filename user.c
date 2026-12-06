@@ -74,6 +74,11 @@ static struct proc *cur, *uctx;
 static int next_npa = 4, running, last;
 static int suspended;                    /* hay procesos de anillo 3 vivos, en pausa detras de F2 */
 static int vc_leave;                     /* se pidio F1: salir del reparto sin matar a nadie */
+static int vc_inline;                    /* 1 = sin cambiar de consola: la salida va donde esta el BASIC.
+                                          * Para ordenes cortas (BUSYBOX, SUDO) donde cambiar de pantalla
+                                          * y volver haria desaparecer justo lo que querias leer. */
+
+void user_inline(int on) { vc_inline = on; }
 static struct proc *root_p;              /* el proceso que lanzo user_run (para el mensaje de salida) */
 static int sched_run(void);
 
@@ -157,7 +162,12 @@ static void sys_setup(void)
 {
     if (sys_ready) return;
     wrmsr(0xC0000080, rdmsr(0xC0000080) | 1);                       /* EFER.SCE */
-    wrmsr(0xC0000081, (0x10ull << 48) | (0x08ull << 32));           /* STAR: sysret CS=0x23 SS=0x1B; syscall CS=0x08 */
+    /* STAR. La parte de SYSRET (bits 63:48) lleva 0x13, NO 0x10, y los dos bits de abajo importan:
+     * los AMD meten el RPL 3 en CS pero NO en SS, y toman SS = ese campo + 8 tal cual. Con 0x10 el
+     * programa de ring 3 se queda con SS = 0x18 (RPL 0); en cuanto llega el reloj, el IRET de vuelta
+     * da #GP(0x18). Con 0x13 sale SS = 0x1B y CS = 0x23 en AMD y en Intel por igual.
+     * (El manual de AMD lo dice: "los bits de RPL 49:48 deben inicializarse a 11b".) */
+    wrmsr(0xC0000081, (0x13ull << 48) | (0x08ull << 32));           /* sysret CS=0x23 SS=0x1B; syscall CS=0x08 SS=0x10 */
     wrmsr(0xC0000082, (u64)(unsigned long)syscall_entry);           /* LSTAR */
     wrmsr(0xC0000084, 0x700);                                       /* SFMASK: sin IF, DF ni TF */
     sys_ready = 1;
@@ -1596,6 +1606,18 @@ long sys_handler(struct sregs *r)
         if (sv) { vga_vc_select(1); gfx3_show(); }
         break;
     }
+    case 414: {                                 /* propio: tema de color. a = n (o -1 para solo preguntar),
+                                                 * b = buffer del nombre, c = su tamano */
+        char nom[24];
+        int tot = plat_tema((int)(long)a, nom, (int)sizeof nom);
+        if (tot >= 0 && b) {
+            int max = (int)(long)c;
+            if (max > (int)sizeof nom) max = (int)sizeof nom;
+            if (max > 0 && uput_str(b, nom)) { res = -E_FAULT; break; }
+        }
+        res = tot;
+        break;
+    }
     case 404:                                   /* propio: teclado (a = 0 ES, 1 LA, 2 US; -1 = solo preguntar) */
         if ((long)a >= 0 && a < KB_COUNT) kbd_set_layout((int)a);
         res = kbd_get_layout();
@@ -1780,7 +1802,7 @@ static void serve_console(void)
 int user_run(const char *spec, const char *args)
 {
     struct proc *p;
-    char tmp[200], *av[16];
+    char tmp[200], *av[16], av0[40];
     const char *q = args ? args : "";
     int n = 0, i, l = 0, r;
     if (running) return -4;
@@ -1791,7 +1813,23 @@ int user_run(const char *spec, const char *args)
     p = proc_new(2);
 #endif
     if (!p) return -3;
-    av[n++] = (char *)spec;
+    /* argv[0] = el nombre del programa, no la ruta entera, como en Unix. En minusculas porque los
+     * programas que despachan por argv[0] (busybox y sus enlaces) lo comparan asi, y en BFS los
+     * nombres van en mayusculas. Sin extension: BUSYBOX.ELF -> busybox. */
+    {
+        int b = 0, k;
+        for (k = 0; spec[k]; k++)
+            if (spec[k] == '/' || spec[k] == ':') b = k + 1;
+        for (k = 0; spec[b + k] && k < (int)sizeof av0 - 1; k++) {
+            char c = spec[b + k];
+            av0[k] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+        }
+        av0[k] = 0;
+        for (k = 0; av0[k]; k++)
+            if (av0[k] == '.') { av0[k] = 0; break; }
+        if (!av0[0]) { av0[0] = '?'; av0[1] = 0; }
+    }
+    av[n++] = av0;
     while (n < 15) {                            /* argumentos separados por espacios; "..." o '...' agrupan */
         int quo = 0;
         while (*q == ' ') q++;
@@ -1887,18 +1925,20 @@ static int sched_run(void)
     running = 1;
     suspended = 0;
     vc_leave = 0;
-    vga_vc_open();
-    vga_vc_select(1);
-    gfx3_show();                                /* lo que el BASIC de anillo 3 tenia dibujado */
+    if (!vc_inline) {
+        vga_vc_open();
+        vga_vc_select(1);
+        gfx3_show();                            /* lo que el BASIC de anillo 3 tenia dibujado */
+    }
     left = sched_loop();
     running = 0;
     if (left) {                                 /* pausa: siguen vivos, se vuelve con F2 */
         suspended = 1;
-        vga_vc_select(0);
+        if (!vc_inline) vga_vc_select(0);
         return 0;
     }
-    gfx3_done();
-    vga_vc_select(0);
+    if (!vc_inline) { gfx3_done(); vga_vc_select(0); }
+    vc_inline = 0;
     vga_set_fg(fg0);
     vga_set_bg(bg0);
     vga_putc((char)146);                        /* sin inverso */
@@ -1935,6 +1975,7 @@ int user_resume(void)
 
 #else   /* 32 bits: sin ring 3 (v86 solo emula 32 bits, ahi no hay anillo 3 ni consola virtual) */
 int user_run(const char *spec, const char *args) { (void)spec; (void)args; return -5; }
+void user_inline(int on) { (void)on; }      /* 32 bits: no hay anillo 3 */
 int user_suspended(void) { return 0; }
 int user_resume(void) { return -5; }
 void user_leave(void) {}

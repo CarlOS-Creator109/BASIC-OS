@@ -122,6 +122,7 @@ const char *kbd_layout_name(int l, int longname)
 static u8 queue[QSIZE];
 static int qhead, qtail;
 static int shift, caps, altgr, ctrl, ext, esc_flag;
+static int lalt;                        /* Alt izquierdo (0x38 sin prefijo E0); AltGr es E0 38 */
 static int vc_busy;             /* dentro del gancho de cambio de consola */
 
 /* ---- entrada cruda: scancodes tal cual (DOOM y otros juegos de pantalla completa) ---- */
@@ -331,6 +332,20 @@ void kbd_poll(void)
             vc_want = sc - 0x3B;
             continue;
         }
+        if (!ext && sc == 0x38) {       /* Alt izquierdo pulsado */
+            lalt = 1;
+            continue;
+        }
+        if (!ext && sc == 0xB8) {       /* Alt izquierdo soltado */
+            lalt = 0;
+            continue;
+        }
+        if (lalt && sc == 0x30) {       /* Alt+B: enciende o apaga la fuente del logo */
+            vga_fuente(!vga_fuente(-1));
+            continue;
+        }
+        if (lalt && sc == 0xB0)         /* al soltar la B, nada */
+            continue;
         if (sc == 0xBB || sc == 0xBC)   /* al soltarlas, nada */
             continue;
         if (sc == 0xE0) {               /* prefijo de tecla extendida */

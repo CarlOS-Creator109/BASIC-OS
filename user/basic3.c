@@ -64,6 +64,14 @@ void plat_putc(char c)
     column = c == '\r' ? 0 : column + 1;
 }
 int  plat_col(void)                 { return column; }
+void plat_run3_inline(void) { }
+int  plat_capa(int op, int r, int c, int g) { (void)op;(void)r;(void)c;(void)g; return -1; }      /* en anillo 3 no hay consolas que cambiar */
+
+int plat_tema(int n, char *nombre, int max)
+{
+    return (int)syscall(414, (long)n, (long)nombre, (long)max);
+}
+
 void plat_clear(void)               { outs("\x1b[2J\x1b[H"); column = 0; flush_();
                                       if (gbuf) { syscall(405, 3, 0, 0, 0); dx1 = dy1 = -1; } }
 void plat_color(int fg, int bg)

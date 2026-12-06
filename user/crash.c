@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <unistd.h>
 /* intenta escribir en memoria del kernel: en ring 0 esto tumbaba el sistema; en ring 3 solo muere este proceso */
 int main(void)
 {

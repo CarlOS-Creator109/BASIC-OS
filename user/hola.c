@@ -1,6 +1,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <time.h>
+
+/* clock_ms vivia en ulibc, que ya no entra en la compilacion. Mismo valor, con musl. */
+static unsigned long clock_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (unsigned long)t.tv_sec * 1000 + (unsigned long)t.tv_nsec / 1000000;
+}
 
 int main(int argc, char **argv)
 {

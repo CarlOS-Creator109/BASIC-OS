@@ -1,5 +1,8 @@
 /* FORKT: el padre crea 3 hijos con fork, cada uno cuenta en paralelo, y los espera con wait */
 #include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <sys/wait.h>
 int main(void)
 {
     int i, st, k;

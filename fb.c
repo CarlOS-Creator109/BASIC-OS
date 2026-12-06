@@ -106,6 +106,16 @@ static u64 usable_end(void)
     return end;
 }
 
+/* Vuelve a leer la paleta (el tema cambio). El resto de la geometria no se mueve. */
+void fb_repal(void)
+{
+    struct vgeom n;
+    int i;
+    vga_geom(&n);
+    for (i = 0; i < 256; i++)
+        g.pal[i] = n.pal[i];
+}
+
 /* Reserva las capas. 0 = bien, <0 = no hay memoria suficiente */
 int fb_open(void)
 {
@@ -273,11 +283,11 @@ void fb_present(int x, int y, int w, int h)
             u8 c = 255;
             for (k = nact - 1; k >= 0; k--) {
                 c = act[k][off];
-                if (c < 16)
+                if (c != 255)                       /* 255 = transparente; todo lo demas tapa */
                     break;
             }
             {
-                u32 v = g.pal[c & 15];
+                u32 v = g.pal[c];
                 for (l = 0; l < sc; l++)
                     *o++ = v;
             }

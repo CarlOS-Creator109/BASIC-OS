@@ -93,15 +93,55 @@ KOSFLAGS := -Os
 MUSL := $(firstword $(shell command -v musl-gcc 2>/dev/null) $(wildcard /usr/lib/musl/bin/musl-gcc) musl-gcc)
 MUSLFLAGS := -static-pie -Os -I. -w
 have_musl = command -v $(MUSL) > /dev/null 2>&1
+MUSLFLAGS2 := -Os -I. -w
+
+# ---- enlazado de los programas de anillo 3 ---------------------------------------------------
+# El cargador (elf_ok/load_elf en user.c) solo acepta ELF64 x86-64 **static-pie**. Ni dinamico ni
+# -static a secas: los dos dan ?BAD MODULE ERROR dentro del sistema.
+#
+# El problema: en varias distribuciones (Arch entre ellas) el musl-gcc.specs no conoce rcrt1.o, asi
+# que -static-pie se cae calladito a enlace dinamico. Compila bien y falla alla dentro. Para saber
+# si te pasa:  grep -c rcrt1 /usr/lib/musl/lib/musl-gcc.specs   (0 = te pasa)
+#
+# Aqui se detecta y se reintenta enlazando a mano contra rcrt1.o.
+MUSLLIB := $(patsubst %/,%,$(dir $(firstword $(wildcard /usr/lib/musl/lib/rcrt1.o) \
+                                             $(wildcard /usr/lib/x86_64-linux-musl/rcrt1.o) \
+                                             $(wildcard /usr/lib/musl/rcrt1.o))))
+MUSLINC := $(firstword $(wildcard /usr/lib/musl/include) $(wildcard /usr/include/x86_64-linux-musl))
+
+es_dinamico = readelf -l $(1) 2>/dev/null | grep -q INTERP
+
+# $(call MUSLBUILD, fuentes, salida)
+define MUSLBUILD
+	@set -e; \
+	if ! $(have_musl); then echo "  SIN MUSL-GCC: $(2) se queda como esta"; exit 0; fi; \
+	set -x; $(MUSL) $(MUSLFLAGS) $(1) -o $(2); set +x; \
+	if command -v readelf > /dev/null 2>&1 && $(call es_dinamico,$(2)); then \
+	  if [ -n "$(MUSLLIB)" ] && [ -n "$(MUSLINC)" ]; then \
+	    echo "  (tu musl-gcc ignora -static-pie; reenlazando a mano contra $(MUSLLIB)/rcrt1.o)"; \
+	    set -x; gcc -static-pie $(MUSLFLAGS2) -nostdinc -nostdlib -isystem $(MUSLINC) \
+	        $(MUSLLIB)/rcrt1.o $(1) -L$(MUSLLIB) -lc -o $(2); set +x; \
+	  fi; \
+	fi; \
+	if command -v readelf > /dev/null 2>&1 && $(call es_dinamico,$(2)); then \
+	  echo ""; \
+	  echo "ERROR: $(2) salio DINAMICO, no static-pie."; \
+	  echo "  El sistema no tiene cargador dinamico: ese programa daria ?BAD MODULE ERROR."; \
+	  echo "  rcrt1.o encontrado en: $(MUSLLIB)      cabeceras: $(MUSLINC)"; \
+	  echo "  Si alguno de los dos sale vacio, ahi esta el motivo."; \
+	  echo ""; \
+	  rm -f $(2); exit 1; \
+	fi
+endef
+
+
 
 user/bin/BASIC3.ELF: user/basic3.c basic.c basic.h store.c store.h fs.h
-	@if $(have_musl); then set -x; $(MUSL) $(MUSLFLAGS) user/basic3.c basic.c store.c -o $@; \
-	else echo "  SIN MUSL-GCC: $@ se queda como esta (si cambiaste basic.c, el BASIC de anillo 3 NO lo lleva)"; fi
+	$(call MUSLBUILD,user/basic3.c basic.c store.c,$@)
 
 define UPROG
 user/bin/$(shell echo $(1) | tr a-z A-Z).ELF: user/$(1).c
-	@if $$(have_musl); then set -x; $$(MUSL) $$(MUSLFLAGS) user/$(1).c -o $$@; \
-	else echo "  SIN MUSL-GCC: $$@ se queda como esta"; fi
+	$$(call MUSLBUILD,user/$(1).c,$$@)
 endef
 UPROGS := $(filter-out basic3,$(basename $(notdir $(wildcard user/*.c))))
 $(foreach p,$(UPROGS),$(eval $(call UPROG,$(p))))
@@ -123,10 +163,28 @@ kernel.bin: kernel.elf
 	 [ $$size -le $$max ] || { echo "El kernel no cabe: pasa mas archivos a KOS (-Os); en 64 bits el maximo es 760 sectores"; exit 1; }
 
 # ---- modulos de /SYS: el escritorio y las apps NO van en el kernel, van como archivos dentro de la imagen ----
+#
+# Dos formatos:
+#   ELF64 PIE  (64 bits, por omision)  - sin direccion de enlace: el kernel los pone donde quiera y
+#                                        elf64_load() aplica las reubicaciones. Sin mapa que cuadrar.
+#   PCBM plano (32 bits, o MODFMT=pcbm) - formato clasico, cada modulo a su direccion fija y
+#                                        tools/layout.py vigilando que no se pisen.
+# El cargador del kernel (module.c) reconoce los dos por la cabecera, asi que conviven.
+MODFMT ?= $(if $(filter 32,$(ARCH)),pcbm,elf)
+
+# Modulos que NO pueden ser PIE y se quedan en PCBM aunque MODFMT=elf:
+#   BASHTERM, TINYCORE  saltan a Linux por h32_bp, una direccion absoluta de verdad
+#   SAY                 se compila con banderas propias (SSE) que no admiten -fPIE
+# Los demas se reubican solos, asi que su MODBASE de abajo ya no se usa (se deja por si vuelves a pcbm).
+MODPCBM := BASHTERM TINYCORE SAY
+es_elf = $(if $(filter elf,$(MODFMT)),$(if $(filter $(1),$(MODPCBM)),,si),)
+
 MODLD := ld -m $(LDEMU) -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments
+MODLDPIE := ld -m $(LDEMU) -pie --no-dynamic-linker -T modpie.ld -nostdlib -z noexecstack --no-warn-rwx-segments
+MODCFLAGS_PIE := $(filter-out -fno-pic -fno-pie -O2,$(CFLAGS)) -fPIE -DMOD_ELF -Os
 SYSDIR := sys
 SYSFILES := GUI.SYS=$(SYSDIR)/GUI.SYS PONG.APP=$(SYSDIR)/PONG.APP CALC.APP=$(SYSDIR)/CALC.APP \
-            FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP PONG.BAS=$(SYSDIR)/pong.bas \
+            FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
             $(foreach i,$(wildcard icons/*.icb),$(shell echo $(notdir $(i)) | tr a-z A-Z)=$(i))
 
 # ARCH=32: estas apps dependen del modo largo (arrancan Linux de 64 bits, iPXE de 64 bits o el motor DOOM de 64 bits)
@@ -136,24 +194,49 @@ SYSFILES := $(filter-out $(addsuffix .APP=%,$(NO32)),$(SYSFILES))
 endif
 SYSPATHS := $(foreach f,$(SYSFILES),$(lastword $(subst =, ,$(f))))
 
+# Las fuentes (cirilico, kanas, texturas, la del logo) no van dentro del kernel: son datos y
+# pesaban ~18 KB de binario, que dejaban la build de 32 bits sin margen. Van en /SYS y el kernel
+# las carga al arrancar. Si falta el archivo, la consola se queda con CP437 y funciona igual.
+FONT.BIN: font_bos.h font_ext.h tools/mkfont.py
+	python3 tools/mkfont.py
+
 # los modulos de /SYS se compilan con -Os: el area /SYS de la imagen es fija (276 sectores) y con -O2 los
 # GCC nuevos (Arch) ya no cabian. La velocidad casi no cambia: el trabajo pesado lo hace el kernel.
 $(SYSDIR)/%.o: $(SYSDIR)/%.c kapi.h mod_head.h $(SYSDIR)/ui.h $(SYSDIR)/wtk.h $(SYSDIR)/binwin.h $(SYSDIR)/fatw.h
 	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -I. -c $< -o $@
 
+# los mismos fuentes compilados como PIE, para los modulos ELF (el kernel va -fno-pie y no se pueden mezclar)
+$(SYSDIR)/%.pie.o: $(SYSDIR)/%.c kapi.h mod_head.h $(SYSDIR)/ui.h $(SYSDIR)/wtk.h $(SYSDIR)/binwin.h $(SYSDIR)/fatw.h
+	$(CC) $(MODCFLAGS_PIE) -I. -c $< -o $@
+lib.pie.o: lib.c
+	$(CC) $(MODCFLAGS_PIE) -I. -c $< -o $@
+LIBO_PIE := lib.pie.o
+
+ifeq ($(MODFMT),elf)
+$(SYSDIR)/GUI.SYS: $(SYSDIR)/gui.pie.o $(LIBO_PIE) modpie.ld
+	$(MODLDPIE) $(SYSDIR)/gui.pie.o $(LIBO_PIE) -o $@
+else
 $(SYSDIR)/GUI.SYS: $(SYSDIR)/gui.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x300000 $(SYSDIR)/gui.o $(LIBO) -o $(SYSDIR)/gui.elf
 	objcopy -O binary $(SYSDIR)/gui.elf $@
+endif
 
 # Cada app de ventana se enlaza a su propia direccion para poder estar abierta a la vez.
 # La ranura de cada una tiene que ser MAS GRANDE que su span (codigo + datos + bss): si el bss de
 # una llega a donde se carga otra, al cargar la segunda se le borran las variables a la primera.
 # 'make layout' muestra el mapa y 'tools/layout.py' lo revisa solo antes de armar la imagen.
 # Reparto actual (0x400000-0x580000; iPXE se carga en 0x700000, no pasar de 0x6F0000):
-define APP
+define APP_ELF
+$(SYSDIR)/$(1).APP: $(SYSDIR)/$(2).pie.o $(LIBO_PIE) modpie.ld
+	$$(MODLDPIE) $(SYSDIR)/$(2).pie.o $$(LIBO_PIE) -o $$@
+endef
+define APP_PCBM
 $(SYSDIR)/$(1).APP: $(SYSDIR)/$(2).o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=$(3) $(SYSDIR)/$(2).o $(LIBO) -o $(SYSDIR)/$(2).elf
 	objcopy -O binary $(SYSDIR)/$(2).elf $$@
+endef
+define APP
+$(if $(call es_elf,$(1)),$(call APP_ELF,$(1),$(2),$(3)),$(call APP_PCBM,$(1),$(2),$(3)))
 endef
 $(eval $(call APP,PONG,pong,0x400000))
 $(eval $(call APP,CALC,calc,0x410000))
@@ -187,7 +270,7 @@ pc-basic.img: boot.bin stage2.bin kernel.bin $(SYSPATHS) tools/mksys.py
 	dd if=boot.bin   of=$@ conv=notrunc status=none
 	dd if=stage2.bin of=$@ bs=512 seek=1 conv=notrunc status=none
 	dd if=kernel.bin of=$@ bs=512 seek=5 conv=notrunc status=none
-	python3 tools/layout.py $(filter %.APP %.SYS,$(SYSPATHS))
+	@python3 tools/layout.py $(if $(filter elf,$(MODFMT)),$(foreach m,$(MODPCBM),$(wildcard $(SYSDIR)/$(m).APP)),$(filter %.APP %.SYS,$(SYSPATHS)))
 	python3 tools/mksys.py $(MKSYSL) $@ $(SYSFILES)
 	@echo "Imagen lista: $@"
 
@@ -431,7 +514,7 @@ $(B2B)/b2b_blobs.h: $(B2BRT) $(B2B)/bin2h.py
 	python3 $(B2B)/bin2h.py $@ $(B2BRT)
 $(B2B)/bas2bin: $(B2B)/main.c $(B2B)/b2b.c $(B2B)/b2b.h $(B2B)/b2b_blobs.h
 	cc -O2 -Wall -I. -o $@ $(B2B)/main.c
-$(SYSDIR)/pkg.o: $(B2B)/b2b.c $(B2B)/b2b.h $(B2B)/b2b_blobs.h
+$(SYSDIR)/pkg.o $(SYSDIR)/pkg.pie.o: $(B2B)/b2b.c $(B2B)/b2b.h $(B2B)/b2b_blobs.h
 bas2bin: $(B2B)/bas2bin
 
 # ---- BMG (BASIC-OS Motor Game): juegos de ejemplo en BASIC (tools/bmg/*.bas) -> store/ con icono de escritorio.

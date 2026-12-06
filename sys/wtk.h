@@ -89,7 +89,7 @@ WT_FN int wt_add(int type, int x, int y, int w, int h, const char *t)
     g = &WT.w[WT.n];
     memset(g, 0, sizeof *g);
     g->type = type; g->x = x; g->y = y; g->w = w; g->h = h;
-    g->fg = C_BLACK; g->bg = -1;
+    g->fg = C_T_TEXTO; g->bg = -1;
     if (t) scopy(g->text, t, (int)sizeof g->text);
     WT.dirty = 1;
     return WT.n++;
@@ -208,8 +208,8 @@ WT_FN void wt_text_clip(const struct surf *S, int x, int y, const char *t, int m
 
 WT_FN void wt_sunken(const struct surf *S, int x, int y, int w, int h, int fill)
 {
-    s_rect(S, x, y, w, h, C_DGREY);
-    s_rect(S, x + 1, y + 1, w - 1, h - 1, C_WHITE);
+    s_rect(S, x, y, w, h, C_T_SOMBRA);
+    s_rect(S, x + 1, y + 1, w - 1, h - 1, C_T_RESALTE2);
     s_rect(S, x + 1, y + 1, w - 2, h - 2, fill);
 }
 
@@ -222,46 +222,46 @@ WT_FN void wt_draw_widget(const struct surf *S, int i)
     int dis = (g->flags & WT_DISABLED) != 0;
     switch (g->type) {
     case WT_LABEL:
-        s_text(S, x, y, g->text, dis ? C_GREY : g->fg, g->bg);
+        s_text(S, x, y, g->text, dis ? C_T_TEXTO_DIS : g->fg, g->bg);
         break;
     case WT_BUTTON:
-        s_button(S, x, y, w, h, g->text, g->bg >= 0 ? g->bg : C_LGREY, dis ? C_GREY : g->fg, WT.pressed == i);
-        if (foc) s_frame(S, x + 3, y + 3, w - 6, h - 6, C_BLUE);
+        s_button(S, x, y, w, h, g->text, g->bg >= 0 ? g->bg : C_T_CARA, dis ? C_T_TEXTO_DIS : g->fg, WT.pressed == i);
+        if (foc) s_frame(S, x + 3, y + 3, w - 6, h - 6, C_T_ACENTO);
         break;
     case WT_CHECK:
-        wt_sunken(S, x, y + 1, 14, 14, dis ? C_LGREY : C_WHITE);
+        wt_sunken(S, x, y + 1, 14, 14, dis ? C_T_CARA : C_T_PAPEL);
         if (g->val && *g->val)
-            s_glyph(S, x + 3, y, 251, C_BLACK, -1);           /* palomita (CP437) */
-        s_text(S, x + 20, y, g->text, dis ? C_GREY : g->fg, g->bg);
-        if (foc) s_frame(S, x + 18, y - 1, slen(g->text) * 8 + 4, 18, C_BLUE);
+            s_glyph(S, x + 3, y, 251, C_T_TEXTO, -1);           /* palomita (CP437) */
+        s_text(S, x + 20, y, g->text, dis ? C_T_TEXTO_DIS : g->fg, g->bg);
+        if (foc) s_frame(S, x + 18, y - 1, slen(g->text) * 8 + 4, 18, C_T_ACENTO);
         break;
     case WT_INPUT: {
         int vis = (w - 8) / 8, len = g->buf ? slen(g->buf) : 0, from = len > vis - 1 ? len - (vis - 1) : 0;
-        wt_sunken(S, x, y, w, h, dis ? C_LGREY : C_WHITE);
-        if (foc) s_frame(S, x, y, w, h, C_BLUE);
+        wt_sunken(S, x, y, w, h, dis ? C_T_CARA : C_T_PAPEL);
+        if (foc) s_frame(S, x, y, w, h, C_T_ACENTO);
         if (g->buf)
-            wt_text_clip(S, x + 4, y + (h - 16) / 2, g->buf + from, vis, C_BLACK, -1);
+            wt_text_clip(S, x + 4, y + (h - 16) / 2, g->buf + from, vis, C_T_TEXTO, -1);
         if (foc && (WT.blink / 500) % 2 == 0)
-            s_rect(S, x + 4 + (len - from) * 8, y + (h - 16) / 2, 2, 16, C_BLACK);
+            s_rect(S, x + 4 + (len - from) * 8, y + (h - 16) / 2, 2, 16, C_T_TEXTO);
         break; }
     case WT_LIST: {
         int rows = wt_list_rows(g), r, sel = g->val ? *g->val : -1, sbar = g->nitems > rows;
         int tw = w - (sbar ? 12 : 0);
-        wt_sunken(S, x, y, w, h, C_WHITE);
-        if (foc) s_frame(S, x, y, w, h, C_BLUE);
+        wt_sunken(S, x, y, w, h, C_T_PAPEL);
+        if (foc) s_frame(S, x, y, w, h, C_T_ACENTO);
         if (g->top > g->nitems - rows) g->top = g->nitems - rows;
         if (g->top < 0) g->top = 0;
         for (r = 0; r < rows && g->top + r < g->nitems; r++) {
             int it = g->top + r, yy = y + 2 + r * 16, on = it == sel;
-            if (on) s_rect(S, x + 2, yy, tw - 4, 16, foc ? C_BLUE : C_GREY);
-            wt_text_clip(S, x + 4, yy, g->items[it] ? g->items[it] : "", (tw - 8) / 8, on ? C_WHITE : C_BLACK, -1);
+            if (on) s_rect(S, x + 2, yy, tw - 4, 16, foc ? C_T_ACENTO : C_T_CARA);
+            wt_text_clip(S, x + 4, yy, g->items[it] ? g->items[it] : "", (tw - 8) / 8, on ? C_WHITE : C_T_TEXTO, -1);
         }
         if (sbar) {
             int bx = x + w - 12, th = (h - 4) * rows / g->nitems, ty;
             if (th < 10) th = 10;
             ty = y + 2 + (h - 4 - th) * g->top / (g->nitems - rows);
-            s_rect(S, bx, y + 2, 10, h - 4, C_LGREY);
-            s_button(S, bx, ty, 10, th, "", C_GREY, C_BLACK, 0);
+            s_rect(S, bx, y + 2, 10, h - 4, C_T_CARA);
+            s_button(S, bx, ty, 10, th, "", C_T_CARA, C_T_TEXTO, 0);
         }
         break; }
     case WT_PROGRESS: {
@@ -270,17 +270,17 @@ WT_FN void wt_draw_widget(const struct surf *S, int i)
         if (v < 0) v = 0;
         if (v > g->vmax) v = g->vmax;
         fw = (int)((long)(w - 4) * v / g->vmax);
-        wt_sunken(S, x, y, w, h, C_WHITE);
+        wt_sunken(S, x, y, w, h, C_T_PAPEL);
         s_rect(S, x + 2, y + 2, fw, h - 4, g->bg >= 0 ? g->bg : C_GREEN);
         if (h >= 16) {
             char *o = utoa(t, (unsigned)((long)v * 100 / g->vmax));
             o[0] = '%'; o[1] = 0;
-            s_text_center(S, x + w / 2, y + (h - 16) / 2, t, C_BLACK, -1);
+            s_text_center(S, x + w / 2, y + (h - 16) / 2, t, C_T_TEXTO, -1);
         }
         break; }
     case WT_BOX:
-        s_frame(S, x, y + 8, w, h - 8, C_DGREY);
-        s_frame(S, x + 1, y + 9, w - 2, h - 10, C_WHITE);
+        s_frame(S, x, y + 8, w, h - 8, C_T_SOMBRA);
+        s_frame(S, x + 1, y + 9, w - 2, h - 10, C_T_RESALTE2);
         if (g->text[0]) s_text(S, x + 8, y, g->text, g->fg, WT.bg);
         break;
     case WT_CANVAS:
@@ -308,25 +308,25 @@ WT_FN void wt_paint(void)
         if (!(WT.w[i].flags & WT_HIDDEN))
             wt_draw_widget(&S, i);
     if (WT.nm) {
-        s_rect(&S, 0, 0, S.w, WT_MENU_H, C_GREY);
-        s_rect(&S, 0, WT_MENU_H - 1, S.w, 1, C_DGREY);
+        s_rect(&S, 0, 0, S.w, WT_MENU_H, C_T_CARA);
+        s_rect(&S, 0, WT_MENU_H - 1, S.w, 1, C_T_SOMBRA);
         for (i = 0; i < WT.nm; i++) {
             int on = WT.open == i;
-            if (on) s_rect(&S, WT.m[i].x, 1, WT.m[i].w, WT_MENU_H - 2, C_BLUE);
-            s_text(&S, WT.m[i].x + 8, 2, WT.m[i].title, on ? C_WHITE : C_BLACK, -1);
+            if (on) s_rect(&S, WT.m[i].x, 1, WT.m[i].w, WT_MENU_H - 2, C_T_ACENTO);
+            s_text(&S, WT.m[i].x + 8, 2, WT.m[i].title, on ? C_WHITE : C_T_TEXTO, -1);
         }
         if (WT.open >= 0) {
             const struct wt_menu *m = &WT.m[WT.open];
             int k, mw = 0, x = m->x, y = WT_MENU_H - 1;
             for (k = 0; k < m->n; k++) if (slen(m->items[k]) > mw) mw = slen(m->items[k]);
             mw = mw * 8 + 16;
-            s_rect(&S, x, y, mw + 2, m->n * 18 + 4, C_DGREY);
-            s_rect(&S, x, y, mw + 1, m->n * 18 + 3, C_WHITE);
-            s_rect(&S, x + 1, y + 1, mw, m->n * 18 + 2, C_LGREY);
+            s_rect(&S, x, y, mw + 2, m->n * 18 + 4, C_T_SOMBRA);
+            s_rect(&S, x, y, mw + 1, m->n * 18 + 3, C_T_RESALTE2);
+            s_rect(&S, x + 1, y + 1, mw, m->n * 18 + 2, C_T_CARA);
             for (k = 0; k < m->n; k++) {
                 int on = WT.hover == k;
-                if (on) s_rect(&S, x + 2, y + 2 + k * 18, mw - 2, 18, C_BLUE);
-                s_text(&S, x + 8, y + 3 + k * 18, m->items[k], on ? C_WHITE : C_BLACK, -1);
+                if (on) s_rect(&S, x + 2, y + 2 + k * 18, mw - 2, 18, C_T_ACENTO);
+                s_text(&S, x + 8, y + 3 + k * 18, m->items[k], on ? C_WHITE : C_T_TEXTO, -1);
             }
         }
     }
@@ -347,9 +347,9 @@ WT_FN void wt_paint(void)
         bw = maxl * 8 + 32; if (bw < 160) bw = 160; if (bw > S.w - 8) bw = S.w - 8;
         bh = lines * 16 + 56;
         bx = (S.w - bw) / 2; by = (S.h - bh) / 2;
-        s_rect(&S, bx + 3, by + 3, bw, bh, C_DGREY);
-        s_rect(&S, bx, by, bw, bh, C_WHITE);
-        s_frame(&S, bx, by, bw, bh, C_BLACK);
+        s_rect(&S, bx + 3, by + 3, bw, bh, C_T_SOMBRA);
+        s_rect(&S, bx, by, bw, bh, C_T_CARA);
+        s_frame(&S, bx, by, bw, bh, C_T_SOMBRA);
         ly = by + 12;
         for (k = 0; wm[k]; ) {
             char line[96];
@@ -357,10 +357,10 @@ WT_FN void wt_paint(void)
             while (wm[k] && wm[k] != '\n' && q < 95) line[q++] = wm[k++];
             line[q] = 0;
             if (wm[k] == '\n') k++;
-            wt_text_clip(&S, bx + 16, ly, line, (bw - 24) / 8, C_BLACK, -1);
+            wt_text_clip(&S, bx + 16, ly, line, (bw - 24) / 8, C_T_TEXTO, -1);
             ly += 16;
         }
-        s_button(&S, bx + bw / 2 - 30, by + bh - 30, 60, 22, "OK", C_LGREY, C_BLACK, 0);
+        s_button(&S, bx + bw / 2 - 30, by + bh - 30, 60, 22, "OK", C_T_CARA, C_T_TEXTO, 0);
     }
     WT.c->damage(WT.c, 0, 0, S.w, S.h);
     WT.dirty = 0;
@@ -608,7 +608,7 @@ WT_FN int wt_window(const char *title, int w, int h, int resizable, void (*build
     scopy(WT.title, title, (int)sizeof WT.title);
     WT.iw = w; WT.ih = h; WT.resizable = resizable;
     WT.build = build;
-    if (!WT.bgset) WT.bg = C_LGREY;
+    if (!WT.bgset) WT.bg = C_T_CARA;
     memset(&WT.app, 0, sizeof WT.app);
     WT.app.title = WT.title;
     WT.app.w = w; WT.app.h = h;

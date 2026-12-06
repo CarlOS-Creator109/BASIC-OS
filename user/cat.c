@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <unistd.h>
+#include <fcntl.h>
 /* cat [ARCHIVO...]: sin archivos lee la entrada (teclado o un tubo) */
 static int copy(int fd)
 {

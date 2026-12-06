@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <unistd.h>
+#include <fcntl.h>
 /* wc: lineas, palabras y bytes de la entrada (o de un archivo) */
 int main(int argc, char **argv)
 {
