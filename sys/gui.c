@@ -15,6 +15,7 @@
 #include "ui.h"
 #include "mod_head.h"
 #include "binwin.h"
+#include "tienda.h"
 #include "binicon.h"
 
 #define MAXW   10
@@ -987,12 +988,33 @@ static void launch(const char *name)
 #define BW_ORIG ((struct wapp *)(unsigned long)(BINWIN_ADDR + 24))
 #define BW_PUB  ((struct wapp *)(unsigned long)(BINWIN_ADDR + 24 + 128))
 
+/* nombre del candado (RAM_TIENDA) de un programa: sin la extension, hasta 11 letras */
+static void own_of(const char *name, char *own)
+{
+    int i;
+    for (i = 0; name[i] && name[i] != '.' && i < 11; i++) own[i] = name[i];
+    own[i] = 0;
+}
+/* un aviso del escritorio: en la terminal (la abre si no hay) */
+static struct win *term_win(void);
+static void desk_msg(const char *a, const char *b, const char *c)
+{
+    struct win *w = term_win();
+    if (!w) return;
+    K->con_select(w->term);
+    K->print(a); if (b) K->print(b); if (c) K->print(c);
+    K->con_select(0);
+    desk_dirty(0, 0, SW, SH);
+}
 static void bw_stop(struct wctx *c)
 {
+    char own[12];
     if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);   /* sus tareas se van con el */
     if (BW_ORIG->stop)
         BW_ORIG->stop(c);
+    own_of((const char *)BINWIN->name, own);
     binwin_clear();
+    tienda_free(K, own);                            /* la zona fija vuelve a estar libre */
 }
 
 /* ---- programas de la tienda REUBICABLES (kapi 13, binload.c): cada uno en sus bancos, varios a la vez ---- */
@@ -1001,6 +1023,13 @@ static int same_name(const char *a, const char *b)
     for (; *a && (*a & ~32) == (*b & ~32); a++, b++) ;
     return !*a && !*b;
 }
+
+static int is_b2b(const u8 *b, int n);
+static u32 b2b_entry;                               /* .BIN de bas2bin cargado, esperando al bucle principal */
+static int b2b_running;                             /* ... o ya corriendo */
+static char b2b_own[12];                            /* de los de antes: su nombre en el candado de la zona fija */
+static int b2b_rel;                                 /* reubicable: esta en sus bancos (b2b_mem), no en la zona fija */
+static unsigned long long b2b_mem[3];
 
 /* 1 = era reubicable y ya se atendio; 0 = es de los de antes (seguir con 0x9000000) */
 static int launch_rbin(const char *spec, const char *name)
@@ -1018,11 +1047,21 @@ static int launch_rbin(const char *spec, const char *name)
     for (i = 0; name[i] && name[i] != '.' && i < 11; i++)
         own[i] = name[i];
     own[i] = 0;
+    if (b2b_running || b2b_entry)                   /* ya hay un juego de bas2bin en marcha (una sola terminal de juego) */
+        return 1;
     r = (int)K->binload(0, spec, 0, 0, own, mem);
     if (r == 1)
         return 0;
     if (r < 0)
         return 1;
+    if (is_b2b((const u8 *)(unsigned long)mem[0], 8192)) {
+        /* programa BASIC de bas2bin: corre en una terminal desde el bucle principal (run_b2b), no aqui dentro del tic */
+        if (K->basic_busy()) { K->binload(1, 0, 0, 0, 0, mem); return 1; }
+        b2b_mem[0] = mem[0]; b2b_mem[1] = mem[1]; b2b_mem[2] = mem[2];
+        b2b_rel = 1;
+        b2b_entry = (u32)mem[2];
+        return 1;
+    }
     r = ((int (*)(const struct kapi *))(unsigned long)mem[2])(K);
     if (r == MOD_WINAPP) {
         const struct wapp *a = K->wm_take();
@@ -1052,16 +1091,27 @@ static int is_b2b(const u8 *b, int n)
     return 0;
 }
 
-static u32 b2b_entry;                               /* .BIN de bas2bin cargado, esperando al bucle principal */
-static int b2b_running;                             /* ... o ya corriendo: nadie mas puede cargar en 0x9000000 */
 
+/* el juego de bas2bin termino (o no pudo arrancar): devolver su memoria */
+static void b2b_done(void)
+{
+    if (b2b_rel) {
+        K->binload(1, 0, 0, 0, 0, b2b_mem);         /* sus tareas y sus bancos */
+        b2b_rel = 0;
+    } else {
+        if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);
+        tienda_free(K, b2b_own);
+    }
+}
 static void run_b2b(void)
 {
     struct win *w = term_win();
     u32 e = b2b_entry;
     b2b_entry = 0;
-    if (!w || K->basic_busy())
+    if (!w || K->basic_busy()) {
+        b2b_done();
         return;
+    }
     set_focus((int)(w - wins));
     term_hide_cursor(w);
     w->busy = 1;
@@ -1071,7 +1121,7 @@ static void run_b2b(void)
     K->con_select(0);
     b2b_running = 0;
     w->busy = 0;
-    if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);
+    b2b_done();
     if (w->closing)
         win_close((int)(w - wins));
 }
@@ -1100,26 +1150,46 @@ static void launch_bin(const char *spec)
                 return;
             }
         if (!b2b_running && !b2b_entry && !K->basic_busy()) {
+            char viejo[12];
             if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);
+            own_of(busy, viejo);
             binwin_clear();                         /* aviso viejo (un programa que se cayo): ya no hay ventana */
+            tienda_free(K, viejo);
         } else
             return;
     }
-    n = K->read(spec, (char *)(unsigned long)BIN_BASE, (int)BIN_MAX, &total);
-    if (n < 16 || (unsigned)n != total || h->magic != 0x4D424350u || h->base != BIN_BASE ||
-        h->end > BIN_BASE + BIN_MAX || h->end < BIN_BASE + (unsigned)n || h->entry < BIN_BASE || h->entry >= BIN_BASE + (unsigned)n)
-        return;
-    memset((void *)(unsigned long)(BIN_BASE + (unsigned)n), 0, h->end - (BIN_BASE + (unsigned)n));
-    if (is_b2b((const u8 *)(unsigned long)BIN_BASE, n)) {
-        /* programa BASIC hecho con bas2bin (un juego con BMG...): corre en una terminal, como si se escribiera RUN.
-         * Aqui estamos dentro del tic del escritorio: se arranca desde el bucle principal (run_b2b) */
-        if (!K->basic_busy())
-            b2b_entry = h->entry;
-        return;
+    {   /* de los de antes: la zona fija es de UNO a la vez (kernel, RAM_TIENDA). Si la tiene otro, no se carga encima */
+        char own[12];
+        own_of(name, own);
+        if (!tienda_take(K, own)) {
+            desk_msg("\n", name, ": es un programa de los de antes (sin reubicar) y la zona de programas la usa ");
+            desk_msg(tienda_owner(K), ". Cierralo y vuelve a abrirlo.\n", 0);
+            return;
+        }
+        n = K->read(spec, (char *)(unsigned long)BIN_BASE, (int)BIN_MAX, &total);
+        if (n < 16 || (unsigned)n != total || h->magic != 0x4D424350u || h->base != BIN_BASE ||
+            h->end > BIN_BASE + BIN_MAX || h->end < BIN_BASE + (unsigned)n || h->entry < BIN_BASE || h->entry >= BIN_BASE + (unsigned)n) {
+            tienda_free(K, own);
+            return;
+        }
+        memset((void *)(unsigned long)(BIN_BASE + (unsigned)n), 0, h->end - (BIN_BASE + (unsigned)n));
+        if (is_b2b((const u8 *)(unsigned long)BIN_BASE, n)) {
+            /* programa BASIC hecho con bas2bin (un juego con BMG...): corre en una terminal, como si se escribiera RUN.
+             * Aqui estamos dentro del tic del escritorio: se arranca desde el bucle principal (run_b2b) */
+            if (!K->basic_busy()) {
+                b2b_entry = h->entry;
+                for (i = 0; own[i]; i++) b2b_own[i] = own[i];
+                b2b_own[i] = 0;
+            } else
+                tienda_free(K, own);
+            return;
+        }
+        r = ((int (*)(const struct kapi *))(unsigned long)h->entry)(K);
+        if (r != MOD_WINAPP) {
+            if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);   /* sus tareas se van con el */
+            tienda_free(K, own);
+        }
     }
-    r = ((int (*)(const struct kapi *))(unsigned long)h->entry)(K);
-    if (r != MOD_WINAPP)
-        if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);   /* sus tareas se van con el */
     if (r == MOD_WINAPP) {
         const struct wapp *a = K->wm_take();
         if (a) {
@@ -1134,6 +1204,10 @@ static void launch_bin(const char *spec)
             win_new(0, BW_PUB, name);
             return;
         }
+        {   char own[12];                           /* dijo que abria ventana pero no dio ninguna: se acabo */
+            if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);
+            own_of(name, own);
+            tienda_free(K, own); }
     }
     K->set_tick(wm_hook);                           /* era de pantalla completa: repintar todo */
     desk_dirty(0, 0, SW, SH);

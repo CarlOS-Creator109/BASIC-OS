@@ -1347,6 +1347,7 @@ static void exec_fail(int r)
     else if (r == -3)  fail("FILE TOO LARGE  ERROR");
     else if (r == -4)  fail("DESKTOP ALREADY OPEN  ERROR");
     else if (r == -5)  fail("OUT OF MEMORY  ERROR");
+    else if (r == -6)  fail("PROGRAM AREA IN USE  ERROR");   /* otro programa de los de antes tiene 0x9000000 */
     else               fail("BAD MODULE  ERROR");
 }
 
@@ -1377,10 +1378,12 @@ static void ruby_cmd(int irb)
         for (j = 0; f[j]; j++) file[i + j] = f[j];
         file[i + j] = 0;
         r = plat_runbin(file);
-        if (r == RB_BUSY) break;
+        if (r == RB_BUSY || r == -6) break;
     }
     if (r == RB_BUSY)
         puts_("IRB Y RUBY CORREN EN LA CONSOLA: SAL DEL DESKTOP Y ESCRIBELO AHI\n");
+    else if (r == -6)
+        exec_fail(r);
     else if (r < 0)
         puts_(irb ? "NO ENCUENTRO /APPS/IRB.BIN: INSTALA RUBY CON PKG\n" : "NO ENCUENTRO /APPS/MRUBY.BIN: INSTALA RUBY CON PKG\n");
 }

@@ -15,6 +15,7 @@
 #include "kapi.h"
 #include "mod_head.h"
 #include "sys/binwin.h"
+#include "sys/tienda.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -536,7 +537,20 @@ static int ask_message(char *msg, const char *head)
 }
 
 /* hid = "NEW" para un hilo nuevo (con title) o el numero de un hilo. Devuelve 1 si el hub dijo OK. */
+static int send_post_in(const char *hid, const char *title, const char *msg, int mlen, char *newid);
+/* el envio se arma en la zona fija 0x9000000: se toma con el candado del kernel mientras dura */
 static int send_post(const char *hid, const char *title, const char *msg, int mlen, char *newid)
+{
+    int r;
+    if (!tienda_take(K, "FORO")) {
+        pr("FORO: la memoria donde se arma el envio la usa "); pr(tienda_owner(K)); pr(": cierralo primero.\n");
+        return 0;
+    }
+    r = send_post_in(hid, title, msg, mlen, newid);
+    tienda_free(K, "FORO");
+    return r;
+}
+static int send_post_in(const char *hid, const char *title, const char *msg, int mlen, char *newid)
 {
     char key[64];
     struct mbox *m = (struct mbox *)(unsigned long)MBOX_ADDR;

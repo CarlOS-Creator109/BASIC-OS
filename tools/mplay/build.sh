@@ -33,14 +33,20 @@ CF="-O2 -fno-pic -fno-pie -fno-stack-protector -fcf-protection=none -fno-asynchr
 musl-gcc $CF -c mplay.c -o mplay.o
 musl-gcc $CF -mgeneral-regs-only -c linux.c -o linux.o
 musl-gcc -c syscall.S -o syscall.o
-ld -m elf_x86_64 -T mplay.ld --defsym=MODBASE=0x9000000 -nostdlib -z noexecstack --no-warn-rwx-segments -o mplay.elf \
-   mplay.o linux.o syscall.o -L"$OUT/lib" -lavformat -lavcodec -lswscale -lswresample -lavutil "$MUSL/libc.a" "$LIBGCC"
+LINK="ld -m elf_x86_64 -T mplay.ld -nostdlib -z noexecstack --no-warn-rwx-segments"
+LIBS="mplay.o linux.o syscall.o -L$OUT/lib -lavformat -lavcodec -lswscale -lswresample -lavutil $MUSL/libc.a $LIBGCC"
+$LINK --defsym=MODBASE=0x9000000 -o mplay.elf $LIBS
 if readelf -S mplay.elf | grep -q '\.tdata\|\.tbss'; then
     if [ "$(readelf -S mplay.elf | awk '/\.tdata|\.tbss/ {print $6}' | grep -v '^0*$' | head -1)" != "" ]; then
         echo "AVISO: el programa usa variables por hilo (TLS); la capa Linux no las prepara"; exit 1
     fi
 fi
-objcopy -O binary mplay.elf "$TOP/store/MPLAY.BIN"
-END=$(nm mplay.elf | awk '/ __mod_end$/ {print $1}')
-echo "store/MPLAY.BIN: $(stat -c %s "$TOP/store/MPLAY.BIN") bytes, termina en 0x$END (limite 0xaa00000, donde van los plugins)"
-[ $((0x$END)) -le $((0xAA00000)) ] || { echo "ERROR: MPLAY pisa la zona de los plugins"; exit 1; }
+# REUBICABLE: el mismo enlace a 0x19000000 y tools/mkreloc deja la tabla de direcciones detras. Asi el kernel lo pone en
+# sus propios bancos (binload.c) y nunca usa la zona fija 0x9000000: PKG, NetSurf y MPLAY pueden estar abiertos a la vez.
+$LINK --defsym=MODBASE=0x19000000 -o mplay.hi.elf $LIBS
+[ -x "$TOP/tools/mkreloc" ] || cc -O2 -Wall -o "$TOP/tools/mkreloc" "$TOP/tools/mkreloc.c"
+objcopy -O binary mplay.elf mplay.lo.bin
+objcopy -O binary mplay.hi.elf mplay.hi.bin
+"$TOP/tools/mkreloc" mplay.lo.bin mplay.hi.bin "$TOP/store/MPLAY.BIN"
+rm -f mplay.lo.bin mplay.hi.bin mplay.hi.elf
+echo "store/MPLAY.BIN: $(stat -c %s "$TOP/store/MPLAY.BIN") bytes, reubicable (va a sus propios bancos de RAM)"

@@ -27,6 +27,7 @@
 #include "kapi.h"
 #include "mod_head.h"
 #include "sys/binwin.h"
+#include "sys/tienda.h"
 
 typedef unsigned char  u8;
 typedef unsigned short u16;
@@ -288,7 +289,24 @@ static int load_file(const char *name, u32 *size)
     return -1;
 }
 
+static int play_run(const struct kapi *api);
+/* al cargar un archivo, PLAY lo pone en la zona fija 0x9000000: la toma con el candado del kernel mientras reproduce.
+ * Con MEM: el video ya esta donde dice quien llama (su banco): no hace falta. */
 int mod_main(const struct kapi *api)
+{
+    const char *a = api->args;
+    int r, lock = !(a && a[0] == 'M' && a[1] == 'E' && a[2] == 'M' && a[3] == ':');
+    if (lock && !tienda_take(api, "PLAY")) {
+        api->print("PLAY: LA MEMORIA DONDE SE CARGA EL VIDEO LA USA ");
+        api->print(tienda_owner(api));
+        api->print(": CIERRALO PRIMERO\n");
+        return 1;
+    }
+    r = play_run(api);
+    if (lock) tienda_free(api, "PLAY");
+    return r;
+}
+static int play_run(const struct kapi *api)
 {
     const u8 *base = (const u8 *)(unsigned long)VBUF;
     int mem = 0;

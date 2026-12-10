@@ -10,6 +10,7 @@
 #include "kapi.h"
 #include "mod_head.h"
 #include "sys/binwin.h"
+#include "sys/tienda.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -120,7 +121,20 @@ static void ask_url(void)
 }
 
 /* manda la pregunta por BNM y deja la respuesta en LIST_ADDR; devuelve su largo (0 = fallo) */
+static u32 ask_in(const char *q, int ql);
+/* la pregunta se arma en la zona fija 0x9000000: se toma con el candado del kernel mientras dura */
 static u32 ask(const char *q, int ql)
+{
+    u32 r;
+    if (!tienda_take(K, "IA")) {
+        pr("IA: la memoria donde se arma el envio la usa "); pr(tienda_owner(K)); pr(": cierralo primero.\n");
+        return 0;
+    }
+    r = ask_in(q, ql);
+    tienda_free(K, "IA");
+    return r;
+}
+static u32 ask_in(const char *q, int ql)
 {
     struct mbox *m = (struct mbox *)(unsigned long)MBOX_ADDR;
     u8 *out = (u8 *)(unsigned long)APP_BASE;

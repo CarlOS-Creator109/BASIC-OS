@@ -44,10 +44,13 @@ static u8 ist2[16384] __attribute__((aligned(16)));    /* excepciones (tambien s
 
 void user_fault(u64 vec, u64 rip, u64 cr2, u64 err);     /* user.c */
 void user_tick(u64 *f);
-void irq_set_rsp0(u64 v) { tss.rsp0 = v; }               /* pila del kernel para las interrupciones que llegan de ring 3 */
+static u8 ist3[1024] __attribute__((aligned(16)));      /* trampolin de las IRQ: solo unas instrucciones, sin interrupciones */
+u64 irq_rsp0;                                            /* copia de tss.rsp0 para el trampolin (asm) */
+void irq_set_rsp0(u64 v) { tss.rsp0 = v; irq_rsp0 = v; }  /* pila del kernel para las interrupciones que llegan de ring 3 */
 
 /* ---- stubs ---- */
 extern void irq0_entry(void), irq_other_m(void), irq_other_s(void), irq_spurious(void), nmi_entry(void);
+extern void irq0_tramp(void), irq_other_m_tramp(void), irq_other_s_tramp(void), irq_spurious_tramp(void);
 #define EXC_DECL(n) extern void exc##n(void);
 EXC_DECL(0) EXC_DECL(1) EXC_DECL(3) EXC_DECL(4) EXC_DECL(5) EXC_DECL(6) EXC_DECL(7) EXC_DECL(8) EXC_DECL(9)
 EXC_DECL(10) EXC_DECL(11) EXC_DECL(12) EXC_DECL(13) EXC_DECL(14) EXC_DECL(16) EXC_DECL(17) EXC_DECL(18) EXC_DECL(19)
@@ -75,7 +78,30 @@ __asm__(
     /* otras IRQ (estan enmascaradas; por si acaso) */
     ".globl irq_other_m\nirq_other_m:\n push %rax\n mov $0x20, %al\n outb %al, $0x20\n pop %rax\n iretq\n"
     ".globl irq_other_s\nirq_other_s:\n push %rax\n mov $0x20, %al\n outb %al, $0xA0\n outb %al, $0x20\n pop %rax\n iretq\n"
-    ".globl irq_spurious\nirq_spurious:\n iretq\n");
+    ".globl irq_spurious\nirq_spurious:\n iretq\n"
+    /* ---- TRAMPOLIN (zona roja) ----
+     * MPLAY, NetSurf, Ruby... traen codigo de gcc normal (FFmpeg, dav1d, musl, mruby) que usa la "zona roja": los 128
+     * bytes DEBAJO de rsp, sin moverlo. Esos programas corren en el anillo 0, y en el anillo 0 el procesador deja el
+     * marco de una interrupcion justo debajo de rsp: cada tic del reloj les machacaba variables locales (dav1d se caia
+     * escribiendo en direcciones locas, FFmpeg fallaba "a veces"). Ahora las IRQ entran por una pila IST pequena, y con
+     * las interrupciones todavia apagadas el trampolin copia el marco 128 bytes MAS ABAJO de rsp (o a tss.rsp0 si
+     * venian del anillo 3, como hace el procesador) y sigue en el manejador de siempre, ya fuera de la IST: asi
+     * nadie anida sobre la IST (el problema que tenia ponerle IST al reloj) y la zona roja queda intacta. */
+    ".macro TRAMP name, dest\n.globl \\name\n\\name:\n"
+    " push %rbx\n push %rax\n"                       /* 0 rax, 8 rbx, 16 rip, 24 cs, 32 rflags, 40 rsp, 48 ss */
+    " testb $3, 24(%rsp)\n jnz 1f\n"
+    " mov 40(%rsp), %rax\n sub $128, %rax\n and $-16, %rax\n jmp 2f\n"
+    "1: mov irq_rsp0(%rip), %rax\n"
+    "2: sub $56, %rax\n"
+    " mov 48(%rsp), %rbx\n mov %rbx, 48(%rax)\n mov 40(%rsp), %rbx\n mov %rbx, 40(%rax)\n"
+    " mov 32(%rsp), %rbx\n mov %rbx, 32(%rax)\n mov 24(%rsp), %rbx\n mov %rbx, 24(%rax)\n"
+    " mov 16(%rsp), %rbx\n mov %rbx, 16(%rax)\n mov 8(%rsp), %rbx\n mov %rbx, 8(%rax)\n"
+    " mov 0(%rsp), %rbx\n mov %rbx, 0(%rax)\n"
+    " mov %rax, %rsp\n pop %rax\n pop %rbx\n jmp \\dest\n.endm\n"
+    "TRAMP irq0_tramp, irq0_entry\n"
+    "TRAMP irq_other_m_tramp, irq_other_m\n"
+    "TRAMP irq_other_s_tramp, irq_other_s\n"
+    "TRAMP irq_spurious_tramp, irq_spurious\n");
 
 static void set_gate(int v, void (*fn)(void), int ist)
 {
@@ -144,8 +170,27 @@ void exc_handler(struct xframe *f)
             vga_puts(st[4] == 0x1B ? "  (SS correcto)" : "  <<< SS MALO: deberia ser 0x1B");
         }
     }
-    if (f->rip >= 0x9000000ull && f->rip < 0xB000000ull)
-        vga_puts("\n(EL FALLO FUE EN UN PROGRAMA DE LA TIENDA)");
+    if (f->rip >= 0x9000000ull && f->rip < 0xB000000ull) {
+        /* cual: el que tiene ventana abierta (sys/binwin.h, lo anota PKG o el escritorio) o el ultimo de RUNBIN */
+        const char *who = 0;
+        const volatile u32 *bw = (const volatile u32 *)0xB2F0000ul;
+        if (ram_api(3 /* RAM_INFO */, 0, 3, 0) > 0xB2F1000ull && bw[0] == 0x4E494257u && bw[1] == ~0x4E494257u)
+            who = (const char *)(unsigned long)(0xB2F0000ul + 8);
+        else if (g_tienda[0])
+            who = g_tienda;
+        vga_puts("\n(EL FALLO FUE EN UN PROGRAMA DE LA TIENDA");
+        if (who) {
+            char nb[17];
+            int k;
+            for (k = 0; k < 16 && who[k] >= ' ' && who[k] < 127; k++) nb[k] = who[k];
+            nb[k] = 0;
+            vga_puts(": ");
+            vga_puts(nb);
+        }
+        vga_puts("; PARA addr2line: ");
+        hex(b, f->rip); vga_puts(b);
+        vga_puts(")");
+    }
     else if (f->rip >= 0xB000000ull && f->rip < 0x80000000ull) {
         u64 st = 0;
         const char *who = ram_owner(f->rip, &st);
@@ -305,6 +350,8 @@ void irq_init(void)
     gdt[4] = 0x00AFFA000000FFFFull;             /* 0x20 codigo de usuario de 64 bits: selector 0x23 */
     tss.ist[0] = (u64)(unsigned long)(ist1 + sizeof ist1);
     tss.ist[1] = (u64)(unsigned long)(ist2 + sizeof ist2);
+    tss.ist[2] = (u64)(unsigned long)(ist3 + sizeof ist3);
+    irq_rsp0 = tss.rsp0;
     tss.iomap = sizeof tss;
     base = (u64)(unsigned long)&tss;
     gdt[5] = (sizeof tss - 1) | ((base & 0xFFFFFF) << 16) | (0x89ull << 40) | (((base >> 24) & 0xFF) << 56);
@@ -313,7 +360,7 @@ void irq_init(void)
     d.base = (u64)(unsigned long)gdt;
     __asm__ volatile("lgdt %0" : : "m"(d));
     __asm__ volatile("mov $0x28, %%ax; ltr %%ax" : : : "rax");
-    for (i = 0; i < 256; i++) set_gate(i, irq_spurious, 0);
+    for (i = 0; i < 256; i++) set_gate(i, irq_spurious_tramp, 3);
     set_gate(0, exc0, 2); set_gate(1, exc1, 2); set_gate(2, nmi_entry, 2); set_gate(3, exc3, 2); set_gate(4, exc4, 2);
     set_gate(5, exc5, 2); set_gate(6, exc6, 2); set_gate(7, exc7, 2); set_gate(8, exc8, 2); set_gate(9, exc9, 2);
     set_gate(10, exc10, 2); set_gate(11, exc11, 2); set_gate(12, exc12, 2); set_gate(13, exc13, 2);
@@ -325,10 +372,10 @@ void irq_init(void)
      * casi nunca se daba; con KVM, o en una maquina de verdad, revienta al primer tic desde ring 3.
      * Con ist 0 el procesador usa tss.rsp0 cuando viene de ring 3 (lo pone irq_set_rsp0 por proceso)
      * y la pila actual cuando viene de ring 0: las dos anidan bien. */
-    set_gate(0x20, irq0_entry, 0);
-    for (i = 0x21; i < 0x28; i++) set_gate(i, irq_other_m, 0);
-    for (i = 0x28; i < 0x30; i++) set_gate(i, irq_other_s, 0);
-    set_gate(0x27, irq_spurious, 0);
+    set_gate(0x20, irq0_tramp, 3);              /* IST 3 = trampolin: ver TRAMP arriba (la zona roja) */
+    for (i = 0x21; i < 0x28; i++) set_gate(i, irq_other_m_tramp, 3);
+    for (i = 0x28; i < 0x30; i++) set_gate(i, irq_other_s_tramp, 3);
+    set_gate(0x27, irq_spurious_tramp, 3);
     __asm__ volatile("cli");
     bios_mask1 = inb(0x21);
     bios_mask2 = inb(0xA1);

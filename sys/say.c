@@ -1205,17 +1205,28 @@ static const char *parse_opts(const char *a)
     return a;
 }
 
+/* memoria de trabajo: un banco prestado por el kernel (32 MB; SAY usa ~15). Las direcciones de arriba son los
+ * desplazamientos dentro de el. Con un kernel sin bancos se usa la zona fija de siempre (0xA000000). */
+static unsigned long say_bank;
+#define SAYMEM(a) ((a) - SEGBASE + (say_bank ? say_bank : SEGBASE))
+
 __attribute__((noinline)) static int real_main(const struct kapi *api)
 {
     const char *a;
-    u8 *txt = (u8 *)TXTBASE;
+    u8 *txt;
     int len, interactive = 0;
 
     K = api;
-    sg = (Seg *)SEGBASE;
-    CP = (int *)CPBASE;
-    FB = (float *)FBASE;
-    AUD = (s16 *)AUDBASE;
+    say_bank = 0;
+    if (K->ver >= 7 && K->ram) {
+        say_bank = (unsigned long)K->ram(RAM_ALLOC, 0, 1, "SAY");
+        if (!say_bank) { K->print("SAY: NO HAY RAM LIBRE (UN BANCO DE 32 MB)\n"); return 1; }
+    }
+    txt = (u8 *)SAYMEM(TXTBASE);
+    sg = (Seg *)SAYMEM(SEGBASE);
+    CP = (int *)SAYMEM(CPBASE);
+    FB = (float *)SAYMEM(FBASE);
+    AUD = (s16 *)SAYMEM(AUDBASE);
     naud = 0; aborted = 0; g_show = 0; t_synth = n_synth = 0; g_f0 = 0; g_rate = 1.0; g_voice = 'm';
     g_lang[0] = 'e'; g_lang[1] = 's'; g_lang[2] = 0;
     rng = 12345;
@@ -1301,6 +1312,9 @@ __attribute__((noinline)) static int real_main(const struct kapi *api)
 
 int mod_main(const struct kapi *api)
 {
+    int r;
     sse_on();                                /* antes de que nada toque un registro xmm */
-    return real_main(api);
+    r = real_main(api);
+    if (say_bank) { api->ram(RAM_FREE, say_bank, 0, 0); say_bank = 0; }
+    return r;
 }

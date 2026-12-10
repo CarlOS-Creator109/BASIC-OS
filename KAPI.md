@@ -18,7 +18,7 @@ El kernel carga el módulo (PCBM plano o ELF, ver `ELF-LOADER.md`), y llama a `m
 Dentro no hay libc: nada de `printf`, `malloc`, `memcpy`… solo `K`. Si necesitas memoria, pídela con
 `K->ram`. Si necesitas copiar bytes, escribe tu propio bucle.
 
-**Versión actual: `KAPI_VER 17`** (campo `K->ver`). Los campos se agregan al final entre versiones;
+**Versión actual: `KAPI_VER 18`** (campo `K->ver`). Los campos se agregan al final entre versiones;
 los viejos no se mueven, así que un módulo viejo sigue cargando. Comprueba `K->ver >= N` antes de usar
 algo de una versión nueva.
 
@@ -70,6 +70,30 @@ Ctrl derecho...). `WK_SC(k)` saca el scancode. Los caracteres siguen llegando ig
 `int handoff_prep(void)`: deja la máquina quieta justo antes de saltar a otro sistema (BASHTERM, Tiny Core). Calla el
 sonido, apaga el DMA (bit "bus master" de PCI) de todo menos la pantalla y los puentes, y devuelve el PIC y el reloj a
 como los dejó la BIOS. Después de esto BOS ya no atiende nada. Devuelve cuántos dispositivos tenían el DMA encendido.
+
+## El candado de la zona fija: `K->ram(RAM_TIENDA, ...)` *(v18)*
+
+La zona `0x9000000-0xB000000` (banco "TIENDA") es fija: ahí van los `.BIN` de los de antes (sin tabla RLOC), ahí baja
+PKG, ahí arman FORO e IA sus envíos y ahí carga PLAY un video. Antes cada uno solo miraba el aviso de `sys/binwin.h` y
+se podían pisar. Ahora el kernel lleva quién la tiene, y quien la use la toma antes y la suelta al terminar:
+
+| llamada | qué hace |
+|---|---|
+| `K->ram(RAM_TIENDA, 0, TND_TAKE, "NOMBRE")` | la toma; devuelve `0x9000000`, o `0` si la tiene otro (el mismo nombre otra vez vale) |
+| `K->ram(RAM_TIENDA, 0, TND_FREE, "NOMBRE")` | la suelta si es suya (`who = 0` la suelta siempre) |
+| `K->ram(RAM_TIENDA, 0, TND_OWNER, 0)` | quién la tiene: puntero a su nombre, o `0` |
+| `K->ram(RAM_TIENDA, (u64)"DE", TND_GIVE, "A")` | se la pasa de `DE` a `A` (PKG abre la ventana de un `.BIN` viejo y se va) |
+
+`sys/tienda.h` trae `tienda_take/free/owner/give`, que no hacen nada con un kernel viejo. Si la zona está tomada,
+RUNBIN da `?PROGRAM AREA IN USE ERROR`, PKG dice quién la usa, y el escritorio avisa en la terminal en vez de cargar
+encima. **Lo normal es no necesitarla**: un programa reubicable (tabla RLOC o ELF PIE) va a sus propios bancos y
+nunca toca la zona fija. Desde 0654 todo lo de `store/` es reubicable: MPLAY y su plugin, MRUBY/IRB/RUBY, BCC y lo que
+BCC compila, y los .BIN de bas2bin (empaquetados y nativos).
+
+**Zona roja (64 bits).** FFmpeg, dav1d, musl y mruby se compilan con gcc normal y usan los 128 bytes de debajo de
+`rsp` sin moverlo. Como corren en el anillo 0, el procesador dejaba ahí el marco de cada interrupción del reloj. Desde
+0654 las IRQ entran por una pila IST de paso que copia el marco 128 bytes más abajo antes de seguir: los programas
+compilados sin `-mno-red-zone` ya no se rompen al azar.
 
 ## Códigos de retorno de `mod_main`
 

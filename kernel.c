@@ -432,6 +432,7 @@ int plat_run3(const char *spec, const char *args)
     return r == -2 || r == -5 ? -2 : r == -3 ? -5 : r;      /* a los codigos de exec_fail() de BASIC */
 }
 
+char g_tienda[16];                          /* ver kernel.h */
 int plat_runbin(const char *spec)
 {
     const struct { u32 magic, end, entry, base; } *h = (const void *)(unsigned long)RB_BASE;
@@ -457,18 +458,23 @@ int plat_runbin(const char *spec)
             return r == MOD_WINAPP ? MODERR_BADHDR : 0;
         }
     }
+    {   int i, k = 0;                           /* su nombre: el del candado y el de la pantalla de error (irq.c) */
+        for (i = 0; spec[i]; i++) if (spec[i] == '/' || spec[i] == ':') k = i + 1;
+        for (i = 0; spec[k + i] && i < 15; i++) g_tienda[i] = spec[k + i];
+        g_tienda[i] = 0; }
+    if (!ram_api(RAM_TIENDA, 0, TND_TAKE, g_tienda))   /* de los de antes: la zona fija es de uno solo a la vez */
+        return MODERR_TIENDA;
     n = fs_read(spec, (char *)(unsigned long)RB_BASE, (int)RB_MAX, &total);
-    if (n < 0)
-        return MODERR_NOFILE;
-    if (total > RB_MAX)
-        return MODERR_TOOBIG;
-    if (n < 16 || h->magic != 0x4D424350u || h->base != RB_BASE || h->end < RB_BASE + (unsigned)n ||
-        h->end > RB_BASE + RB_MAX || h->entry < RB_BASE || h->entry >= RB_BASE + (unsigned)n)
-        return MODERR_BADHDR;
+    if (n < 0 || total > RB_MAX || n < 16 || h->magic != 0x4D424350u || h->base != RB_BASE || h->end < RB_BASE + (unsigned)n ||
+        h->end > RB_BASE + RB_MAX || h->entry < RB_BASE || h->entry >= RB_BASE + (unsigned)n) {
+        ram_api(RAM_TIENDA, 0, TND_FREE, g_tienda);
+        return n < 0 ? MODERR_NOFILE : total > RB_MAX ? MODERR_TOOBIG : MODERR_BADHDR;
+    }
     memset((char *)(unsigned long)(RB_BASE + (unsigned)n), 0, h->end - (RB_BASE + (unsigned)n));
     entry = (int (*)(const struct kapi *))(unsigned long)h->entry;
     r = entry(&kernel_api);
     task_api(TASK_KILLRANGE, (void (*)(void *))(unsigned long)RB_BASE, (void *)0xB000000ul, 0);
+    ram_api(RAM_TIENDA, 0, TND_FREE, g_tienda);
     return r == MOD_WINAPP ? MODERR_BADHDR : 0;
 }
 

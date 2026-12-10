@@ -259,6 +259,7 @@ void cpu_idle(void);                     /* espera la siguiente interrupcion (hl
 u64  irq_bios_enter(void);
 void irq_bios_leave(u64 st);
 void irq_shutdown(void);
+extern char g_tienda[16];               /* el ultimo programa de la tienda en 0x9000000 (RUNBIN): para la pantalla de error */
 extern volatile u64 irq_ticks;           /* milisegundos desde irq_init() (solo 64 bits) */
 long task_api(int op, void (*fn)(void *), void *arg, const char *name);
 int  task_line(int i, char *out);
@@ -289,6 +290,7 @@ int pci_find(int class, int sub, int prog, int nth, int *bus, int *dev, int *fn)
 int pci_stop_dma(void);                 /* apaga el DMA de todo (menos pantalla y puentes): antes de BASHTERM */
 void *map_mmio(u64 phys, u32 size);   /* mmio.c */
 const char *ram_owner(u64 addr, u64 *start);   /* ram.c */
+void ram_tienda_reset(void);                    /* ram.c: suelta el candado de 0x9000000 (tras un fallo) */
 long bin_api(int op, const char *spec, const void *buf, unsigned len, const char *owner, unsigned long long *out);   /* binload.c */
 /* vgpu.c: virtio-gpu (QEMU -vga virtio): cualquier resolucion */
 int  vgpu_present(void);

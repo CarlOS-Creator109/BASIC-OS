@@ -32,12 +32,17 @@ MUSL=$(dirname "$(musl-gcc -v 2>&1 | grep -o '[^ "]*musl-gcc.specs' | head -1)")
 [ -f "$MUSL/libc.a" ] || MUSL=/usr/lib/x86_64-linux-musl
 LIBGCC=$(gcc -print-libgcc-file-name)
 musl-gcc -O2 -fno-pic -fno-pie -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables -I"$OUT/include" -I"$TOP" -c av1.c -o av1.o
-ld -m elf_x86_64 -T ../mplay.ld --defsym=MODBASE=0xAA00000 -nostdlib -z noexecstack --no-warn-rwx-segments -o av1.elf \
-   av1.o "$OUT/lib/libdav1d.a" "$MUSL/libc.a" "$LIBGCC"
+LINK="ld -m elf_x86_64 -T ../mplay.ld -nostdlib -z noexecstack --no-warn-rwx-segments"
+LIBS="av1.o $OUT/lib/libdav1d.a $MUSL/libc.a $LIBGCC"
+$LINK --defsym=MODBASE=0x9000000 -o av1.elf $LIBS
 if [ -n "$(readelf -S av1.elf | awk '/\.tdata|\.tbss/ {print $6}' | grep -v '^0*$')" ]; then
     echo "AVISO: el plugin usa variables por hilo (TLS)"; exit 1
 fi
-objcopy -O binary av1.elf "$TOP/store/MPLAYAV1.BIN"
-END=$(nm av1.elf | awk '/ __mod_end$/ {print $1}')
-echo "store/MPLAYAV1.BIN: $(stat -c %s "$TOP/store/MPLAYAV1.BIN") bytes, termina en 0x$END (limite 0xb000000)"
-[ $((0x$END)) -le $((0xB000000)) ] || { echo "ERROR: el plugin no cabe"; exit 1; }
+# REUBICABLE (como MPLAY): MPLAY lo carga con K->binload en sus propios bancos
+$LINK --defsym=MODBASE=0x19000000 -o av1.hi.elf $LIBS
+[ -x "$TOP/tools/mkreloc" ] || cc -O2 -Wall -o "$TOP/tools/mkreloc" "$TOP/tools/mkreloc.c"
+objcopy -O binary av1.elf av1.lo.bin
+objcopy -O binary av1.hi.elf av1.hi.bin
+"$TOP/tools/mkreloc" av1.lo.bin av1.hi.bin "$TOP/store/MPLAYAV1.BIN"
+rm -f av1.lo.bin av1.hi.bin av1.hi.elf
+echo "store/MPLAYAV1.BIN: $(stat -c %s "$TOP/store/MPLAYAV1.BIN") bytes, reubicable"

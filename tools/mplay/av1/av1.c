@@ -13,6 +13,7 @@ __asm__(".section .header,\"a\"\n"
         ".long __mod_end\n"
         ".long mod_main\n"
         ".long MODBASE\n"
+        ".long 0x4C50504D\n"                   /* 'MPPL': soy un plugin de MPLAY (PKG no me ejecuta) */
         ".text\n");
 
 static void *av1_open(const uint8_t *extra, int size)
@@ -110,10 +111,22 @@ static struct mp_plugin plug = {
     av1_open, av1_send, av1_get, av1_release, av1_flush, av1_close
 };
 
-/* MPLAY la llama con k = NULL. Si la llama PKG (k != NULL), solo avisa: el plugin ya quedo guardado en APPS. */
+/* la memoria es la de MPLAY (struct mp_host): estas sustituyen a las de la musl del plugin, que no esta arrancada */
+static const struct mp_host *host;
+void *malloc(size_t n) { return host ? host->malloc(n) : 0; }
+void free(void *p) { if (host && p) host->free(p); }
+void *calloc(size_t a, size_t b) { return host ? host->calloc(a, b) : 0; }
+void *realloc(void *p, size_t n) { return host ? host->realloc(p, n) : 0; }
+int posix_memalign(void **r, size_t al, size_t n) { return host ? host->posix_memalign(r, al, n) : 12; }
+void *aligned_alloc(size_t al, size_t n) { void *p = 0; return posix_memalign(&p, al, n) ? 0 : p; }
+
+/* MPLAY la llama con su struct mp_host. Si la llama PKG (con la kapi), solo avisa: el plugin ya quedo guardado en APPS. */
 const struct mp_plugin *mod_main(const struct kapi *k)
 {
     static char name[48];
+    const struct mp_host *h = (const struct mp_host *)(const void *)k;
+    if (h && h->magic == MPHOST_MAGIC) { host = h; k = 0; }
+    else if (!k) return 0;                        /* MPLAY viejo (sin memoria que prestar): no se puede usar */
     if (k) {
         k->print("MPLAYAV1: plugin de AV1 para MPLAY. Ya quedo instalado; MPLAY lo usa solo cuando un video es AV1.\n");
         return 0;

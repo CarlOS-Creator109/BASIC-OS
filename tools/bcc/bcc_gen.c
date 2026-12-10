@@ -557,6 +557,55 @@ static void link_program(void)
             for (i = 0; i < 8; i++) d[r->offset + i] = (u8)(a >> (8 * i));
         }
     }
+    /* REUBICABLE: detras va la tabla de direcciones (el mismo formato que tools/mkreloc: diferencias en LEB128 y la
+     * cola 'RLOC'). Asi el kernel pone el programa en sus propios bancos (binload.c) y nunca en la zona fija 0x9000000.
+     * BCC sabe donde escribio cada direccion absoluta: la cabecera, los parches de 8 bytes del codigo y los punteros de
+     * los datos iniciales. Todas quedan por debajo de 2 GB, asi que basta con corregir los 4 bytes bajos. */
+    {
+        int nmax = 3, c = 0, tb = 0, gap, j;
+        unsigned *offs, prev = 0, img = (unsigned)outlen, need;
+        for (f = fixes; f; f = f->next) if (f->kind != FX_LABEL && f->kind != FX_CALL) nmax++;
+        for (v = globals; v; v = v->next) {
+            Reloc *r;
+            if (v->is_function || v->used != 2 || !v->init_data) continue;
+            for (r = v->rel; r; r = r->next) nmax++;
+        }
+        offs = zalloc((long)sizeof(unsigned) * nmax);
+        offs[c++] = 4; offs[c++] = 8; offs[c++] = 12;              /* fin, entrada y base de la cabecera */
+        for (f = fixes; f; f = f->next) if (f->kind != FX_LABEL && f->kind != FX_CALL) offs[c++] = 16u + (unsigned)f->pos;
+        for (v = globals; v; v = v->next) {
+            Reloc *r;
+            if (v->is_function || v->used != 2 || !v->init_data) continue;
+            for (r = v->rel; r; r = r->next) offs[c++] = (unsigned)(v->addr - LOAD_BASE) + (unsigned)r->offset;
+        }
+        for (gap = c / 2; gap > 0; gap /= 2)                        /* en orden (shellsort) */
+            for (i = gap; i < c; i++) {
+                unsigned t = offs[i];
+                for (j = i; j >= gap && offs[j - gap] > t; j -= gap) offs[j] = offs[j - gap];
+                offs[j] = t;
+            }
+        for (i = 0; i < c; i++) {
+            unsigned dlt = offs[i] - prev;
+            prev = offs[i];
+            do {
+                if (outlen + tb + 16 + 5 > outmax) fatal("el programa es demasiado grande (con su tabla de reubicacion)");
+                outbuf[outlen + tb] = (u8)((dlt & 0x7F) | (dlt >> 7 ? 0x80 : 0));
+                tb++;
+                dlt >>= 7;
+            } while (dlt);
+        }
+        {
+            unsigned t[4];
+            t[0] = 0x434F4C52u; t[1] = (unsigned)c; t[2] = (unsigned)tb; t[3] = img;   /* 'RLOC' */
+            mcopy(outbuf + outlen + tb, t, 16);
+        }
+        outlen += tb + 16;
+        need = (unsigned)LOAD_BASE + (unsigned)outlen;                /* el fin (bss) tiene que cubrir tabla y cola */
+        if ((unsigned)end < need) {
+            unsigned e = (need + 15) & ~15u;
+            mcopy(outbuf + 4, &e, 4);
+        }
+    }
 }
 
 static int new_label_g(void)

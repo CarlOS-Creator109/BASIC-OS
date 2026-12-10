@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 17
+#define KAPI_VER 18
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -36,6 +36,11 @@
 #define RAM_FREE    1
 #define RAM_FREEALL 2
 #define RAM_INFO    3
+#define RAM_TIENDA  5   /* v18: candado de la zona fija 0x9000000-0xB000000 ("TIENDA"). n = TND_*; who = quien */
+#define TND_FREE    0   /*   la suelta (solo si es de who; who = 0 la suelta siempre) -> 0 */
+#define TND_TAKE    1   /*   la toma para who -> 0x9000000, o 0 si la tiene otro (mismo who: vale, ya es suya) */
+#define TND_OWNER   2   /*   quien la tiene -> puntero al nombre (como u64), o 0 si esta libre */
+#define TND_GIVE    3   /*   pasa la zona de a (puntero a nombre, como u64) a who; si no era de a no hace nada -> 0 bien */
 
 #define TASK_NEW       0
 #define TASK_YIELD     1
@@ -209,7 +214,9 @@ struct kapi {
      * op 1 = quitar, op 2 = ya pinte (redibuja el cursor encima). Solo una a la vez; quitalo al perder el foco. */
     int  (*overlay)(int op, int *r);
     /* v7: bancos de RAM de 32 MB ("salto de RAM", ver ram.c). op = RAM_ALLOC (n bancos seguidos -> direccion o 0),
-     * RAM_FREE (a = direccion), RAM_FREEALL (who = dueno), RAM_INFO (n: 0 total, 1 libres, 2 tamano, 3 fin de RAM) */
+     * RAM_FREE (a = direccion), RAM_FREEALL (who = dueno), RAM_INFO (n: 0 total, 1 libres, 2 tamano, 3 fin de RAM)
+     * v18: RAM_TIENDA, el candado de 0x9000000: TODO el que use esa zona fija (un .BIN de los de antes, PKG al bajar,
+     * FORO, PLAY, SAY...) la toma antes y la suelta al terminar. Si la tiene otro, NO la usa: asi nunca se pisan. */
     unsigned long long (*ram)(int op, unsigned long long a, unsigned n, const char *who);
     /* v8: tareas cooperativas (ver task.c). TASK_NEW fn, arg, nombre -> numero; TASK_YIELD; TASK_SLEEP arg = ms;
      * TASK_EXIT; TASK_KILL arg = numero; TASK_KILLRANGE fn = desde, arg = hasta; TASK_SELF; TASK_COUNT */

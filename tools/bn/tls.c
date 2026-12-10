@@ -368,7 +368,10 @@ static int tls_verify(tls_conn *c)
     } }
     /* 3) raíz de confianza */
     if (c->roots) {
-        int a = anchored(c, &chain[m - 1]);
+        /* cualquier eslabon puede ser el que cuelga de una raiz: p.ej. Render manda GTS Root R4 firmada en cruz por
+           GlobalSign Root CA (que ya no esta en las raices), pero R4 si esta y firma el intermedio. */
+        int a = 0, k;
+        for (k = 0; k < m && a != 1; k++) { int v = anchored(c, &chain[k]); if (v == 1 || (v < 0 && a == 0)) a = v; }
         if (a == 0) { log_(c, "TLS: no encadena a ninguna raiz de confianza\n"); unsup = 1; }   /* no es "malicioso": puede faltar la raíz o ser P-384 */
         else if (a < 0) { log_(c, "TLS: la raiz existe pero es de un algoritmo que no soporto (P-521 o Ed25519)\n"); unsup = 1; }
     }

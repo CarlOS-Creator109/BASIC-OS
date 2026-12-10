@@ -71,7 +71,7 @@ static int r_read(const char *spec, char *buf, int max, unsigned *total)
 
 int main(int argc, char **argv)
 {
-    unsigned char *mem = (unsigned char *)0x9000000;
+    unsigned char *mem = (unsigned char *)(getenv("BCCRUN_ALTO") ? 0x19000000ul : 0x9000000ul);   /* ALTO: prueba la tabla RLOC */
     unsigned *h = (unsigned *)mem;
     FILE *f;
     long n;
@@ -85,6 +85,18 @@ int main(int argc, char **argv)
     n = (long)fread(mem, 1, 0x2000000, f);
     fclose(f);
     if (n < 16 || h[0] != 0x4D424350u || h[3] != 0x9000000u) { fprintf(stderr, "no es un .BIN de la tienda\n"); return 1; }
+    if (n >= 32 && *(unsigned *)(mem + n - 16) == 0x434F4C52u) {   /* reubicable: la tabla queda en el bss */
+        unsigned cnt = *(unsigned *)(mem + n - 12), img = *(unsigned *)(mem + n - 4), off = 0, i;
+        unsigned delta = (unsigned)((unsigned long)mem - 0x9000000ul);
+        const unsigned char *p = mem + img;
+        for (i = 0; delta && i < cnt; i++) {        /* igual que binload.c */
+            unsigned v = 0; int sh = 0;
+            do { v |= (unsigned)(*p & 0x7F) << sh; sh += 7; } while (*p++ & 0x80);
+            off += v;
+            *(unsigned *)(mem + off) += delta;
+        }
+        if (img < (unsigned)n) memset(mem + img, 0, (size_t)(n - img));
+    } else if ((unsigned long)mem != 0x9000000ul) { fprintf(stderr, "no es reubicable\n"); return 1; }
     if (mmap((void *)0xB000000, 0x400000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED) { perror("mmap2"); }
     K.ver = KAPI_VER;
     K.print = r_print; K.poll = r_poll; K.esc = r_esc; K.ms = r_ms; K.sleep = r_sleep; K.seed = r_seed;

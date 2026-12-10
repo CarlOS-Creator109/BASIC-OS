@@ -443,10 +443,11 @@ BCCDIR := tools/bcc
 BCCSRC := $(BCCDIR)/bcc.c $(BCCDIR)/bcc_pp.c $(BCCDIR)/bcc_parse.c $(BCCDIR)/bcc_gen.c $(BCCDIR)/bcclib.h kapi.h
 $(BCCDIR)/bcclib.h: $(BCCDIR)/lib/bcc.h $(BCCDIR)/lib/bcclib.c $(BCCDIR)/mklib.py
 	python3 $(BCCDIR)/mklib.py $(BCCDIR)/lib/bcc.h $(BCCDIR)/lib/bcclib.c > $@
-store/BCC.BIN: $(BCCDIR)/bccos.c $(BCCSRC) sys/fatw.h mod_head.h $(LIBO) mod.ld
+store/BCC.BIN: $(BCCDIR)/bccos.c $(BCCSRC) sys/fatw.h mod_head.h $(LIBO) mod.ld tools/mkreloc
 	$(CC) $(CFLAGS) -w -I. -I$(BCCDIR) -c $(BCCDIR)/bccos.c -o $(BCCDIR)/bccos.o
 	$(MODLD) --defsym=MODBASE=0x9000000 $(BCCDIR)/bccos.o $(LIBO) -o $(BCCDIR)/bccos.elf
 	objcopy -O binary $(BCCDIR)/bccos.elf $@
+	$(call RELOC,$@,$(MODLD) $(BCCDIR)/bccos.o $(LIBO))
 $(BCCDIR)/bcc: $(BCCDIR)/bcc_host.c $(BCCSRC)
 	cc -O2 -Wall -Wno-unused-function -I. -o $@ $<
 $(BCCDIR)/bccrun: $(BCCDIR)/bccrun.c kapi.h
@@ -578,10 +579,15 @@ B2B := tools/bas2bin
 B2BRT := $(B2B)/rt_pack.bin $(if $(filter 32,$(ARCH)),,$(B2B)/rt_native.bin)
 $(B2B)/rt_%.o: $(B2B)/rt_%.c kapi.h mod_head.h $(B2B)/b2b.h
 	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -I. -c $< -o $@
+# cada runtime se enlaza dos veces (0x9000000 y 0x19000000): bin2h.py saca de la diferencia donde estan sus direcciones
+# y bas2bin las pone en la tabla RLOC del .BIN, que asi es reubicable (va a sus propios bancos, no a la zona fija)
 $(B2B)/rt_%.bin: $(B2B)/rt_%.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x9000000 $< $(LIBO) -o $(B2B)/rt_$*.elf
 	objcopy -O binary $(B2B)/rt_$*.elf $@
-$(B2B)/b2b_blobs.h: $(B2BRT) $(B2B)/bin2h.py
+$(B2B)/rt_%.hi.bin: $(B2B)/rt_%.o $(LIBO) mod.ld
+	$(MODLD) --defsym=MODBASE=0x19000000 $< $(LIBO) -o $(B2B)/rt_$*.hi.elf
+	objcopy -O binary $(B2B)/rt_$*.hi.elf $@
+$(B2B)/b2b_blobs.h: $(B2BRT) $(B2BRT:.bin=.hi.bin) $(B2B)/bin2h.py
 	python3 $(B2B)/bin2h.py $@ $(B2BRT)
 $(B2B)/bas2bin: $(B2B)/main.c $(B2B)/b2b.c $(B2B)/b2b.h $(B2B)/b2b_blobs.h
 	cc -O2 -Wall -I. -o $@ $(B2B)/main.c

@@ -774,17 +774,19 @@ static int tcp_recv(u8 *out, int max)
         int thl = (tcpseg[12] >> 4) * 4, dn = sl - thl;
         u8 fl = tcpseg[13];
         u32 seq = rd32(tcpseg + 4);
-        if (dn > 0 && seq == t_rcv) {
+        int enorden = (seq == t_rcv);               /* un FIN fuera de orden NO cierra: faltan datos antes */
+        if (dn > 0 && enorden) {
             if (got + dn > max) dn = max - got;
             memcpy(out + got, tcpseg + thl, dn);
             got += dn; t_rcv += (sl - thl);
             tcp_out(0x10, 0, 0, 0);                 /* ACK */
-            if (out == httpbuf) bar("Bajando", (u32)got, hdr_total(got), 0);
+            if (out == httpbuf) { u32 tt = hdr_total(got); bar("Bajando", (u32)got, tt, 0); if (tt && (u32)got >= tt && !(fl & 0x01)) break; }
             if (raw_stop) break;
         } else if (dn > 0) {
             tcp_out(0x10, 0, 0, 0);                 /* fuera de orden: re-ACK */
+            continue;
         }
-        if (fl & 0x01) {                            /* FIN */
+        if ((fl & 0x01) && (dn > 0 || seq == t_rcv)) {   /* FIN (en orden) */
             t_rcv += 1; tcp_out(0x10, 0, 0, 0); t_state = 2; break;
         }
         if (fl & 0x04) { t_state = 0; break; }      /* RST */
@@ -816,8 +818,8 @@ static int tcp_stream_read(u8 *out, int max)
             if (dn > max) { memcpy(out, tcpseg + thl, max); sb_len = dn - max; memcpy(sb, tcpseg + thl + max, sb_len); sb_pos = 0; return max; }
             memcpy(out, tcpseg + thl, dn); return dn;
         }
-        if (dn > 0) tcp_out(0x10, 0, 0, 0);                     /* fuera de orden: re-ACK */
-        if (fl & 0x01) { t_rcv += 1; tcp_out(0x10, 0, 0, 0); t_state = 2; return 0; }
+        if (dn > 0) { tcp_out(0x10, 0, 0, 0); continue; }        /* fuera de orden: re-ACK (y su FIN no cuenta) */
+        if ((fl & 0x01) && seq == t_rcv) { t_rcv += 1; tcp_out(0x10, 0, 0, 0); t_state = 2; return 0; }
     }
 }
 static int tcp_stream_write(const u8 *data, int n)
@@ -957,7 +959,10 @@ static int http_req1(const char *method, const char *url, const u8 *body, int bl
         load_roots();
         if (rootlen) tls_trust(&tlsc, rootbuf, rootlen);
         tls_seed(K->seed() ^ (K->ms() << 11) ^ ((u32)mac[5] << 3) ^ (u32)mac[4]);
-        hr = tls_connect(&tlsc, 0, io_send, io_recv, host);
+        {   unsigned t_hs = K->ms();
+            hr = tls_connect(&tlsc, 0, io_send, io_recv, host);
+            t_hs = K->ms() - t_hs;
+            if (!hr) { pr("TLS: handshake en "); prd(t_hs); pr(" ms\n"); } }
         if (hr == -2) { pr("BN: el certificado del servidor NO es de fiar; cancelo. (Puedes usar NET/iPXE de reserva.)\n"); tcp_close(); return 1; }
         if (hr) { pr("BN: fallo el handshake TLS\n"); tcp_close(); return 1; }
         if (tlsc.verified) { pr("TLS 1.3: certificado VERIFICADO contra "); prd((u32)rootn); pr(" raices (AES-128-GCM, X25519, ECDSA P-256/P-384).\n"); }
@@ -1011,7 +1016,7 @@ static int http_req1(const char *method, const char *url, const u8 *body, int bl
           } }
         bar_end();
         bodyn = 0;
-        for (;;) { int r = tls_read(&tlsc, httpbuf + bodyn, HTTPMAX - 1 - bodyn); if (r <= 0) break; bodyn += r; bar("Bajando", (u32)bodyn, hdr_total(bodyn), 0); if (raw_stop || bodyn >= (int)HTTPMAX - 1) break; }
+        for (;;) { int r = tls_read(&tlsc, httpbuf + bodyn, HTTPMAX - 1 - bodyn); if (r <= 0) break; bodyn += r; { u32 tt = hdr_total(bodyn); bar("Bajando", (u32)bodyn, tt, 0); if (tt && (u32)bodyn >= tt) break; } if (raw_stop || bodyn >= (int)HTTPMAX - 1) break; }
     } else {
         if (tcp_send((u8 *)req, rl)) { pr("BN: fallo al enviar\n"); tcp_close(); return 1; }
         { int off = 0;
@@ -1027,6 +1032,13 @@ static int http_req1(const char *method, const char *url, const u8 *body, int bl
     if (bar_shown) { u32 t = hdr_total(bodyn); bar("Bajando", (u32)bodyn, t ? t : (u32)bodyn, 1); bar_shown = 0; }
     tcp_close();
     if (bodyn <= 0) { pr("BN: sin respuesta\n"); return 1; }
+    {   /* con Content-Length sabemos cuanto tenia que llegar: si falta, la conexion se corto -> se reintenta */
+        u32 tt = hdr_total(bodyn);
+        if (tt && (u32)bodyn < tt && !raw_stop && bodyn < (int)HTTPMAX - 1) {
+            pr("BN: la descarga se corto ("); prd((u32)bodyn); pr(" de "); prd(tt); pr(" bytes).\n");
+            return 1;
+        }
+    }
     httpbuf[bodyn] = 0;
 
     for (i = 0; i + 3 < bodyn; i++)
@@ -1141,6 +1153,29 @@ static int ipxe_run(const char *label, const char *url, int display)
 
 /* modo gestor que entrega a memoria (para PKG/FORO/COSMOS): baja la URL con BN y, si no, con iPXE, y la deja en
  * LIST_ADDR/APP_BASE con el buzón 'BSTH' igual que bosstash. 0 = lo logró (por quien sea). */
+/* la zona fija 0x9000000 (APP_BASE) tiene candado en el kernel (kapi 18, RAM_TIENDA). BN escribe ahi por encargo de
+ * quien lo llama: PKG, FORO o IA ya la tienen tomada mientras esperan a BN. Si esta libre (BNM desde BASIC), BN la toma
+ * mientras dura; si la tiene un programa (un .BIN de los de antes con su ventana), NO escribe encima. */
+static int zona_took;
+static int zona_ok(void)
+{
+    const char *o;
+    if (K->ver < 18 || !K->ram) return 1;
+    o = (const char *)(unsigned long)K->ram(RAM_TIENDA, 0, TND_OWNER, 0);
+    if (!o) {
+        if (!K->ram(RAM_TIENDA, 0, TND_TAKE, "BN")) return 0;
+        zona_took = 1;
+        return 1;
+    }
+    if (ieq(o, "PKG") || ieq(o, "FORO") || ieq(o, "IA") || ieq(o, "BN")) return 1;
+    pr("BNM: la memoria donde se deja lo bajado (0x9000000) la usa "); pr(o); pr(": no escribo encima.\n");
+    return 0;
+}
+static void zona_free(void)
+{
+    if (zona_took) { K->ram(RAM_TIENDA, 0, TND_FREE, "BN"); zona_took = 0; }
+}
+
 static int bnm_stash(const char *label, const char *url)
 {
     struct mbox *m = (struct mbox *)(unsigned long)MBOX_ADDR;
@@ -1149,6 +1184,7 @@ static int bnm_stash(const char *label, const char *url)
     u32 cap = is_app ? APP_MAX : LIST_MAX;
     int ok = 0;
     m->magic = 0; m->list_len = 0; m->app_len = 0;
+    if (is_app && !zona_ok()) return 1;
     if (nic_init() == 0) {
         if (do_dhcp() == 0) {
             int status = 0, bs = 0, tot = 0;
@@ -1192,6 +1228,7 @@ static int bnm_post(const char *url)
     u32 blen = m->spare;
     int ok = 0;
     if (!blen) { pr("BNM: no hay nada que subir\n"); return 1; }
+    if (!zona_ok()) return 1;
     m->magic = 0; m->list_len = 0; m->app_len = 0;
     if (nic_init() == 0) {
         if (do_dhcp() == 0) {
@@ -1239,7 +1276,7 @@ static int raw_ipxe(struct bnraw *r)
     if (!url || !r->buf || !r->cap)
         return 1;
     if (r->method && ieq((const char *)(unsigned long)r->method, "POST")) {
-        if (!r->body || !r->bodylen || r->bodylen > APP_MAX)
+        if (!r->body || !r->bodylen || r->bodylen > APP_MAX || !zona_ok())
             return 1;
         memcpy((u8 *)(unsigned long)APP_BASE, (const u8 *)(unsigned long)r->body, r->bodylen);
         m->spare = r->bodylen;
@@ -1366,7 +1403,7 @@ int mod_main(const struct kapi *k)
             while (*a && *a != ' ' && n < 7) label[n++] = *a++;
             label[n] = 0;
             while (*a == ' ') a++;
-            return bnm_stash(label, a);
+            { int r = bnm_stash(label, a); zona_free(); return r; }
         }
         if (istarts(a, "raw-close")) {
             a += 9; while (*a == ' ') a++;
@@ -1374,11 +1411,11 @@ int mod_main(const struct kapi *k)
         }
         if (istarts(a, "raw")) {                     /* programas: "@bnm raw 0x<struct bnraw>" (ver bnraw.h) */
             a += 3; while (*a == ' ') a++;
-            return bnm_raw(a);
+            { int r = bnm_raw(a); zona_free(); return r; }
         }
         if (istarts(a, "post")) {                    /* subir: "@bnm post <url>" (cuerpo en APP_BASE, tamano en el buzon) */
             a += 4; while (*a == ' ') a++;
-            return bnm_post(a);
+            { int r = bnm_post(a); zona_free(); return r; }
         }
         return bnm(a);                                /* modo consola: "@bnm get <url>" -> pantalla */
     }

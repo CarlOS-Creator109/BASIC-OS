@@ -1,3 +1,20 @@
+# Memoria sin encimarse: todo reubicable y candado del kernel (0654, para la Pre-Release 2)
+
+* **Todo lo de la tienda es reubicable**: MPLAY, su plugin MPLAYAV1, MRUBY/IRB/RUBY, BCC (y los .BIN que compila BCC),
+  y los .BIN de bas2bin (empaquetados y nativos). Cada uno va a sus propios bancos de RAM, así que PKG, MPLAY,
+  NetSurf, COMETAS y los demás pueden estar abiertos a la vez. BCC y bas2bin escriben la tabla RLOC ellos mismos;
+  MPLAY, el plugin y Ruby se enlazan dos veces y pasan por `tools/mkreloc`.
+* **Candado de la zona fija 0x9000000** (kapi 18, `RAM_TIENDA`, `sys/tienda.h`): un .BIN de los de antes, PKG, FORO,
+  IA, PLAY y BN la toman antes de usarla. Si la tiene otro, se niegan y dicen quién es, en vez de escribir encima.
+* **SAY** usa un banco prestado (antes escribía en 0xA000000, dentro de la zona fija).
+* **MPLAY** carga el plugin con `K->binload` (antes iba fijo en 0xAA00000, encima de lo que bajaba PKG), le presta su
+  malloc (la musl del plugin nunca arrancaba y su malloc daba direcciones locas) y deja siempre 96 MB libres para el
+  plugin y los demás.
+* **Zona roja**: las IRQ de 64 bits entran por un trampolín IST que respeta los 128 bytes de debajo de `rsp`. Era lo que
+  rompía dav1d (AV1) y FFmpeg al azar, porque estaban compilados con gcc normal. Ahora los videos AV1 se ven.
+* **BN**: la descarga ya no se cortaba al llegar el FIN fuera de orden; si faltan bytes, BN lo dice y reintenta.
+  La cadena de Render (GTS Root R4 firmada en cruz por GlobalSign) se verifica contra la raíz que sí está.
+
 # Ruby, BASHTERM desde el escritorio y /APPS preinstalado (0654)
 
 * **RUBY** (`tools/ruby/`, `make ruby`): mruby 3.3 sobre la capa Linux de MPLAY. Tres paquetes para la tienda:

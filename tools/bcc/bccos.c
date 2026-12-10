@@ -98,9 +98,15 @@ __asm__(".text\n.globl bcc_on_stack\nbcc_on_stack:\n"
 static char src[96];
 static int out_len;
 
+/* memoria de trabajo: un banco de 32 MB prestado por el kernel (BCC.BIN es reubicable y no toca la zona fija
+ * 0x9000000). Las direcciones de arriba se usan como desplazamientos dentro del banco; sin bancos (kernel viejo),
+ * las fijas de siempre. */
+static unsigned long bank;
+#define BMEM(a) ((a) - MEM_LO + (bank ? bank : MEM_LO))
+
 static int do_compile(void)
 {
-    return bcc_compile(src, (u8 *)OUT_ADDR, OUT_MAX, &out_len, (char *)MEM_LO, (long)(MEM_HI - MEM_LO));
+    return bcc_compile(src, (u8 *)BMEM(OUT_ADDR), OUT_MAX, &out_len, (char *)BMEM(MEM_LO), (long)(MEM_HI - MEM_LO));
 }
 
 static void out_name(char *name, const char *path)
@@ -121,7 +127,11 @@ int mod_main(const struct kapi *k)
 {
     K = k;
     pr("\nBCC " BCC_VERSION " - el compilador de C de BASIC-OS\n");
-    if (ram_end() < NEED_RAM) {
+    bank = 0;
+    if (K->ver >= 7 && K->ram) {
+        bank = (unsigned long)K->ram(RAM_ALLOC, 0, 1, "BCC");
+        if (!bank) { pr("BCC: no hay un banco de RAM libre (32 MB; mira RAM en BASIC)\n"); return 0; }
+    } else if (ram_end() < NEED_RAM) {
         pr("BCC necesita ~180 MB de RAM (en QEMU: -m 256)\n");
         return 0;
     }
@@ -136,7 +146,7 @@ int mod_main(const struct kapi *k)
         out_name(name, src);
         pr("Compilando "); pr(src); pr(" ...\n");
         t0 = K->ms();
-        r = bcc_on_stack(do_compile, STACK_TOP);
+        r = bcc_on_stack(do_compile, BMEM(STACK_TOP));
         if (r) {
             pr(errbuf);
             pr("\n");
@@ -147,7 +157,7 @@ int mod_main(const struct kapi *k)
             pr("(no hay disco FAT16 de la BIOS donde guardarlo)\n");
             continue;
         }
-        r = fw_save(name, (const u8 *)OUT_ADDR, (u32)out_len);
+        r = fw_save(name, (const u8 *)BMEM(OUT_ADDR), (u32)out_len);
         if (r) { pr("BCC: no pude guardarlo en el disco (codigo "); prnum(r); pr(")\n"); continue; }
         {
             char sp[64];
@@ -155,5 +165,6 @@ int mod_main(const struct kapi *k)
             pr("Guardado en "); pr(sp); pr(". Correlo desde PKG (sale en la lista con su numero).\n");
         }
     }
+    if (bank) K->ram(RAM_FREE, bank, 0, 0);
     return 0;
 }

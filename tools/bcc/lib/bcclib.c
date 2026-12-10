@@ -67,7 +67,11 @@ void bos_dormir(int ms) { __flush(); if (__kver() >= 8) __kcall(__KO_task, 2, 0,
 int bos_tarea_matar(int n) { return __kver() >= 8 ? (int)__kcall(__KO_task, 4, 0, (long)n, 0) : -1; }
 int bos_tarea_actual(void) { return __kver() >= 8 ? (int)__kcall(__KO_task, 6, 0, 0, 0) : 0; }
 /* al terminar el programa: sus tareas no pueden seguir (su codigo se va a borrar) */
-void __bcc_fin(void) { __flush(); if (__K && __kver() >= 8) __kcall(__KO_task, 5, (void *)0x9000000, (void *)0xB000000, 0); }
+/* donde vive el programa: BCC escribe .BIN reubicables, asi que puede estar en cualquier banco de 32 MB (los bancos
+ * empiezan en 0x9000000 + k * 32 MB). Desde el principio de su banco hasta el final del ultimo que ocupa. */
+static unsigned long __bank_down(unsigned long a) { return (a - 0x9000000UL) / 0x2000000UL * 0x2000000UL + 0x9000000UL; }
+static unsigned long __bank_up(unsigned long a) { return (a - 0x9000000UL + 0x1FFFFFFUL) / 0x2000000UL * 0x2000000UL + 0x9000000UL; }
+void __bcc_fin(void) { __flush(); if (__K && __kver() >= 8) __kcall(__KO_task, 5, (void *)__bank_down((unsigned long)__bcc_fin), (void *)__bank_up((unsigned long)__bcc_end), 0); }
 void *bos_ram(unsigned n) { return (void *)__kcall(__KO_ram, 0, 0, n, "BCC"); }
 int bos_ram_free(void *p) { return (int)__kcall(__KO_ram, 1, p, 0, 0); }
 unsigned bos_ram_info(int w) { unsigned long v = (unsigned long)__kcall(__KO_ram, 3, 0, w == 3 ? 3 : w, 0); return w == 3 ? (unsigned)(v >> 20) : (unsigned)v; }
@@ -141,7 +145,7 @@ static __blk *__free;
 void *malloc(size_t n)
 {
     __blk *b, **pp;
-    if (!__hp) { __hp = __bcc_end; __hend = (char *)0xB000000; }
+    if (!__hp) { __hp = __bcc_end; __hend = (char *)__bank_up((unsigned long)__bcc_end); }   /* hasta el fin de su banco */
     n = (n + 15) & ~15UL;
     if (!n) n = 16;
     for (pp = &__free; *pp; pp = &(*pp)->next) {

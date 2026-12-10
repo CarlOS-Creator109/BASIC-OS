@@ -50,6 +50,45 @@ static int copy_runtime(const b2u8 *blob, int bn, unsigned char *out, int max, i
 }
 
 
+/* ---- tabla RLOC: el .BIN sale reubicable (el kernel lo pone en sus propios bancos, binload.c). Se apuntan los
+ * desplazamientos de cada direccion absoluta de 32 bits (o el u32 bajo de una de 64): las del runtime (bin2h.py las saca
+ * de enlazarlo dos veces) y las que escribe el compilador. Al final van detras, en LEB128, con la cola 'RLOC'. ---- */
+#define B2_MAXREL 32768
+static b2u32 b2_rel[B2_MAXREL];
+static int b2_nrel, b2_relover;
+static void rel_add(int off) { if (b2_nrel < B2_MAXREL) b2_rel[b2_nrel++] = (b2u32)off; else b2_relover = 1; }
+static void rel_runtime(const unsigned int *r, unsigned int n) { unsigned int i; b2_nrel = 0; b2_relover = 0; for (i = 0; i < n; i++) rel_add((int)r[i]); }
+/* pega la tabla detras de total y deja la cabecera con un fin que la cubra. Devuelve el tamano nuevo o -1 */
+static int rel_finish(unsigned char *out, int total, int max)
+{
+    int i, j, gap, tb = 0;
+    b2u32 prev = 0, end;
+    if (b2_relover) return -1;
+    for (gap = b2_nrel / 2; gap > 0; gap /= 2)
+        for (i = gap; i < b2_nrel; i++) {
+            b2u32 t = b2_rel[i];
+            for (j = i; j >= gap && b2_rel[j - gap] > t; j -= gap) b2_rel[j] = b2_rel[j - gap];
+            b2_rel[j] = t;
+        }
+    for (i = 0; i < b2_nrel; i++) {
+        b2u32 d = b2_rel[i] - prev;
+        if (i && b2_rel[i] < prev + 4) return -1;          /* dos direcciones encimadas: algo esta mal */
+        prev = b2_rel[i];
+        do {
+            if (total + tb + 16 + 1 > max) return -1;
+            out[total + tb++] = (unsigned char)((d & 0x7F) | (d >> 7 ? 0x80 : 0));
+            d >>= 7;
+        } while (d);
+    }
+    wr32(out + total + tb, 0x434F4C52u);                 /* 'RLOC' */
+    wr32(out + total + tb + 4, (b2u32)b2_nrel);
+    wr32(out + total + tb + 8, (b2u32)tb);
+    wr32(out + total + tb + 12, (b2u32)total);
+    end = rd32(out + 4);
+    if (end < B2B_BASE + (b2u32)(total + tb + 16)) wr32(out + 4, (B2B_BASE + (b2u32)(total + tb + 16) + 15) & ~15u);
+    return total + tb + 16;
+}
+
 #ifndef B2B_NO_NATIVE
 static unsigned long long rd64(const b2u8 *p)
 {
@@ -140,14 +179,15 @@ static void mov_edx_eax(void) { e2b(0x89, 0xC2); }
 static void mov_ecx_eax(void) { e2b(0x89, 0xC1); }
 static void mov_rdi_rax(void) { e3b(0x48, 0x89, 0xC7); }
 static void mov_rsi_rax(void) { e3b(0x48, 0x89, 0xC6); }
-static void load_var(int i)  { e3b(0x8B, 0x04, 0x25); e4(absaddr(b2_vars) + 4u * (b2u32)i); }
-static void store_var(int i) { e3b(0x89, 0x04, 0x25); e4(absaddr(b2_vars) + 4u * (b2u32)i); }
+static void e4abs(b2u32 v) { rel_add(On); e4(v); }     /* direccion absoluta: a la tabla RLOC */
+static void load_var(int i)  { e3b(0x8B, 0x04, 0x25); e4abs(absaddr(b2_vars) + 4u * (b2u32)i); }
+static void store_var(int i) { e3b(0x89, 0x04, 0x25); e4abs(absaddr(b2_vars) + 4u * (b2u32)i); }
 static void ecall(int f)
 {
     int pad = b2_depth & 1;                    /* la pila debe ir alineada a 16 en cada call */
     if (pad) { e1(0x48); e1(0x83); e1(0xEC); e1(8); }
     e3b(0xFF, 0x14, 0x25);
-    e4(absaddr(b2_fns) + 8u * (b2u32)f);
+    e4abs(absaddr(b2_fns) + 8u * (b2u32)f);
     if (pad) { e1(0x48); e1(0x83); e1(0xC4); e1(8); }
 }
 static void jmp_line(int n) { e1(0xE9); fixup(FX_LINE, n); }
@@ -198,7 +238,7 @@ static void s_primary(void)
         P = s + n;
         if (*P == '"') P++;
     } else if (b2_alpha(*P) && P[1] == '$') {
-        mov_eax_imm(absaddr(b2_svars) + 128u * (b2u32)(b2_up(*P) - 'A'));
+        e1(0xB8); e4abs(absaddr(b2_svars) + 128u * (b2u32)(b2_up(*P) - 'A'));
         P += 2;
     } else if (b2_kwat(P, "CHR$") || b2_kwat(P, "STR$")) {
         int chr = b2_kw("CHR$");
@@ -670,6 +710,10 @@ static int pack(const char *src, int n, unsigned char *out, int max, char *msg, 
     wr32(out + ext + 4, B2B_BASE + (b2u32)end);
     wr32(out + ext + 8, (b2u32)n);
     wr32(out + 4, B2B_BASE + (b2u32)total);
+    rel_runtime(b2b_rt_pack_rel, b2b_rt_pack_nrel);
+    rel_add(ext + 4);                                    /* text: la direccion del programa BASIC */
+    total = rel_finish(out, total, max);
+    if (total < 0) put_msg(msg, msgmax, "el programa no cabe (con su tabla de reubicacion)", -1, 0);
     return total;
 }
 
@@ -690,12 +734,13 @@ static int native(const char *src, int n, unsigned char *out, int max, char *msg
         put_msg(msg, msgmax, "runtime nativo danado", -1, 0);
         return -1;
     }
+    rel_runtime(b2b_rt_native_rel, b2b_rt_native_nrel);
     b2_vars = rd64(out + ext + 8); b2_svars = rd64(out + ext + 16);
     b2_saved = rd64(out + ext + 24); b2_fns = rd64(out + ext + 32);
     O = out; Omax = max; On = end; b2_code0 = end;
 
     e1(0x53);                                  /* push rbx: la pila queda alineada a 16 */
-    e1(0x48); e3b(0x89, 0x24, 0x25); e4(absaddr(b2_saved));   /* mov [saved_rsp], rsp */
+    e1(0x48); e3b(0x89, 0x24, 0x25); e4abs(absaddr(b2_saved));   /* mov [saved_rsp], rsp */
     b2_endlbl = newlbl();
     for (i = 0; i < b2_nl && !b2_err; i++) {
         b2_lineoff[i] = On;
@@ -722,14 +767,14 @@ static int native(const char *src, int n, unsigned char *out, int max, char *msg
         return -1;
     }
     putlbl(b2_endlbl);
-    e1(0x48); e3b(0x8B, 0x24, 0x25); e4(absaddr(b2_saved));   /* mov rsp, [saved_rsp] */
+    e1(0x48); e3b(0x8B, 0x24, 0x25); e4abs(absaddr(b2_saved));   /* mov rsp, [saved_rsp] */
     e1(0x5B); e1(0xC3);                        /* pop rbx; ret */
 
     lit0 = On;                                 /* cadenas literales */
     for (i = 0; i < b2_nlit; i++) e1(b2_lit[i]);
     while (On & 3) e1(0);
     tab0 = On;                                 /* tabla de lineas (GOTO calculado) */
-    for (i = 0; i < b2_nl; i++) { e4((b2u32)b2_lines[i].num); e4(B2B_BASE + (b2u32)b2_lineoff[i]); }
+    for (i = 0; i < b2_nl; i++) { e4((b2u32)b2_lines[i].num); e4abs(B2B_BASE + (b2u32)b2_lineoff[i]); }
     while (On & 15) e1(0);
     if (b2_err || On > max) { put_msg(msg, msgmax, "el programa compilado no cabe", -1, 0); return -1; }
     total = On;
@@ -742,15 +787,18 @@ static int native(const char *src, int n, unsigned char *out, int max, char *msg
             wr32(out + pos, (b2u32)(tgt - (pos + 4)));
             break;
         case FX_LREL: wr32(out + pos, (b2u32)(b2_lbl[v] - (pos + 4))); break;
-        case FX_LABS: wr32(out + pos, B2B_BASE + (b2u32)b2_lbl[v]); break;
-        case FX_LIT:  wr32(out + pos, B2B_BASE + (b2u32)(lit0 + v)); break;
+        case FX_LABS: wr32(out + pos, B2B_BASE + (b2u32)b2_lbl[v]); rel_add(pos); break;
+        case FX_LIT:  wr32(out + pos, B2B_BASE + (b2u32)(lit0 + v)); rel_add(pos); break;
         }
     }
     wr64(out + ext + 40, B2B_BASE + (unsigned long long)b2_code0);
     wr64(out + ext + 48, B2B_BASE + (unsigned long long)tab0);
     wr64(out + ext + 56, (unsigned long long)b2_nl);
+    rel_add(ext + 40); rel_add(ext + 48);
     wr32(out + 4, B2B_BASE + (b2u32)total);
-    return total;
+    r = rel_finish(out, total, max);
+    if (r < 0) { put_msg(msg, msgmax, "el programa compilado no cabe (con su tabla de reubicacion)", -1, 0); return -1; }
+    return r;
 }
 #endif
 

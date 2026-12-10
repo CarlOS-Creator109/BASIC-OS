@@ -28,6 +28,15 @@ static u8 state[MAXBANKS];
 static u16 count[MAXBANKS];                 /* bancos del prestamo (en el primero) */
 static char owner[MAXBANKS][12];
 static int nbanks;
+static char tienda[12];                      /* quien tiene la zona fija 0x9000000 (RAM_TIENDA); "" = libre */
+static int same_who(const char *a, const char *b)
+{
+    int k;
+    for (k = 0; k < 11 && a[k] && (a[k] & ~32) == (b[k] & ~32); k++) ;
+    return k == 11 || (!a[k] && !b[k]);
+}
+/* el que tenia la zona se cayo (pantalla de error, vuelta a BASIC): queda libre */
+void ram_tienda_reset(void) { tienda[0] = 0; }
 static u64 ram_top;                         /* final de la RAM mas alta */
 
 static int usable(u64 a, u64 b)             /* [a, b) entero dentro de RAM utilizable? */
@@ -168,6 +177,29 @@ u64 ram_api(int op, u64 a, unsigned n, const char *who)
         }
         return r;
     }
+    case RAM_TIENDA:
+        if (n == TND_OWNER) return tienda[0] ? (u64)(unsigned long)tienda : 0;
+        if (n == TND_TAKE) {
+            if (!who || !who[0]) return 0;
+            if (tienda[0] && !same_who(tienda, who)) return 0;
+            set_owner(0, who);
+            for (k = 0; k < 11 && who[k]; k++) tienda[k] = who[k];
+            tienda[k] = 0;
+            return BANK_BASE;
+        }
+        if (n == TND_GIVE) {
+            const char *de = (const char *)(unsigned long)a;
+            if (!who || !who[0] || !de || !tienda[0] || !same_who(tienda, de)) return (u64)-1;
+            set_owner(0, who);
+            for (k = 0; k < 11 && who[k]; k++) tienda[k] = who[k];
+            tienda[k] = 0;
+            return 0;
+        }
+        if (n == TND_FREE) {
+            if (!who || (tienda[0] && same_who(tienda, who))) { tienda[0] = 0; set_owner(0, "TIENDA"); }
+            return 0;
+        }
+        return 0;
     case RAM_INFO:
         if (n == 0) return (u64)nbanks;
         if (n == 1) { u64 f = 0; for (i = 0; i < nbanks; i++) f += state[i] == B_FREE; return f; }

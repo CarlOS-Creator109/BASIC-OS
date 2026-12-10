@@ -1,9 +1,10 @@
 /* plugin.h - plugins de decodificadores para MPLAY (por ejemplo MPLAYAV1.BIN con dav1d)
  *
  * Un plugin es un .BIN aparte que MPLAY carga solo cuando hace falta (un video AV1 y FFmpeg no tiene con que leerlo).
- * Se guarda junto a MPLAY.BIN en la carpeta APPS (PKG lo baja como cualquier paquete) y se carga en PLUGIN_BASE, encima
- * de MPLAY y dentro de los 32 MB que BASIC-OS reserva para un programa de la tienda.
- * Formato: la cabecera PCBM normal (firma, fin, entrada, base = PLUGIN_BASE). La entrada no recibe nada y devuelve un
+ * Se guarda junto a MPLAY.BIN en la carpeta APPS (PKG lo baja como cualquier paquete). Es REUBICABLE: enlazado a
+ * 0x9000000 con su tabla RLOC (tools/mkreloc), y el kernel lo pone en sus propios bancos (K->binload, kapi 13).
+ * Formato: la cabecera PCBM normal (firma, fin, entrada, base = 0x9000000) y justo detras la firma 'MPPL' (PKG la mira
+ * para no ejecutarlo como programa). La entrada no recibe nada y devuelve un
  * puntero a struct mp_plugin. El plugin trae su propia musl (enlazada estatica) y usa la capa Linux de MPLAY: malloc,
  * errno, etc. funcionan igual porque comparten SYSCALL y el puntero de hilo.
  */
@@ -12,8 +13,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define PLUGIN_BASE  0xAA00000u
-#define PLUGIN_LIMIT 0xB000000u
 #define MPPL_MAGIC   0x4C50504Du             /* 'MPPL' */
 #define MPPL_VERSION 1
 
@@ -25,6 +24,19 @@ struct mp_picture {
     ptrdiff_t stride[3];
     int64_t pts;
     void *priv;                               /* del plugin (para release) */
+};
+
+/* MPLAY le pasa a la entrada del plugin su propia memoria (malloc de su musl, la que ya esta en marcha): el plugin trae
+ * otra musl entera pero sin arrancar (nadie llama a su __libc_start_main), y su malloc no sirve. Con esto, todo lo que
+ * dav1d pide sale del mismo monticulo que el de MPLAY. */
+#define MPHOST_MAGIC 0x4F48504Du             /* 'MPHO' */
+struct mp_host {
+    uint32_t magic, version;
+    void *(*malloc)(size_t);
+    void  (*free)(void *);
+    void *(*calloc)(size_t, size_t);
+    void *(*realloc)(void *, size_t);
+    int   (*posix_memalign)(void **, size_t, size_t);
 };
 
 struct mp_plugin {

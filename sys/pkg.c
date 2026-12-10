@@ -27,6 +27,7 @@
 #include "kapi.h"
 #include "mod_head.h"
 #include "sys/binwin.h"
+#include "sys/tienda.h"
 #include "tools/bas2bin/b2b.c"                 /* el compilador de .BAS a .BIN (mismo codigo que en Linux) */
 
 typedef unsigned char u8;
@@ -502,16 +503,28 @@ static int win_opened;                          /* 1 = el programa abrio una ven
  * apagar el aviso cuando se cierre. Original en spare[0..127], la que ve el escritorio en spare[128..255]. */
 #define BW_ORIG ((struct wapp *)(unsigned long)(BINWIN_ADDR + 24))
 #define BW_PUB  ((struct wapp *)(unsigned long)(BINWIN_ADDR + 24 + 128))
+static void own_of(const char *name, char *own)      /* nombre en el candado de la zona fija: sin extension */
+{
+    int i;
+    for (i = 0; name[i] && name[i] != '.' && i < 11; i++) own[i] = name[i];
+    own[i] = 0;
+}
 static void bw_stop(struct wctx *c)
 {
+    char own[12];
     if (K->ver >= 8 && K->task) K->task(TASK_KILLRANGE, (void (*)(void *))0x9000000ul, (void *)0xB000000ul, 0);   /* sus tareas se van con el */
     if (BW_ORIG->stop)
         BW_ORIG->stop(c);
+    own_of((const char *)BINWIN->name, own);
     binwin_clear();
+    tienda_free(K, own);
 }
 static void bw_open(const char *name, const struct wapp *a)
 {
     int i;
+    {   char own[12];                               /* PKG se va, el programa se queda con la zona fija */
+        own_of(name, own);
+        tienda_give(K, "PKG", own); }
     memcpy(BW_ORIG, a, sizeof *a);
     memcpy(BW_PUB, a, sizeof *a);
     BW_PUB->stop = bw_stop;
@@ -534,7 +547,8 @@ static int launch(const char *name, u32 n)
         bas_loaded = 1;
         return 1;
     }
-    if (n >= sizeof *h && h->magic == 0x4D424350u && h->base > APP_BASE && h->base < APP_BASE + APP_MAX) {
+    if (n >= sizeof *h + 4 && h->magic == 0x4D424350u &&              /* plugin: base fija de antes, o firma 'MPPL' */
+        ((h->base > APP_BASE && h->base < APP_BASE + APP_MAX) || *(const u32 *)(unsigned long)(APP_BASE + 16) == 0x4C50504Du)) {
         pr("(PKG) "); pr(name); pr(" es un complemento (plugin) de otro programa: ya quedo guardado en el disco y ese programa lo usa solo.\n");
         return 1;
     }
@@ -1186,7 +1200,24 @@ static void ask_hub(void)
     hub[k] = 0;
 }
 
+static int pkg_run(const struct kapi *k);
+/* PKG baja a la zona fija 0x9000000 (APP_BASE) y ahi corre los .BIN de los de antes: la toma entera mientras esta
+ * abierto (candado del kernel, kapi 18). Si la tiene otro programa, no se abre: antes se pisaban. */
 int mod_main(const struct kapi *k)
+{
+    int r;
+    K = k;
+    if (!tienda_take(K, "PKG")) {
+        pr("\nPKG: la zona de programas (0x9000000) la esta usando "); pr(tienda_owner(K));
+        pr(".\nCierralo primero y vuelve a abrir PKG.\n");
+        return 1;
+    }
+    r = pkg_run(k);
+    tienda_free(K, "PKG");                          /* si se la paso a un programa con ventana, ya no es suya: no hace nada */
+    return r;
+}
+
+static int pkg_run(const struct kapi *k)
 {
     char line[40];
     int loaded = 0;

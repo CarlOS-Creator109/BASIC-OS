@@ -168,28 +168,40 @@ static const struct mp_plugin *plug;          /* cargado en PLUGIN_BASE; se qued
 static void *plugh;                           /* el decodificador abierto del video actual (NULL = FFmpeg) */
 static int plug_more, plug_drain;
 
+/* El plugin es un .BIN REUBICABLE (tabla RLOC, como MPLAY): el kernel lo pone en sus propios bancos (K->binload) y se
+ * devuelve al cerrar MPLAY. Antes iba fijo en 0xAA00000, dentro de la zona de la tienda, y PKG lo pisaba. */
+static unsigned long long plug_mem[3];
 static const struct mp_plugin *load_plugin(const char *file)
 {
     static const char *const dirs[] = { "HD0.1:/APPS/", "HD1.1:/APPS/", "HD2.1:/APPS/", "HD0:/APPS/", "USB0.1:/APPS/", "HD0.1:", "HD0:", 0 };
-    struct hdr { uint32_t magic, end, entry, base; } *h = (struct hdr *)(uintptr_t)PLUGIN_BASE;
     int i;
     if (plug) return plug;
+    if (K->ver < 13 || !K->binload) return 0;
     for (i = 0; dirs[i]; i++) {
-        char spec[48];
-        unsigned total = 0;
-        int n;
+        char spec[48], own[12];
+        long r;
+        int k;
         snprintf(spec, sizeof spec, "%s%s", dirs[i], file);
-        n = K->read(spec, (char *)(uintptr_t)PLUGIN_BASE, (int)(PLUGIN_LIMIT - PLUGIN_BASE), &total);
+        for (k = 0; file[k] && file[k] != '.' && k < 11; k++) own[k] = file[k];
+        own[k] = 0;
+        r = K->binload(0, spec, 0, 0, own, plug_mem);
         bos_after_kernel();
-        if (n < 16 || (unsigned)n != total) continue;
-        if (h->magic != 0x4D424350u || h->base != PLUGIN_BASE || h->end > PLUGIN_LIMIT || h->end < PLUGIN_BASE + (unsigned)n ||
-            h->entry < PLUGIN_BASE || h->entry >= PLUGIN_BASE + (unsigned)n)
-            continue;
-        memset((void *)(uintptr_t)(PLUGIN_BASE + n), 0, h->end - (PLUGIN_BASE + (unsigned)n));
-        {   const struct mp_plugin *p = ((const struct mp_plugin *(*)(const void *))(uintptr_t)h->entry)(0);
+        if (r == 1) { K->print("MPLAY: el plugin "); K->print(file); K->print(" es de los de antes (sin reubicar): actualizalo con PKG\n"); bos_after_kernel(); continue; }
+        if (r != 0) continue;
+        {   static const struct mp_host host = { MPHOST_MAGIC, 1, malloc, free, calloc, realloc, posix_memalign };
+            const struct mp_plugin *p = ((const struct mp_plugin *(*)(const void *))(uintptr_t)plug_mem[2])(&host);
             if (p && p->magic == MPPL_MAGIC && p->version == MPPL_VERSION) { plug = p; return p; } }
+        K->binload(1, 0, 0, 0, 0, plug_mem);              /* no era un plugin valido: fuera */
+        bos_after_kernel();
+        plug_mem[0] = 0;
     }
     return 0;
+}
+static void free_plugin(void)
+{
+    if (plug && plug_mem[0]) K->binload(1, 0, 0, 0, 0, plug_mem);
+    plug = 0;
+    plug_mem[0] = 0;
 }
 
 static int pic_to_frame(const struct mp_picture *pp, AVFrame *f)
@@ -904,6 +916,7 @@ static uint64_t heap_base;
 static void w_stop(struct wctx *c)
 {
     bos_enter(); C = c; on_big(stop_impl); bos_linux_stop();
+    free_plugin();                                                           /* sus bancos, aparte de los de MPLAY */
     if (heap_base) { K->ram(RAM_FREE, heap_base, 0, 0); heap_base = 0; }   /* los bancos vuelven al kernel */
 }
 
@@ -929,8 +942,9 @@ static int init_main(int argc, char **argv, char **envp)
 
 /* memoria de FFmpeg: con kapi 7 se piden bancos al kernel (salto de RAM: los que esten libres, hasta 1 GB) y se
  * devuelven al cerrar; con un kernel viejo se usa todo desde HEAP_LO hasta el final del primer GB, como antes */
-#define WANT_BANKS 32
+#define WANT_BANKS 16                    /* 512 MB como mucho para FFmpeg */
 #define MIN_BANKS  2
+#define LEAVE_BANKS 3                    /* y siempre deja libres 96 MB: el plugin, PKG, NetSurf... tambien necesitan */
 
 int mod_main(const struct kapi *k)
 {
@@ -943,6 +957,7 @@ int mod_main(const struct kapi *k)
     heap_base = 0;
     if (K->ver >= 7 && K->ram) {
         unsigned n = (unsigned)K->ram(RAM_INFO, 0, 1, 0);
+        n = n > LEAVE_BANKS + MIN_BANKS ? n - LEAVE_BANKS : MIN_BANKS;
         if (n > WANT_BANKS) n = WANT_BANKS;
         for (; n >= MIN_BANKS && !heap_base; n--)
             heap_base = K->ram(RAM_ALLOC, 0, n, "MPLAY");
