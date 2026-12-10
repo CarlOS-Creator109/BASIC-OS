@@ -78,3 +78,6 @@ tools/ruby/*.elf
 build.log
 *.qcow2
 /main
+
+# lo que arma tools/release.sh
+release/

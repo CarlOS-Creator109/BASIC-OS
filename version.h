@@ -6,4 +6,9 @@
  * en ELF, el anillo 3 funcionando en hardware real (el STAR estaba mal para AMD), fuentes en
  * /SYS con cirilico, kanas y texturas, prompt estilo Unix y busybox. */
 #define PCB_VERSION "0654"
+/* La etapa de la entrega: "" en la final, "PRE-RELEASE 1", "PRE-RELEASE 2"... mientras se prueba. Sale al arrancar y en
+ * la terminal del escritorio (PCB_NOMBRE), para que quien pruebe sepa que todavia no es la final. PCB_VERSION no cambia:
+ * es la que usan el Makefile y las etiquetas. */
+#define PCB_ETAPA   "PRE-RELEASE 1"
+#define PCB_NOMBRE  PCB_VERSION " " PCB_ETAPA
 #endif

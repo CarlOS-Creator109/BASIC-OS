@@ -667,7 +667,7 @@ static void keyb_boot(void)
         vga_fuente(1);                      /* el nombre del sistema, con la fuente del logo */
         vga_puts(SYSNAME);
         vga_fuente(0);
-        vga_puts(" " PCB_VERSION " (" BITS_STR ")\n\n");
+        vga_puts(" " PCB_NOMBRE " (" BITS_STR ")\n\n");
         sysinfo_print();
     }
     if (cfg_font && vga_set_scale(cfg_font) > 0) {      /* letra guardada con LETRA: se repinta lo de arriba */
@@ -675,7 +675,7 @@ static void keyb_boot(void)
         vga_fuente(1);                      /* el nombre del sistema, con la fuente del logo */
         vga_puts(SYSNAME);
         vga_fuente(0);
-        vga_puts(" " PCB_VERSION " (" BITS_STR ")\n\n");
+        vga_puts(" " PCB_NOMBRE " (" BITS_STR ")\n\n");
         sysinfo_print();
     }
     r = keyb_menu(kbd_get_layout(), 8);
@@ -1013,7 +1013,7 @@ void kmain(void)
         vga_fuente(1);                      /* el nombre del sistema, con la fuente del logo */
         vga_puts(SYSNAME);
         vga_fuente(0);
-        vga_puts(" " PCB_VERSION " (" BITS_STR ")\n\n");
+        vga_puts(" " PCB_NOMBRE " (" BITS_STR ")\n\n");
     sysinfo_print();
     vga_splash(45, "CARGANDO BASIC");
     g_vc_tick = vc_service;                 /* F1/F2 entre el BASIC de anillo 0 y el de anillo 3 */

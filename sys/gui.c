@@ -912,7 +912,7 @@ static int win_new(int term, const struct wapp *app, const char *appname)
         }
         K->con_putc(id, 147);
         {
-            const char *b = "PC BASIC " PCB_VERSION "  -  TERMINAL EN VENTANA\n\nREADY.\n";
+            const char *b = "PC BASIC " PCB_NOMBRE "  -  TERMINAL EN VENTANA\n\nREADY.\n";
             while (*b)
                 K->con_putc(id, *b++);
         }

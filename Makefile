@@ -411,11 +411,30 @@ endef
 $(foreach a,$(STORECAPPS),$(eval $(call STORECAPP,$(a))))
 
 store: $(foreach a,$(STOREAPPS) $(STORECAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN
-# lo que va PREINSTALADO en /APPS de las imagenes grandes (super, bfs): todo lo de la tienda que se construye aqui
-# mas lo que ya este en store/ (MPLAY, NETSURF, VENTANA... si los compilaste). Asi se pueden abrir sin red y
-# subir al hub desde el propio BOS con PKG -> S -> HD0.1:/APPS/NOMBRE.BIN
+# Lo que va PREINSTALADO en /APPS de las imagenes grandes (super, bfs). Por defecto, como siempre: solo COMETAS (el
+# ejemplo de icono en el escritorio); todo lo demas de la tienda se baja con PKG.
+#   make super                  /APPS = COMETAS.BIN
+#   make super PREINST=nada     /APPS vacia
+#   make super PREINST=todo     todo store/ (MRUBY, IRB, MPLAY...) y los ejemplos .RB en /HOME/BOS: para probar sin red
+#                               o para subir al hub desde BOS (PKG -> S -> HD0.1:/APPS/NOMBRE.BIN)
+PREINST ?= antes
 STOREBUILT := $(foreach a,$(STOREAPPS) $(STORECAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN
-APPSPRE    := $(sort $(STOREBUILT) $(wildcard store/*.BIN))
+ifeq ($(PREINST),todo)
+APPSPRE := $(sort $(STOREBUILT) $(wildcard store/*.BIN))
+RUBYEJ  := $(wildcard tools/ruby/ejemplos/*.RB)
+else ifeq ($(PREINST),nada)
+APPSPRE :=
+RUBYEJ  :=
+else
+APPSPRE := store/COMETAS.BIN
+RUBYEJ  :=
+endif
+# si cambia PREINST hay que rehacer la imagen aunque no haya cambiado ningun archivo
+build-super/preinst.txt: FORCE
+	@mkdir -p build-super
+	@echo "$(PREINST)" | cmp -s - $@ || echo "$(PREINST)" > $@
+.PHONY: FORCE
+FORCE:
 
 # BCC (BASIC-OS COMPILER C): compilador de C que escribe .BIN de la tienda. tools/bcc/bcc es la version de Linux
 #   (bcc hola.c -o HOLA.BIN), tools/bcc/bccrun corre un .BIN en Linux para probar y store/BCC.BIN es el que va
@@ -516,9 +535,9 @@ roots: ROOTS.DER
 # La version sale de version.h (un solo sitio), pero en la 0003 se publico como V1.4 con el banner diciendo
 # V1.3 porque nadie la toco al etiquetar. Ahora cada imagen la dice en voz alta al construirse: si no cuadra
 # con la etiqueta que vas a publicar, se ve antes de subir nada.
-PCBVER := $(shell sed -n 's/.*PCB_VERSION "\(.*\)".*/\1/p' version.h)
+PCBVER := $(shell sed -n 's/^.define PCB_VERSION *"\(.*\)".*/\1/p' version.h) $(shell sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h)
 BFS_MB ?= 1024
-basic-os-bfs.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(STOREBUILT) $(APPSPRE) $(wildcard tools/ruby/ejemplos/*.RB)
+basic-os-bfs.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
 	tools/mkbfs nuevo $@ $(BFS_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
@@ -528,12 +547,12 @@ basic-os-bfs.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN to
 	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
 	[ -z "$(HUB_URL)" ] || { { echo "$(HUB_URL)"; [ -z "$(HUB_KEY)" ] || echo "$(HUB_KEY)"; } > HUB.CFG; tools/mkbfs meter $@ HUB.CFG / > /dev/null; }
 	printf 'BASIC-OS File Punther for Boot USB\n' > THEPUNTER.TXT && tools/mkbfs meter $@ THEPUNTER.TXT / > /dev/null
-	tools/mkbfs mkdir $@ /APPS && for f in $(APPSPRE); do tools/mkbfs meter $@ $$f /APPS > /dev/null; done
+	tools/mkbfs mkdir $@ /APPS$(foreach f,$(APPSPRE), && tools/mkbfs meter $@ $(f) /APPS > /dev/null)
 	tools/mkbfs mkdir $@ /VIDEOS
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
 	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
-	for f in $(wildcard tools/ruby/ejemplos/*.RB); do tools/mkbfs meter $@ $$f /HOME/BOS > /dev/null; done
+	$(if $(RUBYEJ),$(foreach f,$(RUBYEJ),tools/mkbfs meter $@ $(f) /HOME/BOS > /dev/null &&) true)
 	tools/mkbfs revisar $@
 	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 512 -nic user,model=e1000)"
 bfs: basic-os-bfs.img
@@ -588,7 +607,7 @@ SUPER_FS ?= bfs
 SUPER_BASE ?= 1024
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
-build-super/completo64.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(STOREBUILT) $(APPSPRE) $(wildcard tools/ruby/ejemplos/*.RB) user/bin/BASIC3.ELF Makefile
+build-super/completo64.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	mkdir -p build-super
 	rm -f $@
@@ -600,12 +619,12 @@ build-super/completo64.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF
 	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
 	[ -z "$(HUB_URL)" ] || { { echo "$(HUB_URL)"; [ -z "$(HUB_KEY)" ] || echo "$(HUB_KEY)"; } > HUB.CFG; tools/mkbfs meter $@ HUB.CFG / > /dev/null; }
 	printf 'BASIC-OS File Punther for Boot USB\n' > THEPUNTER.TXT && tools/mkbfs meter $@ THEPUNTER.TXT / > /dev/null
-	tools/mkbfs mkdir $@ /APPS && for f in $(APPSPRE); do tools/mkbfs meter $@ $$f /APPS > /dev/null; done
+	tools/mkbfs mkdir $@ /APPS$(foreach f,$(APPSPRE), && tools/mkbfs meter $@ $(f) /APPS > /dev/null)
 	tools/mkbfs mkdir $@ /VIDEOS
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
 	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
-	for f in $(wildcard tools/ruby/ejemplos/*.RB); do tools/mkbfs meter $@ $$f /HOME/BOS > /dev/null; done
+	$(if $(RUBYEJ),$(foreach f,$(RUBYEJ),tools/mkbfs meter $@ $(f) /HOME/BOS > /dev/null &&) true)
 	tools/mkbfs revisar $@
 else
 build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbashimg $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) Makefile
