@@ -14,7 +14,7 @@ BIOS -> boot.asm (512 B) -> stage2.asm (modo real) -> entry.asm (32 -> 64 bits) 
 Al arrancar muestra los datos reales de la máquina:
 
 ```
-PC BASIC V1.2 (64-BIT)
+PC BASIC 0654 (64-BIT)
 
 CPU:   AMD TURION(TM) II P520 DUAL-CORE MOBILE @ 2300 MHZ
 RAM:   7616 MB
@@ -24,6 +24,20 @@ VIDEO: 800X600, 32-BIT COLOR
 
 READY.
 ```
+
+## Novedades de la 0654
+
+- **Ruby**: `IRB` (Ruby interactivo) y `RUBY "PROG.RB"` con mruby 3.3 y el módulo `BOS` (la kapi en Ruby). Ver [Ruby](#ruby-mruby--irb--módulo-bos).
+- **PKG**: paquetes comprimidos `.PKG` (tar.gz), dependencias y metapaquetes dentro del propio `.BIN` (`BIN_META`). Ver [Tienda](#tienda-de-programas-pkg--hub).
+- **Audio por procesos (IPA)** y el gestor **MEZCLA**, al estilo de pavucontrol. Ver [Audio por procesos](#audio-por-procesos-ipa-y-mezcla).
+- **Ventanas**: el foco sigue al ratón, un clic sube la ventana, y las ventanas reciben teclas crudas (pulsar y soltar).
+- **DOOM y COSMOS** ahora son ELF (memoria dinámica en bancos); el `.BIN` queda de respaldo.
+- **BASHTERM** arranca Linux también desde el escritorio (antes el escritorio pisaba el kernel recién cargado).
+- **BN**: TLS con certificados ECDSA P-384 y hasta 4 reintentos ante un 404/5xx o si no conecta. Las descargas de COSMOS y NetSurf muestran su avance.
+- **EEGS**: los mensajes secretos de la pantalla de la B ondeando (`EEGS LISTA` los escribe).
+- Las imágenes grandes (`make super`, `make bfs`) traen **todo `store/` preinstalado en `/APPS`**.
+
+Lista completa: [`docs/NOVEDADES.md`](docs/NOVEDADES.md).
 
 ## Compilar y probar
 
@@ -114,9 +128,14 @@ PKG, INSTALL) se compila para 32 bits.
 | `sys/wtk.h` | WTK: kit de ventanas (botones, cajas, listas, menús...) para apps y programas de la tienda |
 | `sys/binwin.h` | aviso compartido de "programa de la tienda con ventana abierta" |
 | `sys/foro.c` | FORO.APP: foro de texto (lista de hilos, leer, responder y abrir hilos por el hub) |
-| `sys/fatw.h` | escritor FAT16 mínimo (guarda en `HDn.1:/APPS/`), compartido por PKG y BCC |
+| `sys/fatw.h` | dónde guardan PKG, BCC y COSMOS: busca el disco del sistema y escribe en `HDn.1:/APPS/` con `K->fsop` (BFS, FAT16 o FAT32) |
+| `sys/binmeta.h` | ficha de un `.BIN` (`BIN_META`): descripción, dependencias (`Dependences:`) y metapaquetes (`Contains:`) |
+| `sys/inflate.h` | descompresor gzip con límites y CRC-32, para los paquetes `.PKG` |
+| `sys/mezcla.c` | MEZCLA.APP: gestor de audio por procesos (IPA), con volumen por programa |
+| `tools/ruby/` | paquete RUBY: mruby 3.3 sobre la capa Linux de MPLAY, `IRB.BIN`, `MRUBY.BIN`, el módulo `BOS` (`mruby-bos/`) y el metapaquete `RUBY.BIN` |
+| `tools/mkpkg.sh` / `tools/hubsync.sh` | arman paquetes `.PKG` y ponen en el hub los paquetes recién compilados |
 | `tools/bcc/` | BCC, el compilador de C: `bcc.c` (+ `bcc_pp.c`, `bcc_parse.c`, `bcc_gen.c`), la biblioteca en `lib/`, `bccos.c` = BCC.BIN, `bcc_host.c` = versión de Linux, `bccrun.c` = corre un .BIN en Linux |
-| `sys/pkg.c` | PKG.APP: tienda de paquetes (lista, descarga por HTTPS, SHA-256, ejecuta `.BIN` o carga `.BAS`; **S** sube paquetes al hub) |
+| `sys/pkg.c` | PKG.APP: tienda de paquetes (lista, descarga por HTTPS, SHA-256, ejecuta `.BIN`, carga `.BAS`, desempaqueta `.PKG`, instala dependencias; **S** sube paquetes al hub) |
 | `sys/install.c` | INSTALL.APP: instala el sistema en otro disco o en el mismo USB (particion + FAT16 "BASIC-OS FS") |
 | `sys/doomapp.c` / `sys/doom.c` | DOOM: `DOOM.APP` (en /SYS) carga `DOOM.BIN` (motor PureDOOM + pantalla/teclado/raton) de la partición FAT; ver sección DOOM |
 | `test/` | Arnés que compila `basic.c` en el host y compara salidas |
@@ -132,7 +151,7 @@ y que en caliente se convierte en Linux. Si eso no es una matrioshka, no sé qu�
 Enteros de 32 bits, variables `A`-`Z`, hasta 304 líneas. Mensajes de error al estilo
 clásico (`?SYNTAX  ERROR IN 10`, `BREAK IN 20`, ...). **ESC** interrumpe un programa.
 
-**Comandos:** `RUN [n]`, `LIST`, `NEW`, `CLS`, `HELP`, `REBOOT`
+**Comandos:** `RUN [n]`, `LIST`, `NEW`, `CLS`, `HELP`, `REBOOT`, `EEGS` (`EEGS LISTA`)
 
 **Sentencias:** `PRINT` (o `?`), `LET`, `IF cond THEN línea|sentencia`, `IF cond GOTO n`, `GOTO`,
 `GOSUB`, `RETURN`, `FOR`/`TO`/`STEP`, `NEXT`, `INPUT ["texto";] A[,B...]`, `REM` (o `'`), `END`,
@@ -227,6 +246,11 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
 `DESKTOP` abre el escritorio **encima** de la consola (no la reemplaza; `SALIR`/ESC regresa con el texto intacto).
 
 - Ventanas movibles, **redimensionables** (bordes/esquina), maximizar y cerrar; barra de tareas con botón por ventana y reloj.
+- **Foco (0654):** el teclado va a la ventana que está bajo el ratón (se marca en la barra de tareas) y un clic la pone encima de las
+  demás. Foco y orden de apilado son cosas distintas: puedes escribir en una ventana de atrás sin subirla.
+- **Teclas crudas (kapi 16):** una ventana que llama `K->wm_keys(1)` (o `wt_keys(1)` con WTK) recibe, mientras tiene el foco, cada
+  tecla al pulsarla y al soltarla (`WK_RAW | scancode`, con `WK_UP` y `WK_E0`), además de los caracteres de siempre. Es lo que
+  necesita un juego para saber cuánto tiempo tienes apretada una tecla.
 - **Terminal en ventana**: mini consola real (hasta 2), ejecuta BASIC (PRINT, PLOT, LINE…). El WM sigue vivo mientras corre el programa.
 - Apps (módulos `.APP` en /SYS): PONG, CALC, FILES. Atajos sin ventana enfocada: T/P/C/F/B.
 - **Fondos** (botón FONDO o tecla B): liso (la terminal de abajo nunca se ve), azul, plasma, estrellas, barras, fuego y
@@ -258,7 +282,11 @@ Programa de broma: un video convertido a texto (120x45 caracteres, 12.5 cuadros/
 ## BashTerminal (Linux sobre PC BASIC)
 `BASHTERM` carga un **kernel Linux 6.12 real** y su initramfs (bash 5.2 + busybox, estáticos) desde la partición FAT del mismo disco/USB y **le entrega la máquina**: misma RAM (mapa E820), CPU, pantalla (el framebuffer VBE que ya dejó PC BASIC) y el mismo disco, que Linux monta en `/mnt`. Es un traspaso: no hay vuelta a PC BASIC sin reiniciar. Así Linux no desperdicia nada: es PC BASIC arrancando Linux, "linux-like".
 - Imagen: `pc-basic-linux.img` (32 MiB, se arranca como disco duro/USB). LBA 0-4095 = PC BASIC (boot, kernel, /SYS, SAVE); partición 1 FAT16 `BASICOS` desde LBA 4096 con `BZIMAGE` e `INITRD.GZ`; lo demás es espacio libre que ven los dos sistemas.
-- `sys/bashterm.c` (BASHTERM.APP, base 0x600000): lee BZIMAGE a 0x1000000, copia el núcleo a 0x2000000, carga INITRD.GZ sobre `init_size`, arma `boot_params` (E820, `screen_info` VLFB, línea de comandos), pone una GDT con `__BOOT_CS=0x10`/`__BOOT_DS=0x18` y salta a `startup_64` (entrada de 64 bits +0x200). Necesita ~64 MB de RAM.
+- `sys/bashterm.c` (BASHTERM.APP, base 0x450000): pide sus propios bancos de RAM (`K->ram`), lee ahí BZIMAGE, copia el núcleo a otro banco y carga INITRD.GZ detrás de `init_size`, arma `boot_params` (E820, `screen_info` VLFB, línea de comandos), pone una GDT con `__BOOT_CS=0x10`/`__BOOT_DS=0x18` y salta a `startup_64` (entrada de 64 bits +0x200). Necesita ~64 MB de RAM; con poca RAM usa las direcciones fijas de antes (16 y 32 MB).
+- **Desde el escritorio (0654):** antes BASHTERM cargaba Linux en 16-64 MB, donde viven las ventanas y el fondo del escritorio; el
+  escritorio seguía pintando encima del kernel recién cargado y la máquina se reiniciaba al saltar. Ahora usa bancos que no son de
+  nadie más, y justo antes de saltar llama a `K->handoff_prep()` (kapi 17): calla el sonido, apaga el DMA de los dispositivos
+  (sonido, USB, red) y deja el PIC y el reloj como los dejó la BIOS.
 - Linux: tinyconfig + fbcon/vesafb, teclado PS/2 y USB HID, EHCI/OHCI/UHCI/xHCI, AHCI/PIIX/PATA, usb-storage, VFAT. Consola serie en ttyS0 (debug) y tty0.
 - En Linux: teclado latinoamericano por defecto (`kmap us` / `kmap la`), `poweroff`, `reboot`, `/mnt` = el USB/IMG.
 - Receta para regenerarlo: `tools/linux/` (`build.sh`, `kernel.frag`, `init`) y `tools/mkbashimg.c` (`cc -O2 -o tools/mkbashimg tools/mkbashimg.c`).
@@ -308,12 +336,11 @@ Probado en QEMU (`-nic user,model=e1000`): DHCP da 10.0.2.15, el ping responde 4
   (key schedule con HKDF), descifrar y verificar el Finished del servidor, mandar el nuestro, y cifrar/descifrar los datos
   de aplicación con AES-128-GCM. Probado en Linux contra un servidor TLS 1.3 real (`make bn-tls-test`) **y dentro de QEMU**:
   `BN "get https://..."` hace el handshake y baja la página descifrada. Suite `TLS_AES_128_GCM_SHA256`, grupo X25519.
-  **Falta la 3c:** todavía NO se verifica el certificado del servidor, así que el canal va cifrado pero **no autenticado**
-  (vulnerable a un intermediario). Por eso BN avisa en pantalla y PKG/FORO siguen usando iPXE (`NET`) para el hub real.
+  (La verificación del certificado vino después, en la 3c.)
 - **3c (hecho):** verificar el certificado, todo en C puro:
   - **X.509 / ASN.1 (DER)** (`tools/bn/x509.c`): parsea el cert, saca la clave pública, la firma, el emisor/sujeto y el SAN.
-  - **Firmas:** **ECDSA P-256** (aritmética de 256 bits propia) y **RSA** (PKCS#1 v1.5 y PSS, con modexp de exponente público),
-    más **SHA-384/512**. Probado con vectores (FIPS, RFC 6979) en `make bn-crypto-test`, y contra **certificados reales**
+  - **Firmas:** **ECDSA P-256 y P-384** (aritmética propia de hasta 384 bits) y **RSA** (PKCS#1 v1.5 y PSS, con modexp de exponente
+    público), más **SHA-384/512**. Con P-384 se verifican 116 de las 120 raíces del bundle de Mozilla. Probado con vectores (FIPS, RFC 6979) en `make bn-crypto-test`, y contra **certificados reales**
     (`make bn-x509-test`): parseo, cadena y nombre.
   - En el handshake BN verifica el **CertificateVerify** (la firma del servidor sobre el transcript), la **cadena** hasta una
     **raíz de confianza** y el **nombre del host**. Las raíces van en `HD0.1:/ROOTS.DER` (certs DER concatenados; `make roots`
@@ -332,6 +359,8 @@ Probado en QEMU (`-nic user,model=e1000`): DHCP da 10.0.2.15, el ping responde 4
 BNM "get http://10.0.2.2:8080/x"      la baja por BN; si BN no puede, por iPXE; si no, error de conexión
 BNM "get https://servidor/x"          igual, con TLS propio cuando va por BN
 ```
+**Reintentos (0654):** si la conexión falla, o el servidor contesta 404 (solo en GET), 408, 425, 429 o 5xx (Render mientras despierta), BN/BNM vuelve a intentar hasta 4 veces en total,
+esperando un poco más cada vez (ESC corta). Un 400/401/403 no se reintenta: no va a cambiar por insistir.
 El fallback a iPXE usa el mismo buzón que PKG (`bosstash` -> memoria fija), así la respuesta vuelve igual. Probado en QEMU:
 con tarjeta sirve por BN (`[BNM: servido por BN]`); con `-nic none` no hay BN ni iPXE y da `SIN CONEXION - Cable o Red?`.
 
@@ -482,18 +511,44 @@ En el sistema: `PKG`, tecla **C**, el nombre de un programa guardado con `SAVE` 
 ## Tienda de programas (PKG + hub)
 `PKG` (o `EXEC "PKG.APP"`) baja por Ethernet y HTTPS la lista de programas de un **hub** (`hub/server.py`, pensado para Render, que a su vez los toma de la
 carpeta `store/` de tu repo de GitHub), te deja elegir uno, comprueba su SHA-256 y lo ejecuta.
-Si arrancaste de un disco FAT16 que ve la BIOS (el que crea `INSTALL`), PKG guarda cada programa en `HDn.1:/APPS/` y la proxima vez lo ejecuta desde el disco sin red (`+N` lo baja otra vez, `-N` lo borra). El kernel sigue siendo de solo lectura: el escritor FAT16 vive dentro de `PKG.APP`.
+PKG guarda cada programa en `HDn.1:/APPS/` del disco del sistema (BFS, FAT16 o FAT32; lo escribe el kernel con `K->fsop`) y la próxima vez lo ejecuta desde el disco sin red (`+N` lo baja otra vez, `-N` lo borra).
 
 **Buscar (cuando hay muchos paquetes):** la lista sale de 12 en 12 (las flechas, o `N` y `A`, cambian de página). `F texto` filtra por nombre o descripción (`F` solo quita el filtro), `T` lista las etiquetas con cuántos paquetes tiene cada una y `T juego` muestra solo esa. La etiqueta es el `[texto]` con que empieza la descripción al subir (`[juego] Mi juego`). Los números no cambian al filtrar: son los de la lista completa. Hasta 400 paquetes.
 
-**Paquetes:** `NOMBRE.BIN` (módulo, se ejecuta) o `NOMBRE.BAS` (programa BASIC en texto: PKG lo carga y sale; escribe `RUN`).
+**Paquetes:** `NOMBRE.BIN` (módulo, se ejecuta), `NOMBRE.BAS` (programa BASIC en texto: PKG lo carga y sale; escribe `RUN`) o
+`NOMBRE.PKG` (comprimido, ver abajo).
+
+**Paquetes comprimidos `.PKG` (0654):** un `.PKG` es un tar.gz con uno o varios archivos (o un `.gz` de un solo `.BIN`). PKG comprueba su
+SHA-256, lo guarda en `HDn.1:/.CACHEPKG/`, lo desempaqueta en `/APPS` y abre el `NOMBRE.BIN` que trae dentro. El kernel vacía
+`/.CACHEPKG` en cada arranque (da igual si apagaste bien o se fue la luz). En la lista, `MPLAY.PKG` sale `[en disco]` si ya está
+`/APPS/MPLAY.BIN`. Sirve para lo que no cabe en el hub tal cual y para bajar menos: MPLAY pasa de 6.7 MB a 2.5 MB.
+`make pkgs` (`tools/mkpkg.sh --grandes`) arma un `.PKG` por cada `.BIN` de más de 2 MB; `tools/mkpkg.sh NOMBRE archivo...` arma uno a mano.
+
+**Dependencias y metapaquetes (0654):** un `.BIN` puede llevar su ficha dentro (`sys/binmeta.h`):
+
+```c
+#include "sys/binmeta.h"
+BIN_META("Description: [video] Reproductor de video\n"
+         "Dependences: [mplayav1, netsurf]\n");
+```
+
+- `Dependences:` (o `Dependencies:`): PKG busca cada nombre en la lista del hub **por parecido** (sin importar mayúsculas ni extensión:
+  `netsurf`, `NETSURF.BIN` y `Net-Surf` valen igual), instala lo que falte y después abre el programa.
+- `Contains:` convierte el paquete en un **metapaquete**: PKG instala lo que nombra y no ejecuta nada (ejemplo: `RUBY.BIN` = `[mruby, irb]`).
+- `Description:` sale como descripción por defecto al subirlo con **S**.
+- `I 3 6 8` instala varios de una vez sin abrirlos y sigues en la tienda.
 **Subir (tecla S en PKG):** escribe el nombre de un programa guardado con `SAVE` (se sube como `NOMBRE.BAS`) o la ruta de un
 archivo de la partición (`HD0.1:APPS/MIAPP.BIN`), el nombre en el hub y una descripción. Viaja por HTTPS como POST a
-`HUB/upload` (comando `bospost` de `NET.BIN`, máximo 2 MB). El hub pide la clave `HUB_KEY`: ponla como segunda línea de
+`HUB/upload` (comando `bospost` de `NET.BIN`, máximo 2 MB desde BOS). El hub pide la clave `HUB_KEY`: ponla como segunda línea de
 `HUB.CFG` (`make super HUB_URL=https://... HUB_KEY=...`) o PKG te la pregunta. Ojo: quien tenga una imagen con la clave puede subir.
 Los programas son modulos PCBM enlazados a **0x9000000**; `make store` compila `apps/*.c` a `store/*.BIN`. Necesita ~180 MB de RAM (QEMU: `-m 256 -nic user,model=e1000`).
 La direccion del hub va en `HUB.CFG` (`make pc-basic-doom.img HUB_URL=https://...`) o se escribe con la tecla `U`; no hay una por defecto a proposito.
 Guia completa de despliegue y seguridad: [`hub/README.md`](hub/README.md).
+
+**Publicar desde Linux:** el hub sirve la carpeta `store/` del repo, así que lo más simple es poner ahí los `.BIN`/`.PKG` y hacer `git push`.
+También `tools/hubsync.sh` (con `HUB_URL` y `HUB_KEY` exportadas) compara `store/` con el hub, borra la versión vieja de lo que cambió y
+sube la nueva; sube el `.PKG` en lugar de un `.BIN` de más de 2 MB y deja los metapaquetes al final. `--ver` solo muestra lo que haría y
+`--todo` además borra del hub lo que ya no está en `store/`. Desde Linux el hub acepta subidas de hasta 16 MB.
 
 ### Programas reubicables (RAM dinámica, KAPI v13)
 Los `.BIN` de la tienda ya no tienen que vivir en 0x9000000: el Makefile enlaza cada programa **dos veces** (a `0x9000000` y a `0x19000000`) y
@@ -720,7 +775,8 @@ con su propio **icono**. Se instala desde `PKG` (queda en `APPS` del disco) y de
 - **Iconos para programas de la tienda:** cualquier `.BIN` puede traer su icono con `BIN_ICON("NOMBRE", "ICB\n...")` (`sys/binicon.h`).
   El escritorio mira la carpeta `APPS` y pone un icono por cada uno; con un clic lo carga y, si devuelve `MOD_WINAPP`, abre su ventana.
 - **Compilar:** `make mplay` y `make mplayav1` (la primera vez bajan y compilan FFmpeg y dav1d; necesitan `musl-gcc`, `nasm`, `git`,
-  y para dav1d `meson` y `ninja`). Salen `store/MPLAY.BIN` (~7 MB, se publica con git) y `store/MPLAYAV1.BIN`.
+  y para dav1d `meson` y `ninja`). Salen `store/MPLAY.BIN` (~7 MB) y `store/MPLAYAV1.BIN`; `make pkgs` los junta en `store/MPLAY.PKG`
+  (~3.4 MB), que es lo que se publica en el hub: PKG lo desempaqueta y deja los dos en `/APPS`.
 
 ## Navegador COSMOS (Minimal Motor de Cosmos Browser)
 Icono **COSMOS** en el escritorio (tecla **N**) o `EXEC "COSMOS.APP"` desde BASIC. Es una **ventana** del escritorio (se puede mover,
@@ -761,7 +817,8 @@ en el framebuffer VBE (color real de 16/24/32 bits, escalado a 4:3 centrado) y d
 (escritorio con sus ventanas, o consola de texto) al salir.
 
 - **Motor:** [PureDOOM](https://github.com/Daivuk/PureDOOM) (código fuente de id Software, una sola cabecera) sin libc ni coma flotante. Ocupa ~0.4 MB, no cabe en `/SYS`:
-  vive en la partición FAT como `DOOM.BIN` (módulo PCBM enlazado a 0x4000000, igual que `NET.BIN`) y `DOOM.APP` solo lo carga. El WAD se lee
+  vive en la partición como `DOOM.ELF` (ELF64 PIE, 0654: su montón, el WAD y las partidas van en bancos de RAM pedidos con `K->ram`)
+  y `DOOM.APP` solo lo carga. Si no hay `DOOM.ELF` usa `DOOM.BIN` (PCBM enlazado a 0x4000000, el de antes). COSMOS igual: `COSMOS.ELF` primero, `COSMOS.BIN` de respaldo. El WAD se lee
   entero a RAM (0x5400000) y **se queda en caché**: la segunda vez que abres DOOM en la misma sesión entra al instante.
 - **Imagen:** `make pc-basic-doom.img` (necesita `tools/doom/PureDOOM.h` y un WAD; trae el shareware `doom1.wad`). Si pones un `DOOM.WAD`/`DOOM2.WAD` en la
   partición FAT se usa ese. Los nombres deben ser 8.3. Detalles en `tools/doom/README.txt`.
@@ -833,6 +890,53 @@ Detalles técnicos:
   reproduce por tandas de ~25 s para que empiece a hablar enseguida.
 - kapi: `K->stream(5, 0, g)` fija la ganancia del flujo (1..16; 6 por defecto, pensada para los efectos de Doom). SAY usa 1 y muestras a escala completa.
 - La consola entrega MAYÚSCULAS: las opciones no distinguen caso. En el texto da igual.
+
+## Ruby (mruby + IRB + módulo BOS)
+
+Ruby dentro de BASIC-OS: **mruby 3.3** compilado con musl y corriendo sobre la misma capa Linux que MPLAY (`tools/mplay/linux.c`).
+Se instala con PKG como el **metapaquete `RUBY`**, que trae `MRUBY.BIN` e `IRB.BIN` (~800 KB cada uno); en `make super` ya vienen en `/APPS`.
+
+```
+IRB                         Ruby interactivo
+RUBY "HOLA.RB uno dos"      corre un programa .rb (lo que sigue al nombre llega a ARGV)
+RUNBIN "HD0.1:/APPS/MRUBY.BIN","HD0.1:/HOME/BOS/HOLA.RB"     lo mismo, a mano
+```
+
+- **IRB:** cada línea se evalúa al pulsar Enter y se ve el resultado (`=> 42`). Las variables se quedan de una línea a otra, un
+  `def`/`if`/`do` sin cerrar pide más líneas (el prompt cambia a `*`), las flechas recorren el historial y `_` es el último resultado.
+  `exit`, `quit` o ESC salen. En IRB las letras van **como en una PC** (sin Shift minúsculas), al revés que en BASIC.
+- **RUBY** busca el `.rb` tal cual, en `HD0.1:/HOME/BOS/`, en la raíz y en `/APPS/`. `HOLA.RB` (en `/HOME/BOS` de la imagen) es el ejemplo.
+- **Lo que trae:** el núcleo de Ruby más Array/Hash/String/Enumerable extendidos, Set, Fiber, Enumerator (y lazy), Struct, Data, Time,
+  Random, `pack`/`unpack`, `sprintf`/`format`, Math, Rational, Complex, `eval`, Method y metaprogramación.
+- **Módulo `BOS`** (la kapi vista desde Ruby, `tools/ruby/mruby-bos/`):
+
+| Llamada | Qué hace |
+|---|---|
+| `BOS.basic "CLS"` / `BOS.eval "6*7"` | ejecuta una sentencia de BASIC / evalúa una expresión (→ 42) |
+| `BOS.cls`, `BOS.locate f, c`, `BOS.color t, f`, `BOS.beep` | atajos sobre BASIC |
+| `BOS.read ruta` / `BOS.write ruta, texto [, true]` | lee un archivo entero / lo escribe (con `true`, añade al final) |
+| `BOS.dir "HD0.1:/"` | `[[nombre, bytes, carpeta?], ...]` |
+| `BOS.mkdir`, `BOS.remove`, `BOS.rename a, b`, `BOS.exist?`, `BOS.lines` | más archivos |
+| `BOS.poll`, `BOS.getkey`, `BOS.key`, `BOS.esc?`, `BOS.input "?"` | teclado (`BOS.key` da `"a"` o `:up`, `:esc`...); `gets` también funciona |
+| `BOS.ms`, `BOS.sleep ms`, `BOS.sound tipo, hz, arg, ms` | tiempo y sonido |
+| `BOS.screen`, `BOS.text_size`, `BOS.mouse`, `BOS.ram`, `BOS.drives`, `BOS.info` | la máquina |
+| `BOS.exec "PONG.APP"`, `BOS.args`, `BOS::VERSION`, `BOS::KAPI`, `BOS::KEY_UP`... | módulos, argumentos y constantes |
+
+- **Compilar:** `make ruby` (necesita `musl-gcc`, `ruby` y `rake`; Arch: `sudo pacman -S musl ruby ruby-rake`). La primera vez baja mruby
+  3.3.0 a `tools/ruby/mruby`. Salen `store/MRUBY.BIN`, `store/IRB.BIN` y `store/RUBY.BIN`.
+- **Todavía no:** IRB/RUBY corren en la consola de BASIC, no en la TERMINAL del escritorio (`RUNBIN` no abre programas con el
+  escritorio abierto), no hay `File`/`IO` de Ruby (usa `BOS.read`/`BOS.write`) y un bucle infinito no se corta con ESC.
+
+## Audio por procesos (IPA) y MEZCLA
+
+Cada programa que abre un flujo de audio (`K->stream`) tiene el suyo, con su tasa y su ganancia, y el kernel los mezcla: abrir o cerrar
+uno ya no le quita el sonido a los demás (antes DOOM callaba a MPLAY). Cada flujo lleva un **IPA** (Identificación de Proceso de Audio)
+de cinco cifras: `00000` es el sistema (BEEP, SOUND, el CD, los `.BVC` de PLAY) y los programas salen de `00001` en adelante.
+
+**MEZCLA** (icono en el escritorio) es el gestor, al estilo de pavucontrol: una fila por proceso con su nombre, IPA, frecuencia, un
+medidor de pico y una barra de volumen de 0 a 16 que se arrastra con el ratón (0 = mudo). Teclado: arriba/abajo cambia de fila,
+izquierda/derecha el volumen, M silencia, 0-9 pone un volumen fijo. No para ni reinicia ningún flujo: solo cambia su ganancia.
+Para los programas: `K->stream` ops 6-9 (kapi 15: ponerle nombre al flujo, leer las filas, cambiar la ganancia de otro, mi IPA).
 
 ## Licencia
 

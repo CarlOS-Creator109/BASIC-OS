@@ -18,7 +18,7 @@ El kernel carga el módulo (PCBM plano o ELF, ver `ELF-LOADER.md`), y llama a `m
 Dentro no hay libc: nada de `printf`, `malloc`, `memcpy`… solo `K`. Si necesitas memoria, pídela con
 `K->ram`. Si necesitas copiar bytes, escribe tu propio bucle.
 
-**Versión actual: `KAPI_VER 14`** (campo `K->ver`). Los campos se agregan al final entre versiones;
+**Versión actual: `KAPI_VER 17`** (campo `K->ver`). Los campos se agregan al final entre versiones;
 los viejos no se mueven, así que un módulo viejo sigue cargando. Comprueba `K->ver >= N` antes de usar
 algo de una versión nueva.
 
@@ -43,6 +43,33 @@ Dentro del programa no cambia nada: `__mod_base` marca su inicio y la libc arma 
 `void cursor_shape(int shape)`: `0` flecha, `1` ↔ (borde derecho), `2` ↕ (borde de abajo), `3` esquina diagonal. El escritorio la usa al pasar sobre
 el borde o la esquina de una ventana redimensionable y mientras se arrastra; un programa de pantalla completa puede usarla para sus propias zonas.
 Los punteros de redimensionar tienen el punto caliente en el centro; la flecha, en la punta.
+
+## Audio por procesos: `K->stream` ops 6-9 *(v15)*
+
+Cada programa tiene su propio flujo (su tasa y su ganancia) y el kernel los mezcla; abrir o parar el tuyo no le quita el
+sonido a los demás. Cada flujo lleva un IPA (Identificación de Proceso de Audio): `00000` es el sistema, los programas
+salen de `00001` en adelante. `op 0` ahora devuelve tu IPA (`> 0`; `0` = no hay tarjeta).
+
+| `op` | Qué hace |
+|---|---|
+| 6 | Ponerle nombre a tu flujo (`data` = texto de hasta 11 letras). Devuelve tu IPA. |
+| 7 | Para un gestor (MEZCLA): copia en `data` (`struct audio_ipa *`) la fila `n` (0 = el sistema). `1` si existe. |
+| 8 | Cambiar la ganancia de otro: `data` = `unsigned[2] { ipa, 0..16 }` (0 = mudo). `1` si lo encontró. |
+| 9 | Tu IPA (`0` si no tienes flujo abierto). |
+
+## Teclas crudas en una ventana: `K->wm_keys` *(v16)*
+
+`int wm_keys(int on)`: el callback `key()` de una ventana solo recibe caracteres, y un carácter no dice cuándo sueltas la
+tecla. Con `wm_keys(1)` (normalmente en `start()`), mientras la ventana tenga el foco, `key()` recibe además scancodes:
+`WK_RAW | scancode` al pulsar, `WK_RAW | WK_UP | scancode` al soltar, más `WK_E0` en las teclas extendidas (flechas,
+Ctrl derecho...). `WK_SC(k)` saca el scancode. Los caracteres siguen llegando igual. `wm_keys(0)` lo apaga. Con WTK:
+`wt_keys(1)` y llegan por `wt_on_key`.
+
+## Entregar la máquina a otro sistema: `K->handoff_prep` *(v17)*
+
+`int handoff_prep(void)`: deja la máquina quieta justo antes de saltar a otro sistema (BASHTERM, Tiny Core). Calla el
+sonido, apaga el DMA (bit "bus master" de PCI) de todo menos la pantalla y los puentes, y devuelve el PIC y el reloj a
+como los dejó la BIOS. Después de esto BOS ya no atiende nada. Devuelve cuántos dispositivos tenían el DMA encendido.
 
 ## Códigos de retorno de `mod_main`
 
