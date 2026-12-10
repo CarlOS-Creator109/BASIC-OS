@@ -1,1 +1,0 @@
-[demo] Ventana de ejemplo hecha con WTK
