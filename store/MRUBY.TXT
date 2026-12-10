@@ -1,0 +1,1 @@
+[ruby] mruby 3.3: corre programas .rb con el modulo BOS
