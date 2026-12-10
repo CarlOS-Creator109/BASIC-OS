@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 14
+#define KAPI_VER 17
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -44,6 +44,12 @@
 #define TASK_KILL      4
 #define TASK_KILLRANGE 5
 #define TASK_SELF      6
+
+/* Una fila del gestor de audio (K->stream op 7): un proceso con sonido. ipa 0 = el sistema. */
+#ifndef AUDIO_IPA_DEF
+#define AUDIO_IPA_DEF
+struct audio_ipa { unsigned ipa, rate, cola, pico; int gain; char nom[12]; };
+#endif
 #define TASK_COUNT     7
 
 /* v9: K->fsop: escribir en discos BFS (el sistema de archivos de BASIC-OS). spec = "HD0.1:/CARPETA/ARCHIVO".
@@ -177,8 +183,15 @@ struct kapi {
      *   op 3 = raton: *a = dx, *b = dy acumulados desde la ultima vez (dy hacia abajo), devuelve botones (1 izq, 2 der, 4 centro) */
     int  (*rawin)(int op, int *a, int *b);
     /* flujo de audio en vivo: estereo s16 intercalado a 11025 Hz, mezclado con las voces por la tarjeta HDA/AC'97
-     *   op 0 = iniciar (1 = bien, 0 = no hay tarjeta), op 1 = empujar n cuadros desde data (devuelve cuantos entraron),
-     *   op 2 = parar, op 3 = cuadros en cola sin sonar todavia, op 4 = tasa (n = Hz), op 5 = ganancia 1..16 (n; 6 por defecto) */
+     *   op 0 = iniciar (devuelve el IPA, > 0; 0 = no hay tarjeta), op 1 = empujar n cuadros desde data (devuelve cuantos entraron),
+     *   op 2 = parar el MIO, op 3 = cuadros en cola sin sonar todavia, op 4 = tasa (n = Hz), op 5 = ganancia 1..16 (n; 6 por defecto)
+     * (ver 15) cada programa tiene su propio flujo, con su tasa y su ganancia, y el kernel los mezcla: abrir o
+     * parar el tuyo ya no le quita el sonido a los demas. Cada uno lleva un IPA (Identificacion de Proceso de
+     * Audio): 00000 es el sistema (BEEP, SOUND, CD, .BVC) y los programas salen de 00001 en adelante.
+     *   op 6 = ponerle nombre al mio (data = texto de hasta 11 letras) -> devuelve mi IPA
+     *   op 7 = para el gestor: copia en data (struct audio_ipa *) la fila n (0 = el sistema) -> 1 si existe
+     *   op 8 = cambiar la ganancia de otro: data = unsigned[2] { ipa, 0..16 } (0 = mudo) -> 1 si lo encontro
+     *   op 9 = mi IPA (0 si no tengo flujo abierto) */
     int  (*stream)(int op, const void *data, unsigned n);
     /* discos por nombre ("HD0", "USB0"...):  op 0 = leer n sectores desde lba, 1 = escribir (solo discos de la BIOS),
      *   op 2 = tamano en sectores, op 3 = banderas (1 = unidad de arranque, 2 = se puede escribir). 0 = bien; -1 = no existe */
@@ -224,7 +237,28 @@ struct kapi {
     long (*binload)(int op, const char *spec, const void *buf, unsigned len, const char *owner, unsigned long long *out);
     /* v14: forma del puntero del raton: 0 flecha, 1 <-> (borde derecho), 2 ^v (borde de abajo), 3 esquina (diagonal) */
     void (*cursor_shape)(int shape);
+    /* v15: teclas CRUDAS para la ventana. El callback key() de una ventana solo recibe caracteres, y un
+     * caracter no dice cuando sueltas la tecla: con eso un juego no puede ni andar, porque no sabe cuanto
+     * rato tienes pulsada la W. Un programa que las quiera lo pide con wm_keys(1) (normalmente en su
+     * start()) y, MIENTRAS TENGA EL FOCO, su key() recibe ademas scancodes marcados con WK_RAW:
+     *     k = WK_RAW | scancode            tecla pulsada
+     *     k = WK_RAW | WK_UP | scancode    tecla soltada
+     *     mas WK_E0 si venia con el prefijo de las teclas extendidas (flechas, Ctrl derecho...)
+     * Los caracteres de siempre siguen llegando igual, asi que un programa puede usar los dos. Nadie
+     * pierde el teclado: el escritorio sigue recibiendo lo suyo. wm_keys(0) lo apaga; devuelve como queda. */
+    int (*wm_keys)(int on);
+    /* v17: dejar la maquina quieta para entregarsela a otro sistema (BASHTERM, Tiny Core): calla el sonido,
+     * apaga el DMA de los dispositivos (sonido, USB, red) y devuelve el PIC/PIT a como los dejo la BIOS.
+     * Despues de esto BOS ya no atiende nada: solo se llama justo antes de saltar. Devuelve cuantos
+     * dispositivos tenian el DMA encendido. */
+    int (*handoff_prep)(void);
 };
+
+/* teclas crudas de una ventana (ver wm_keys) */
+#define WK_RAW  0x10000     /* esto es un scancode del teclado, no un caracter */
+#define WK_UP   0x20000     /* se solto; sin esta bandera, se pulso */
+#define WK_E0   0x40000     /* venia con el prefijo E0 (flechas, teclado numerico, Ctrl/Alt derechos) */
+#define WK_SC(k) ((k) & 0xFF)
 
 /* codigos de retorno de mod_main */
 #define MOD_OK       0      /* volver al escritorio / consola */

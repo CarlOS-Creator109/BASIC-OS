@@ -5,7 +5,7 @@ SECTIONS
 {
     . = SIZEOF_HEADERS;              /* las cabeceras ELF van dentro del primer PT_LOAD */
     __mod_base = .;
-    .header : { KEEP(*(.header)) KEEP(*(.header.icon)) }
+    .header : { KEEP(*(.header)) KEEP(*(.header.icon)) KEEP(*(.header.meta)) }
     .text   : { *(.text) *(.text.*) }
     .rodata : ALIGN(4) { *(.rodata) *(.rodata.*) }
     .dynamic : ALIGN(8) { *(.dynamic) }

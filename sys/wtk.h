@@ -22,6 +22,9 @@
  * texto solo avisa con Enter: lo escrito ya esta en su buffer en todo momento.
  * Todo cambio (wt_text, valores...) se pinta solo en el siguiente cuadro.
  * La consola entrega MAYUSCULAS sin Shift: en las cajas de texto se invierte (sin Shift = minusculas), como en NET y COSMOS.
+ *
+ * Teclas crudas: wt_keys(1) pide los scancodes de pulsar Y soltar, que llegan por wt_on_key con WK_RAW.
+ * Es lo que necesita un juego en ventana; sin eso solo hay caracteres y no se sabe cuando sueltas.
  */
 #ifndef WTK_H
 #define WTK_H
@@ -159,6 +162,12 @@ WT_FN void wt_title(const char *t) { scopy(WT.title, t, (int)sizeof WT.title); i
 WT_FN void wt_close(void) { if (WT.c) WT.c->close(WT.c); }
 WT_FN void wt_on_tick(void (*fn)(void)) { WT.tick = fn; }          /* ~60 veces por segundo */
 WT_FN void wt_on_key(int (*fn)(int k)) { WT.keyhook = fn; }       /* devuelve 1 si se comio la tecla */
+/* Scancodes del teclado (pulsar Y soltar) para el programa, no solo caracteres. Hacen falta para cualquier
+ * cosa que necesite saber cuanto rato tienes una tecla apretada: un juego, un emulador, un editor de mapas.
+ * Se piden con wt_keys(1) (normalmente dentro del build de la ventana) y llegan por el gancho de wt_on_key
+ * con la bandera WK_RAW puesta; WK_UP dice si fue soltar y WK_SC(k) saca el scancode (ver kapi.h).
+ * Solo llegan mientras la ventana tenga el foco, y los caracteres de siempre siguen llegando igual. */
+WT_FN int wt_keys(int on) { return (K->ver >= 16 && K->wm_keys) ? K->wm_keys(on ? 1 : 0) : -1; }
 WT_FN void wt_on_close(void (*fn)(void)) { WT.on_close = fn; }
 WT_FN void wt_on_resize(void (*fn)(int w, int h)) { WT.on_resize = fn; }
 WT_FN int wt_width(void) { return WT.c ? WT.c->w : WT.iw; }
@@ -414,6 +423,11 @@ WT_FN void wt_key_cb(struct wctx *c, int k)
 {
     struct wt_widget *g;
     WT.c = c;
+    if (k & WK_RAW) {                                       /* scancode: no es para los controles ni los menus */
+        if (WT.keyhook)
+            WT.keyhook(k);
+        return;
+    }
     if (WT.msg[0]) {                                        /* el aviso se cierra con Enter, Espacio o ESC */
         if (k == '\n' || k == '\r' || k == ' ' || k == 27) { WT.msg[0] = 0; WT.dirty = 1; }
         return;

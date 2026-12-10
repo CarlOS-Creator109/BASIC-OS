@@ -42,6 +42,7 @@ void bos_fetch_close(void);
 void bos_win_setup(const struct kapi *k);
 int  bos_win_scale(void);
 void bos_win_paint(struct wctx *c);
+const char *bos_note_get(void);                /* bos_surface.c: aviso para la barra de titulo (0 = ninguno) */
 void bos_win_lost(void);
 void bos_win_mouse(int x, int y, int btn, int prev);
 void bos_win_resize(int w, int h);
@@ -155,6 +156,16 @@ static void w_frame(struct wctx *c)
     if (bos_play_pending() && bos_play_prepare()) {    /* video .BVC bajado: PLAY a pantalla completa, como COSMOS */
         c->launch("PLAY.APP");
         bos_win_lost();                                 /* el escritorio repinta todo despues */
+    }
+    {   /* La tarea de NetSurf se queda bloqueada entera mientras BN baja, asi que su barra de estado no se
+         * repinta. El titulo si: lo dibuja el escritorio. Ahi van el avance y el "Guardado en ...". */
+        static char tit[88];
+        const char *n = bos_note_get();
+        if (!n || !*n) n = "NETSURF";
+        if (strcmp(tit, n)) {
+            snprintf(tit, sizeof tit, "%s", n);
+            c->title(c, tit);
+        }
     }
     bos_win_paint(c);
 }

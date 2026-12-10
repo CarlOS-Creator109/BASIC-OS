@@ -60,8 +60,12 @@ static void parse_spki(const der *spki, cert *c)
           while (n.len > 0 && n.p[0] == 0) { n.p++; n.len--; }        /* quita el 00 de signo */
           c->n = n.p; c->nlen = n.len; c->e = e.p; c->elen = e.len;
       } else {
-          if (kl == 65 && kp[0] == 0x04) { int i; for (i = 0; i < 64; i++) c->ec[i] = kp[1 + i]; }
-          else c->unsupported = 1;                                       /* curva EC que no es P-256 (p.ej. P-384) */
+          /* punto sin comprimir: 0x04 || X || Y. El largo dice la curva (65 = P-256, 97 = P-384); las
+           * otras (P-521, Ed25519...) se marcan como no soportadas y la cadena queda sin verificar. */
+          int i;
+          if (kl == 65 && kp[0] == 0x04)      { c->key_curve = 256; for (i = 0; i < 64; i++) c->ec[i] = kp[1 + i]; }
+          else if (kl == 97 && kp[0] == 0x04) { c->key_curve = 384; for (i = 0; i < 96; i++) c->ec[i] = kp[1 + i]; }
+          else c->unsupported = 1;
       }
     }
 }
@@ -108,19 +112,19 @@ int x509_parse(const u8 *der_, int len, cert *c)
     return 0;
 }
 
-/* r,s de una firma ECDSA DER (SEQ{INTEGER r, INTEGER s}) -> 32 bytes cada uno */
-static int ecdsa_rs(const u8 *sig, int slen, u8 r[32], u8 s[32])
+/* r,s de una firma ECDSA DER (SEQ{INTEGER r, INTEGER s}) -> nb bytes cada uno (32 en P-256, 48 en P-384) */
+static int ecdsa_rs(const u8 *sig, int slen, u8 *r, u8 *s, int nb)
 {
     der in = { sig, slen }, seq, ri, si; int i;
     if (d_into(&in, 0x30, &seq)) return -1;
     if (d_into(&seq, 0x02, &ri)) return -1;
     if (d_into(&seq, 0x02, &si)) return -1;
-    while (ri.len > 32 && ri.p[0] == 0) { ri.p++; ri.len--; }
-    while (si.len > 32 && si.p[0] == 0) { si.p++; si.len--; }
-    if (ri.len > 32 || si.len > 32) return -1;
-    for (i = 0; i < 32; i++) r[i] = s[i] = 0;
-    for (i = 0; i < ri.len; i++) r[32 - ri.len + i] = ri.p[i];
-    for (i = 0; i < si.len; i++) s[32 - si.len + i] = si.p[i];
+    while (ri.len > nb && ri.p[0] == 0) { ri.p++; ri.len--; }
+    while (si.len > nb && si.p[0] == 0) { si.p++; si.len--; }
+    if (ri.len > nb || si.len > nb) return -1;
+    for (i = 0; i < nb; i++) r[i] = s[i] = 0;
+    for (i = 0; i < ri.len; i++) r[nb - ri.len + i] = ri.p[i];
+    for (i = 0; i < si.len; i++) s[nb - si.len + i] = si.p[i];
     return 0;
 }
 
@@ -131,11 +135,14 @@ int x509_check_sig(const cert *c, const cert *ca)
     if (ca->unsupported) return -1;                                  /* la clave de la CA es una curva que no soporto */
     hash_by_len(c->sig_hash, c->tbs, c->tbs_len, h);
     if (c->sig_alg == SIG_ECDSA) {
-        u8 r[32], s[32];
-        if (ca->key_rsa) return -1;                                  /* firma ECDSA pero la CA tiene clave RSA: raro, no juzgo */
-        if (c->sig_hash != 32) return -1;                            /* ECDSA con SHA-384/512 => curva P-384/521: no soportada */
-        if (ecdsa_rs(c->sig, c->sig_len, r, s)) return -1;
-        return ecdsa_p256_verify(ca->ec, h, c->sig_hash, r, s);
+        /* La curva la manda la CLAVE de la CA, no el hash de la firma: una raiz P-384 puede firmar con
+         * SHA-384 (lo normal) o con SHA-256, y una hoja P-256 tambien aparece firmada con SHA-384. */
+        u8 r[48], s[48];
+        int nb = ca->key_curve == 384 ? 48 : 32;
+        if (ca->key_rsa || !ca->key_curve) return -1;                /* firma ECDSA pero la CA no tiene clave EC */
+        if (ecdsa_rs(c->sig, c->sig_len, r, s, nb)) return -1;
+        return ca->key_curve == 384 ? ecdsa_p384_verify(ca->ec, h, c->sig_hash, r, s)
+                                    : ecdsa_p256_verify(ca->ec, h, c->sig_hash, r, s);
     }
     if (!ca->key_rsa) return -1;
     if (c->sig_alg == SIG_RSA_PKCS1)

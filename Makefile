@@ -21,9 +21,15 @@ CC      := gcc
 ifeq ($(ARCH),32)
 KSECT   := 306
 MKSYSL  :=
+# Errores, no avisos. GCC 14 ascendio a error varias cosas que GCC 13 solo avisaba (pasar un int donde
+# va un puntero, llamar a una funcion sin declarar...). Si cada quien compila con un GCC distinto, al de
+# la version vieja le pasan desapercibidas y al otro no le compila. Poniendolas aqui fallan igual en los dos.
+DUROS := -Werror=implicit-function-declaration -Werror=incompatible-pointer-types \
+         -Werror=int-conversion -Werror=implicit-int
+
 CFLAGS  := -std=gnu17 -m32 -march=i686 -ffreestanding -fno-pic -fno-pie -fno-stack-protector \
            -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none \
-           -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast
+           -mgeneral-regs-only -O2 -Wall -Wextra -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast $(DUROS)
 LDEMU   := elf_i386
 ENTRYO  := entry32.o
 LIBO    := lib.o lib32.o
@@ -32,7 +38,7 @@ KSECT   := 760
 MKSYSL  := --l64
 CFLAGS  := -std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector \
            -fno-builtin -fno-asynchronous-unwind-tables -fcf-protection=none \
-           -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra
+           -mgeneral-regs-only -mno-red-zone -mcmodel=small -O2 -Wall -Wextra $(DUROS)
 LDEMU   := elf_x86_64
 ENTRYO  := entry.o
 LIBO    := lib.o
@@ -184,7 +190,7 @@ MODLDPIE := ld -m $(LDEMU) -pie --no-dynamic-linker -T modpie.ld -nostdlib -z no
 MODCFLAGS_PIE := $(filter-out -fno-pic -fno-pie -O2,$(CFLAGS)) -fPIE -DMOD_ELF -Os
 SYSDIR := sys
 SYSFILES := GUI.SYS=$(SYSDIR)/GUI.SYS PONG.APP=$(SYSDIR)/PONG.APP CALC.APP=$(SYSDIR)/CALC.APP \
-            FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
+            FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
             $(foreach i,$(wildcard icons/*.icb),$(shell echo $(notdir $(i)) | tr a-z A-Z)=$(i))
 
 # ARCH=32: estas apps dependen del modo largo (arrancan Linux de 64 bits, iPXE de 64 bits o el motor DOOM de 64 bits)
@@ -255,6 +261,10 @@ $(eval $(call APP,SAY,say,0x510000))
 $(eval $(call APP,COSMOS,cosmosapp,0x540000))
 $(eval $(call APP,BN,bnapp,0x550000))
 $(eval $(call APP,EDITOR,editor,0x560000))
+$(eval $(call APP,MEZCLA,mezcla,0x580000))
+# TECLA.APP: comprobador de teclado (scancodes de pulsar y soltar). No viaja en la imagen;
+# para meterlo, anade TECLA.APP=$(SYSDIR)/TECLA.APP a SYSFILES.
+$(eval $(call APP,TECLA,tecla,0x5A0000))
 
 # SAY usa SSE2 (el modulo lo activa solo): sin -mgeneral-regs-only y sin libm
 $(SYSDIR)/say.o: $(SYSDIR)/say.c kapi.h mod_head.h
@@ -278,6 +288,15 @@ pc-basic.img: boot.bin stage2.bin kernel.bin $(SYSPATHS) tools/mksys.py
 DOOMDIR := tools/doom
 $(SYSDIR)/doom.o: $(SYSDIR)/doom.c kapi.h mod_head.h $(DOOMDIR)/PureDOOM.h
 	$(CC) $(CFLAGS) -w -I. -I$(DOOMDIR) -c $< -o $@
+
+# DOOM.ELF: el mismo motor como ELF64 PIE. El kernel le presta bancos y lo pone donde quiera (binload.c),
+# asi que ya no choca con BN.BIN, que vive justo en 0x4000000. DOOM.BIN se sigue generando para los
+# sistemas viejos (x86 de 32 bits) y para quien tenga una imagen anterior.
+$(SYSDIR)/doom.pie.o: $(SYSDIR)/doom.c kapi.h mod_head.h $(DOOMDIR)/PureDOOM.h
+	$(CC) $(MODCFLAGS_PIE) -w -I. -I$(DOOMDIR) -c $< -o $@
+DOOM.ELF: $(SYSDIR)/doom.pie.o $(LIBO_PIE) modpie.ld
+	$(MODLDPIE) $(SYSDIR)/doom.pie.o $(LIBO_PIE) -o $@
+	@ls -l $@ | awk '{print "DOOM.ELF: " $$5 " bytes (ELF64 PIE)"}'
 
 DOOM.BIN: $(SYSDIR)/doom.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x4000000 $(SYSDIR)/doom.o $(LIBO) -o $(SYSDIR)/doom.elf
@@ -312,6 +331,17 @@ $(CMDIR)/cmsave.o: $(CMDIR)/cmsave.c sys/fatw.h kapi.h
 	$(CC) $(CFLAGS) -Os -fno-builtin -I. -c $< -o $@
 $(CMDIR)/%.o: $(CMDIR)/%.c $(CMDIR)/cosmos.h $(CMDIR)/inc/cstub.h
 	$(CC) $(CMFLAGS) -w -c $< -o $@
+# COSMOS.ELF: lo mismo como ELF64 PIE, para que el kernel le preste bancos en vez de clavarlo en 0x7000000.
+# Las banderas del motor (SSE2) conviven con -fPIE sin problema; lo que no se lleva bien con PIE es el salto
+# absoluto de BASHTERM/TINYCORE, que es otra cosa.
+CMFLAGS_PIE := $(filter-out -fno-pic -fno-pie,$(CMFLAGS)) -fPIE -DMOD_ELF
+CMOBJS_PIE := $(foreach f,$(CMSRC),$(CMDIR)/$(f).pie.o)
+$(CMDIR)/%.pie.o: $(CMDIR)/%.c $(CMDIR)/cosmos.h kapi.h mod_head.h
+	$(CC) $(CMFLAGS_PIE) -c $< -o $@
+COSMOS.ELF: $(CMOBJS_PIE) modpie.ld
+	$(MODLDPIE) $(CMOBJS_PIE) -o $@
+	@ls -l $@ | awk '{print "COSMOS.ELF: " $$5 " bytes (ELF64 PIE)"}'
+
 COSMOS.BIN: $(CMOBJS) mod.ld
 	$(MODLD) --defsym=MODBASE=0x7000000 $(CMOBJS) -o $(CMDIR)/cosmos.elf
 	objcopy -O binary $(CMDIR)/cosmos.elf $@
@@ -381,6 +411,11 @@ endef
 $(foreach a,$(STORECAPPS),$(eval $(call STORECAPP,$(a))))
 
 store: $(foreach a,$(STOREAPPS) $(STORECAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN
+# lo que va PREINSTALADO en /APPS de las imagenes grandes (super, bfs): todo lo de la tienda que se construye aqui
+# mas lo que ya este en store/ (MPLAY, NETSURF, VENTANA... si los compilaste). Asi se pueden abrir sin red y
+# subir al hub desde el propio BOS con PKG -> S -> HD0.1:/APPS/NOMBRE.BIN
+STOREBUILT := $(foreach a,$(STOREAPPS) $(STORECAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN
+APPSPRE    := $(sort $(STOREBUILT) $(wildcard store/*.BIN))
 
 # BCC (BASIC-OS COMPILER C): compilador de C que escribe .BIN de la tienda. tools/bcc/bcc es la version de Linux
 #   (bcc hola.c -o HOLA.BIN), tools/bcc/bccrun corre un .BIN en Linux para probar y store/BCC.BIN es el que va
@@ -411,10 +446,17 @@ netsurf:
 .PHONY: netsurf
 mplay:
 	tools/mplay/build.sh
+# RUBY: store/MRUBY.BIN + store/IRB.BIN + el metapaquete store/RUBY.BIN (mruby 3.3 con el modulo BOS). Necesita
+# musl-gcc, ruby y rake. Ver tools/ruby/.
+ruby:
+	tools/ruby/build.sh
+# paquetes comprimidos (.PKG = tar.gz) para lo que pasa de 2 MB: store/MPLAY.PKG... (ver tools/mkpkg.sh)
+pkgs:
+	tools/mkpkg.sh --grandes
 # MPLAYAV1.BIN: plugin AV1 de MPLAY (dav1d). Necesita ademas meson y ninja.
 mplayav1:
 	tools/mplay/av1/build.sh
-.PHONY: mplay mplayav1
+.PHONY: mplay mplayav1 ruby pkgs
 
 # NET.BIN (iPXE con HTTPS): baja iPXE de GitHub y lo compila con los parches de tools/net/overlay (~2 min). Hace falta para PKG.
 # pc-basic-video.img = PC BASIC + FAT16 con un video .BVC:  make pc-basic-video.img VIDEO=salida.bvc   (ver tools/mkbvc.c)
@@ -463,25 +505,35 @@ bn-x509-test: tools/bn/x509test
 bn-tls-test: tools/bn/tlstest
 	@echo "necesita un servidor TLS 1.3 en 127.0.0.1:8443; luego: tools/bn/tlstest 127.0.0.1 8443 / raiz.der"
 # ROOTS.DER: raices de confianza para BN (certs DER concatenados), sacadas de un bundle PEM (CABUNDLE).
+# Se arma solo: las imagenes de abajo la piden como dependencia, asi que un "make clean && make super"
+# ya no sale con un BN que conecta cifrado pero SIN poder autenticar a nadie (era el punto 6 de Nomura).
+# Si la maquina no tiene el bundle, no se corta la compilacion: se avisa y BN queda como antes.
 CABUNDLE ?= /etc/ssl/certs/ca-certificates.crt
 ROOTS.DER:
-	@python3 tools/bn/mkroots.py "$(CABUNDLE)" $@
+	@python3 tools/bn/mkroots.py "$(CABUNDLE)" $@ || \
+	  echo "ROOTS.DER: no pude leer $(CABUNDLE) -> BN ira cifrado pero SIN verificar. Pasa CABUNDLE=/ruta/bundle.pem"
 roots: ROOTS.DER
+# La version sale de version.h (un solo sitio), pero en la 0003 se publico como V1.4 con el banner diciendo
+# V1.3 porque nadie la toco al etiquetar. Ahora cada imagen la dice en voz alta al construirse: si no cuadra
+# con la etiqueta que vas a publicar, se ve antes de subir nada.
+PCBVER := $(shell sed -n 's/.*PCB_VERSION "\(.*\)".*/\1/p' version.h)
 BFS_MB ?= 1024
-basic-os-bfs.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs $(WAD) $(wildcard tools/net/NET.BIN) store/COMETAS.BIN
+basic-os-bfs.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(STOREBUILT) $(APPSPRE) $(wildcard tools/ruby/ejemplos/*.RB)
+	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
 	tools/mkbfs nuevo $@ $(BFS_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
-	for f in DOOM.BIN COSMOS.BIN BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ; do tools/mkbfs meter $@ $$f / > /dev/null; done
+	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ; do tools/mkbfs meter $@ $$f / > /dev/null; done
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
 	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
 	[ -z "$(HUB_URL)" ] || { { echo "$(HUB_URL)"; [ -z "$(HUB_KEY)" ] || echo "$(HUB_KEY)"; } > HUB.CFG; tools/mkbfs meter $@ HUB.CFG / > /dev/null; }
 	printf 'BASIC-OS File Punther for Boot USB\n' > THEPUNTER.TXT && tools/mkbfs meter $@ THEPUNTER.TXT / > /dev/null
-	tools/mkbfs mkdir $@ /APPS && tools/mkbfs meter $@ store/COMETAS.BIN /APPS > /dev/null
+	tools/mkbfs mkdir $@ /APPS && for f in $(APPSPRE); do tools/mkbfs meter $@ $$f /APPS > /dev/null; done
 	tools/mkbfs mkdir $@ /VIDEOS
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
 	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
+	for f in $(wildcard tools/ruby/ejemplos/*.RB); do tools/mkbfs meter $@ $$f /HOME/BOS > /dev/null; done
 	tools/mkbfs revisar $@
 	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 512 -nic user,model=e1000)"
 bfs: basic-os-bfs.img
@@ -536,22 +588,24 @@ SUPER_FS ?= bfs
 SUPER_BASE ?= 1024
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
-build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbfs $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) store/COMETAS.BIN user/bin/BASIC3.ELF Makefile
+build-super/completo64.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(STOREBUILT) $(APPSPRE) $(wildcard tools/ruby/ejemplos/*.RB) user/bin/BASIC3.ELF Makefile
+	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	mkdir -p build-super
 	rm -f $@
 	tools/mkbfs nuevo $@ $(SUPER_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
-	for f in DOOM.BIN COSMOS.BIN BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ $(wildcard $(VIDEO)); do tools/mkbfs meter $@ $$f / > /dev/null; done
+	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ $(wildcard $(VIDEO)); do tools/mkbfs meter $@ $$f / > /dev/null; done
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
 	$(if $(wildcard $(VIDEO)),tools/mkbfs mv $@ /$(notdir $(VIDEO)) /$(shell echo $(notdir $(VIDEO)) | tr a-z A-Z))
 	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
 	[ -z "$(HUB_URL)" ] || { { echo "$(HUB_URL)"; [ -z "$(HUB_KEY)" ] || echo "$(HUB_KEY)"; } > HUB.CFG; tools/mkbfs meter $@ HUB.CFG / > /dev/null; }
 	printf 'BASIC-OS File Punther for Boot USB\n' > THEPUNTER.TXT && tools/mkbfs meter $@ THEPUNTER.TXT / > /dev/null
-	tools/mkbfs mkdir $@ /APPS && tools/mkbfs meter $@ store/COMETAS.BIN /APPS > /dev/null
+	tools/mkbfs mkdir $@ /APPS && for f in $(APPSPRE); do tools/mkbfs meter $@ $$f /APPS > /dev/null; done
 	tools/mkbfs mkdir $@ /VIDEOS
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
 	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
+	for f in $(wildcard tools/ruby/ejemplos/*.RB); do tools/mkbfs meter $@ $$f /HOME/BOS > /dev/null; done
 	tools/mkbfs revisar $@
 else
 build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbashimg $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) Makefile
@@ -587,7 +641,8 @@ $(MINIDIR)/boot.img: boot.bin stage2.bin $(MINIDIR)/kernel.bin $(SYSDIR)/BN.APP 
 	dd if=stage2.bin of=$@ bs=512 seek=1 conv=notrunc status=none
 	dd if=$(MINIDIR)/kernel.bin of=$@ bs=512 seek=5 conv=notrunc status=none
 	python3 tools/mksys.py $(MKSYSL) $@ BN.APP=$(SYSDIR)/BN.APP
-bos-kernel.img: $(MINIDIR)/boot.img BN.BIN tools/mkbfs $(wildcard user/bin/*.ELF) user/etc/PASSWD user/etc/GROUP
+bos-kernel.img: $(MINIDIR)/boot.img BN.BIN tools/mkbfs ROOTS.DER $(wildcard user/bin/*.ELF) user/etc/PASSWD user/etc/GROUP
+	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
 	tools/mkbfs nuevo $@ 64 --arranque $(MINIDIR)/boot.img --etiqueta "BOS Kernel"
 	tools/mkbfs meter $@ BN.BIN / > /dev/null
@@ -623,7 +678,7 @@ test:
 
 clean:
 	rm -rf build32 build-mini bos-kernel.img pc-basic32.img build-super super-basicos.img $(SUPERDIR)/*.bin
-	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
+	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN DOOM.ELF COSMOS.ELF ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
 	rm -f $(CMDIR)/*.o $(CMDIR)/cosmos.elf COSMOS.BIN
 	rm -f $(B2B)/*.o $(B2B)/*.elf $(B2B)/*.bin $(B2B)/b2b_blobs.h $(B2B)/bas2bin
 	rm -f *.o *.elf *.bin pc-basic.img pc-basic-doom.img $(SYSDIR)/*.o $(SYSDIR)/*.elf $(SYSDIR)/*.SYS $(SYSDIR)/*.APP apps/*.o apps/*.elf

@@ -67,3 +67,14 @@ tools/netsurf/NSLIBS.o
 build32/
 pc-basic/
 tools/pwtest
+
+# RUBY: mruby se baja y compila aqui (no se sube); los .BIN salen en store/
+tools/ruby/mruby/
+tools/ruby/build/
+tools/ruby/*.o
+tools/ruby/*.elf
+
+# locales
+build.log
+*.qcow2
+/main

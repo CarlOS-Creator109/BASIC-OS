@@ -19,6 +19,10 @@ void         plat_clear(void);
  * Devuelve cuantos temas hay, o -1 si n no vale. */
 int          plat_tema(int n, char *nombre, int max);
 void         plat_run3_inline(void);
+/* EEGS: vuelve a poner la pantalla de la B ondeando con TODOS los mensajes de carga.
+ * Devuelve cuantos mostro, o 0 si aqui no hay pantalla grafica (entonces BASIC los lista). */
+int          plat_eegs(void);
+const char  *plat_eegs_msg(int i);    /* el mensaje i, o 0 cuando se acaban */
 /* Capa de encima de la consola. op: 0 apagar, 1 encender, 2 poner celda (r,c,glifo,tinta),
  * 3 limpiar. Devuelve 0 si bien, <0 si no se pudo. */
 int          plat_capa(int op, int r, int c, int g);   /* el siguiente plat_run3 escribe en esta consola, sin cambiar de pantalla */

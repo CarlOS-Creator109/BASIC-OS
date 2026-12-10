@@ -404,10 +404,16 @@ static void draw_controls(void)
 
 /* ================= lista de archivos ================= */
 #define MAXF 200
-struct fent { char spec[48]; unsigned size; };
+/* spec guarda la ruta ENTERA (unidad + carpeta + nombre) y es la que se le pasa a K->read para abrir el
+ * archivo, asi que si no cabe no es que se vea feo: es que el archivo no se puede abrir. Con los 48 bytes
+ * de antes, "HD0:/VIDEOS/" (12) mas un nombre de 36 daba justo 48 y el 0 final se comia el "3" de ".MP3":
+ * MPLAY listaba "..._MANS_DES.MP", no reconocia la extension y decia "No pude leer el archivo". Los
+ * nombres que deja COSMOS al bajar de amclassical.com llegan a esos 36 sin despeinarse. Ahora son 96, los
+ * mismos que ya usaba sp[] aqui al lado, y si aun asi no cabe la entrada NO se lista (ver scan_cb). */
+struct fent { char spec[96]; unsigned size; };
 static struct fent files[MAXF];
 static int nfiles, fsel, ftop;
-static char scan_base[32];
+static char scan_base[48];
 static unsigned last_click;
 
 static int is_media(const char *n)
@@ -444,7 +450,9 @@ static void scan_cb(const char *name, unsigned size, int isdir)
         snprintf(sp, sizeof sp, "%s%s", scan_base, name);
         if (!sniff_media(sp)) return;
     }
-    snprintf(files[nfiles].spec, sizeof files[nfiles].spec, "%s%s", scan_base, name);
+    if (snprintf(files[nfiles].spec, sizeof files[nfiles].spec, "%s%s", scan_base, name)
+            >= (int)sizeof files[nfiles].spec)
+        return;                       /* no cabe entera: mejor no listarla que listar una que no abre */
     files[nfiles].size = size;
     nfiles++;
 }
@@ -461,8 +469,20 @@ static void scan_files(void)
         K->dir(scan_base, scan_cb);
         bos_after_kernel();
         snprintf(scan_base, sizeof scan_base, "%s:/VIDEOS/", ln);
-        { char d[40]; snprintf(d, sizeof d, "%s:/VIDEOS", ln); K->dir(d, scan_cb); bos_after_kernel(); }
+        { char d[56]; snprintf(d, sizeof d, "%s:/VIDEOS", ln); K->dir(d, scan_cb); bos_after_kernel(); }
     }
+}
+
+/* La ruta completa no siempre cabe en la columna de la lista. Se recorta por la IZQUIERDA, con "..."
+ * delante, porque lo que hace falta leer es el final (el nombre y su extension); recortando por la derecha
+ * se perdia justo lo que uno quiere ver. Esto es solo para pintar: spec sigue entera para abrir. */
+static const char *para_lista(const char *s, int cols)
+{
+    static char b[72];
+    int n = (int)strlen(s);
+    if (n <= cols || cols < 8 || cols > (int)sizeof b - 1) return s;
+    snprintf(b, sizeof b, "...%s", s + n - (cols - 3));
+    return b;
 }
 
 static void draw_picker(void)
@@ -474,8 +494,11 @@ static void draw_picker(void)
     if (fsel < ftop) ftop = fsel;
     if (rows > 0 && fsel >= ftop + rows) ftop = fsel - rows + 1;
     for (i = ftop, y = 46; i < nfiles && y + 18 <= H; i++, y += 18) {
-        char t[80];
-        snprintf(t, sizeof t, "%-36s %6.1f MB", files[i].spec, files[i].size / 1048576.0);
+        char t[96];
+        int cols = (W - 90) / 8;                      /* lo que cabe antes de la columna del tamano */
+        if (cols < 20) cols = 20;
+        if (cols > 60) cols = 60;
+        snprintf(t, sizeof t, "%-*s %6.1f MB", cols, para_lista(files[i].spec, cols), files[i].size / 1048576.0);
         if (i == fsel) rect(4, y, W - 8, 18, LBLUE);
         text(8, y + 1, t, WHITE, -1);
     }

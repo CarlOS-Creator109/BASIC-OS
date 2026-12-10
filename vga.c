@@ -489,14 +489,14 @@ static void paint_border(void)
     }
     fill_rect(0, 0, scr_w, scr_h, pal[border_c]);
     for (i = 0; i < MAXR * MAXC; i++)
-        shown[i] = 0xFFFF;
+        shown[i] = 0xFFFFFFFFu;       /* valor imposible: fuerza redibujar */
 }
 
 static void repaint_all(void)
 {
     int i;
     for (i = 0; i < MAXR * MAXC; i++)
-        shown[i] = 0xFFFF;
+        shown[i] = 0xFFFFFFFFu;       /* valor imposible: fuerza redibujar */
     gdirty = 0;
 }
 
@@ -712,13 +712,20 @@ static void spl_frame(u32 t)
     }
 }
 
+static int spl_fijo = -1;                           /* EEGS: deja clavado un mensaje; -1 = el ciclo del arranque */
+
 static void spl_msg_line(u32 t)
 {
     u32 slot = t / SPL_MSG_MS;
     int idx, dots;
+    if (spl_fijo >= 0) {                            /* EEGS: este y solo este, con sus puntos dando vueltas */
+        idx = spl_fijo;
+        dots = (int)((t % SPL_MSG_MS) * 40 / SPL_MSG_MS);
+    } else {
     if (slot >= SPL_MSG_MAX) slot = SPL_MSG_MAX - 1;   /* si el arranque tarda mas, se queda en el quinto */
     idx = spl_order[slot];
     dots = slot == SPL_MSG_MAX - 1 && t >= SPL_MSG_MAX * SPL_MSG_MS ? 40 : (int)((t % SPL_MSG_MS) * 40 / SPL_MSG_MS);
+    }
     char line[160];
     int n = 0, i;
     for (i = 0; spl_msgs[idx][i] && n < 100; i++) line[n++] = spl_msgs[idx][i];
@@ -883,6 +890,40 @@ static void spl_wipe(void)
     ram_api(SPL_RAM_FREE, mem, 0, 0);
 }
 
+/* ---- EEGS: los mensajes de la pantalla de carga, todos ----
+ * En el arranque la bandera solo da tiempo a cinco ("Booting" y cuatro al azar), asi que de los que hay
+ * la mayoria no los lee nadie nunca. EEGS vuelve a poner la B ondeando y los pasa en orden, uno por uno.
+ * Cualquier tecla salta al siguiente, ESC se sale. Devuelve cuantos alcanzo a mostrar. */
+int vga_eegs_total(void) { return SPL_NMSG; }
+const char *vga_eegs_msg(int i) { return (i >= 0 && i < SPL_NMSG) ? spl_msgs[i] : 0; }
+
+int vga_eegs(void)
+{
+    int i, salir = 0;
+    if (!gfx)
+        return 0;                                   /* sin graficos no hay bandera: BASIC los lista y ya */
+    vga_splash(0, 0);                               /* arma la pantalla igual que en el arranque */
+    if (!spl_img) { splash_on = 0; return 0; }
+    for (i = 0; i < SPL_NMSG && !salir; i++) {
+        u32 t0 = plat_ms_now();
+        spl_fijo = i;
+        spl_t0 = t0;                                /* la onda de la bandera empieza de nuevo con cada uno */
+        spl_last = 0;
+        for (;;) {
+            vga_splash_tick();
+            if (kbd_esc()) { salir = 1; break; }    /* ESC no llega por inkey: el teclado levanta una bandera */
+            if (kbd_inkey()) break;                 /* cualquier otra tecla: el siguiente mensaje */
+            if (plat_ms_now() - t0 >= 2600)
+                break;
+            cpu_idle();                             /* igual que vga_splash_wait */
+        }
+    }
+    spl_fijo = -1;
+    kbd_esc();                                      /* consumir el ESC de salida: que no le llegue a BASIC como BREAK */
+    vga_splash_end();                               /* el barrido en diagonal devuelve la terminal */
+    return i;
+}
+
 void vga_splash_end(void)
 {
     if (!splash_on)
@@ -984,7 +1025,7 @@ void vga_init(void)
     }
 
     for (i = 0; i < MAXR * MAXC; i++)
-        shown[i] = 0xFFFF;
+        shown[i] = 0xFFFFFFFFu;       /* valor imposible: fuerza redibujar */
     mshow = 0;
     hl_lo = -1;
     sel_on = 0;
@@ -1013,7 +1054,7 @@ int vga_set_scale(int s)
     x0 = (((int)scr_w - cols * 8 * scale) / 2) & ~1;
     y0 = ((int)scr_h - rows * 16 * scale) / 2;
     for (i = 0; i < MAXR * MAXC; i++)
-        shown[i] = 0xFFFF;
+        shown[i] = 0xFFFFFFFFu;       /* valor imposible: fuerza redibujar */
     mshow = 0;
     hl_lo = -1;
     sel_on = 0;
@@ -1623,7 +1664,7 @@ static void con_blank(struct con *k)
     u32 b = CELL(' ', k->cfg, k->cbg);
     for (i = 0; i < MAXR * MAXC; i++) {
         k->ccells[i] = b;
-        k->cshown[i] = 0xFFFF;
+        k->cshown[i] = 0xFFFFFFFFu;       /* valor imposible: fuerza redibujar */
     }
 }
 
@@ -1703,7 +1744,7 @@ void vga_vc_select(int which)
         return;
     mouse_hide();
     for (i = 0; i < MAXR * MAXC; i++)
-        k->cshown[i] = 0xFFFF;
+        k->cshown[i] = 0xFFFFFFFFu;       /* valor imposible: fuerza redibujar */
     C = k;
     gdirty = 0;
     refresh();
@@ -1806,7 +1847,7 @@ void vga_con_resize(int id, int ncols, int nrows)
     if (k->ccol >= ncols)
         k->ccol = ncols - 1;
     for (r = 0; r < MAXR * MAXC; r++)
-        k->cshown[r] = 0xFFFF;
+        k->cshown[r] = 0xFFFFFFFFu;
     refresh();
     C = save;
 }

@@ -49,6 +49,7 @@ static uint32_t *volatile wbuf;            /* el buffer de NetSurf (XRGB8888) */
 static volatile int wbw, wbh;              /* su tamano */
 static volatile int wbusy;                 /* cambiando de tamano: no leer el buffer */
 static volatile int dx0, dy0, dx1, dy1;    /* lo que cambio desde la ultima copia */
+static int pg_puesto;                      /* el aviso de descarga esta pintado ahora (ver bos_prog) */
 
 /* cola de eventos. En ventana: la llena el escritorio y la vacia la tarea de NetSurf (un productor, un consumidor) */
 #define QN 128
@@ -202,6 +203,7 @@ static int bos_geometry(nsfb_t *nsfb, int w, int h, enum nsfb_format_e fmt)
         free(nsfb->ptr);
         nsfb->ptr = n;
         wbuf = (uint32_t *)n; wbw = nsfb->width; wbh = nsfb->height;
+        pg_puesto = 0;                      /* el aviso guardado era de la ventana vieja */
         dx0 = dy0 = dx1 = dy1 = 0;
         BARRIER();
         wbusy = 0;
@@ -218,12 +220,11 @@ static int bos_init(nsfb_t *nsfb)
     nsfb->ptr = calloc((size_t)nsfb->linelen, (size_t)nsfb->height);
     if (!nsfb->ptr) return -1;
     libc_console(0);                       /* los mensajes de NetSurf no deben pintarse encima de la pagina */
-    if (bos_win) {
-        wbw = nsfb->width; wbh = nsfb->height;
-        BARRIER();
-        wbuf = (uint32_t *)nsfb->ptr;
+    wbw = nsfb->width; wbh = nsfb->height;
+    BARRIER();
+    wbuf = (uint32_t *)nsfb->ptr;          /* tambien a pantalla completa: lo usa el aviso de descarga */
+    if (bos_win)
         return 0;
-    }
     saved = malloc(sz);
     if (saved) memcpy(saved, (void *)(unsigned long)bi->fb, sz);
     mx = nsfb->width / 2; my = nsfb->height / 2;
@@ -242,6 +243,7 @@ static int bos_fini(nsfb_t *nsfb)
         nsfb->ptr = 0;
         return 0;
     }
+    wbuf = 0;                              /* nadie debe seguir pintando en un buffer que vamos a liberar */
     K->rawin(1, 0, 0);
     libc_console(1);
     {   unsigned long n;                       /* el registro de NetSurf (con -v) queda en /NSLOG.TXT */
@@ -332,6 +334,107 @@ void bos_surface_register(const struct kapi *k)
     _nsfb_register_surface(NSFB_SURFACE_LINUX, &bos_rtns, "bos");
 }
 
+/* ======================= aviso de transferencia con barra =======================
+ * La peticion a BN bloquea la tarea de NetSurf de principio a fin: ni la pagina ni la barra de estado de
+ * fbtk se repintan mientras baja. El titulo si (lo dibuja el escritorio), pero eso solo sirve corriendo en
+ * una ventana; a pantalla completa no hay titulo donde mirar y la pantalla se queda congelada sin mas.
+ *
+ * Asi que la barra se pinta a mano en el buffer de NetSurf (XRGB8888, el mismo en los dos modos) y se manda
+ * a la pantalla sin pasar por NetSurf:
+ *   - a pantalla completa, con blit_to(), que es lo que usa el propio NetSurf
+ *   - en ventana, marcando el rectangulo sucio para que el escritorio lo copie en su siguiente cuadro
+ * Antes de pintar se guarda lo que habia debajo y al terminar se devuelve, para no depender de que NetSurf
+ * repinte justo ese trozo (bajando una imagen de la pagina puede que no lo haga).
+ *
+ * Lo llama bos_prog() desde la tarea de NetSurf, dentro del callback de avance de BN. El escritorio NO. */
+#define PGW 304
+#define PGH 62
+static uint32_t *pg_save;                  /* lo que habia debajo del aviso */
+static int pg_x, pg_y;
+
+static void pg_fill(int x, int y, int w, int h, uint32_t c)
+{
+    int i, j;
+    for (j = 0; j < h; j++) {
+        uint32_t *p;
+        if (y + j < 0 || y + j >= wbh) continue;
+        p = wbuf + (size_t)(y + j) * wbw;
+        for (i = 0; i < w; i++)
+            if (x + i >= 0 && x + i < wbw) p[x + i] = c;
+    }
+}
+static void pg_glyph(int x, int y, int ch, uint32_t c)
+{
+    const uint8_t *g = (const uint8_t *)0x6800 + (ch & 255) * 16;   /* la 8x16 del BIOS, como vga.c */
+    int i, j;
+    for (i = 0; i < 16; i++) {
+        unsigned bits = g[i];
+        if (!bits) continue;
+        for (j = 0; j < 8; j++)
+            if (bits & (0x80u >> j)) pg_fill(x + j, y + i, 1, 1, c);
+    }
+}
+static void pg_text(int x, int y, const char *s, uint32_t c)
+{
+    for (; *s; s++, x += 8) {
+        if (x + 8 > pg_x + PGW - 6) return;          /* no dejar que un nombre largo se salga de la caja */
+        pg_glyph(x, y, (unsigned char)*s, c);
+    }
+}
+static void pg_push(void)
+{
+    if (bos_win) win_dirty(pg_x, pg_y, pg_x + PGW, pg_y + PGH);
+    else blit_to(wbuf, wbw, wbh, pg_x, pg_y, pg_x + PGW, pg_y + PGH, 0, 0);
+}
+/* on=0: quita el aviso y devuelve lo que habia debajo. on=1: lo pinta/actualiza. */
+void bos_prog(int on, int sube, unsigned done, unsigned total, const char *que)
+{
+    char l[48];
+    int iw, fill, j;
+    if (!wbuf || wbusy || wbw < PGW + 8 || wbh < PGH + 8) return;
+    if (!on) {
+        if (pg_puesto && pg_save) {
+            for (j = 0; j < PGH; j++)
+                memcpy(wbuf + (size_t)(pg_y + j) * wbw + pg_x, pg_save + (size_t)j * PGW, PGW * 4);
+            pg_push();
+        }
+        pg_puesto = 0;
+        return;
+    }
+    if (!pg_puesto) {
+        pg_x = (wbw - PGW) / 2; pg_y = (wbh - PGH) / 2;
+        if (!pg_save) pg_save = malloc((size_t)PGW * PGH * 4);
+        if (pg_save)
+            for (j = 0; j < PGH; j++)
+                memcpy(pg_save + (size_t)j * PGW, wbuf + (size_t)(pg_y + j) * wbw + pg_x, PGW * 4);
+        pg_puesto = 1;
+    }
+    pg_fill(pg_x, pg_y, PGW, PGH, 0x00303088);                      /* caja */
+    pg_fill(pg_x, pg_y, PGW, 1, 0x00FFFFFF); pg_fill(pg_x, pg_y + PGH - 1, PGW, 1, 0x00FFFFFF);
+    pg_fill(pg_x, pg_y, 1, PGH, 0x00FFFFFF); pg_fill(pg_x + PGW - 1, pg_y, 1, PGH, 0x00FFFFFF);
+    snprintf(l, sizeof l, "%s %s", sube ? "Subiendo" : "Bajando", que && *que ? que : "de la red...");
+    pg_text(pg_x + 6, pg_y + 4, l, 0x00FFFFFF);
+    iw = PGW - 16;
+    pg_fill(pg_x + 8, pg_y + 24, iw, 10, 0x00181818);
+    pg_fill(pg_x + 8, pg_y + 24, iw, 1, 0x00909090); pg_fill(pg_x + 8, pg_y + 33, iw, 1, 0x00909090);
+    if (total) {
+        fill = (int)((unsigned long long)done * (unsigned)(iw - 2) / total);
+        if (fill > iw - 2) fill = iw - 2;
+        pg_fill(pg_x + 9, pg_y + 25, fill, 8, 0x0055DD55);
+    } else {                                                        /* sin Content-Length: un bloque que va y viene */
+        int t = (int)((done >> 14) % (unsigned)(2 * (iw - 24) + 2));
+        if (t > iw - 24) t = 2 * (iw - 24) - t;
+        pg_fill(pg_x + 9 + t, pg_y + 25, 22, 8, 0x0055DD55);
+    }
+    if (total)
+        snprintf(l, sizeof l, "%u / %u KB  (%u%%)", done >> 10, total >> 10,
+                 (unsigned)((unsigned long long)done * 100 / total));
+    else
+        snprintf(l, sizeof l, "%u KB (el servidor no dijo cuanto)", done >> 10);
+    pg_text(pg_x + 6, pg_y + 40, l, 0x00FFFFFF);
+    pg_push();
+}
+
 /* ======================= ventana del escritorio (esto corre en la tarea del escritorio) ======================= */
 
 static const uint8_t c64[16][3] = {
@@ -363,6 +466,28 @@ void bos_win_setup(const struct kapi *k)
     }
 }
 int bos_win_scale(void) { return wsc; }
+
+/* ---- avisos en la barra de titulo ----
+ * La peticion a BN bloquea la tarea de NetSurf de principio a fin, asi que su barra de estado (un widget de
+ * fbtk) no se repinta hasta que termine: mientras baja, la ventana se queda igual y no hay manera de saber si
+ * esta pasando algo. El titulo, en cambio, lo dibuja el escritorio, que no se para nunca. Asi que el avance y
+ * el "Guardado en ..." van ahi (lo escribe la tarea de NetSurf, lo lee el escritorio). */
+static volatile char note[88];
+static volatile unsigned note_ms;
+void bos_note(const char *s)
+{
+    int i;
+    for (i = 0; i < (int)sizeof note - 2 && s[i]; i++) note[i] = s[i];
+    note[i] = 0;
+    note_ms = K ? K->ms() : 0;
+}
+/* lo lee bos_main en w_frame (ya en el escritorio). 0 = nada que mostrar; el ultimo aviso dura 8 segundos */
+const char *bos_note_get(void)
+{
+    if (!note[0]) return 0;
+    if (K && note_ms && K->ms() - note_ms > 8000u) { note[0] = 0; return 0; }
+    return (const char *)note;
+}
 
 static void ov_off(void)
 {

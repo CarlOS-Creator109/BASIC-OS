@@ -65,6 +65,10 @@ void plat_putc(char c)
 }
 int  plat_col(void)                 { return column; }
 void plat_run3_inline(void) { }
+/* La bandera la dibuja el kernel en el framebuffer; desde anillo 3 no se llega ahi, asi que EEGS
+ * en la terminal de usuario dice que hay que pedirlo desde la consola del sistema. */
+int  plat_eegs(void) { return -1; }
+const char *plat_eegs_msg(int i) { (void)i; return 0; }
 int  plat_capa(int op, int r, int c, int g) { (void)op;(void)r;(void)c;(void)g; return -1; }      /* en anillo 3 no hay consolas que cambiar */
 
 int plat_tema(int n, char *nombre, int max)

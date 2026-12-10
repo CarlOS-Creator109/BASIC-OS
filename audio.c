@@ -443,23 +443,67 @@ const char *audio_info(void)
     return be == 1 ? hda_info() : ac97_info();
 }
 
-/* ---- flujo PCM estereo crudo (DOOM): 16 bits a 11025 Hz, lo empuja la aplicacion ---- */
+/* ---- flujos PCM estereo en vivo: 16 bits, los empuja la aplicacion ----
+ * Hasta la 0654 habia UNO solo para todos, y eso es lo que Nomura encontro en su tercera bitacora: tenia a
+ * Bach sonando en MPLAY, abria Doom y la musica se moria; al salir del juego ya no volvia ni dandole a
+ * reproducir, habia que cerrar MPLAY y abrirlo otra vez. Normal: Doom arrancaba el flujo (op 0), le ponia
+ * SU tasa (op 4, 22050) y al salir lo paraba (op 2), que con un flujo unico es pararselo a todo el mundo.
+ *
+ * Ahora hay varios, cada uno con su cola, su tasa y su ganancia, y mix_chunk los suma. Para saber de quien
+ * es cada llamada SIN cambiar la kapi (MPLAY, NETSURF y los .BIN ya publicados en el hub llaman igual que
+ * siempre), se mira la direccion de retorno: cada programa grande vive en su propio banco de 32 MB (MPLAY
+ * en 0x9000000, DOOM en 0x4000000, COSMOS en 0x7000000, y los reubicables en los que les presta el kernel),
+ * asi que el numero de banco vale de carnet y nadie tuvo que recompilar nada. Los modulos de /SYS caen
+ * todos en el banco 0 y compartirian carnet, pero de esos el unico que usa el flujo es PLAY.APP. */
 #define ST_FRAMES 8192u                         /* capacidad de la cola (potencia de 2) */
 #define ST_RATE   11025u
-static s16 st_buf[ST_FRAMES * 2];
-static u32 st_head, st_tail;                    /* contadores libres, en cuadros */
-static int st_on;
-static int st_gain = 6;                         /* ganancia del flujo (op 5; x6 por defecto: los efectos de Doom salen bajos) */
-static u32 st_rate = ST_RATE;                   /* cuadros por segundo del flujo (op 4 lo cambia) */
-static u32 st_frac;
-static int st_l0, st_r0, st_l1, st_r1;
+#define NST       3                             /* flujos a la vez (MPLAY + un juego + uno de sobra) */
 
-static void st_pop(int *l, int *r)
+struct stflow {
+    s16 buf[ST_FRAMES * 2];
+    u32 head, tail;                             /* contadores libres, en cuadros */
+    u32 rate, frac;
+    int on, gain, l0, r0, l1, r1;
+    unsigned dueno;                             /* banco de 32 MB de quien lo abrio (el carnet interno) */
+    unsigned ipa;                               /* Identificacion de Proceso de Audio: lo que se ve fuera */
+    unsigned pico;                              /* ultimo pico (0..32767), para el medidor del gestor */
+    char nom[12];
+};
+static struct stflow stf[NST];
+static int st_on;                               /* 1 si hay alguno sonando (lo mira audio_busy y el relleno) */
+
+/* ---- IPA: Identificacion de Proceso de Audio ----
+ * 00000 es el sistema: todo lo que mezcla el kernel por su cuenta (BEEP, SOUND, las pistas del CD, los .BVC).
+ * Los programas que abren un flujo en vivo van saliendo de ahi: 00001, 00002, ... hasta 999999, y vuelve a
+ * empezar en 1 (el 0 no se reparte nunca). El numero no se reaprovecha al cerrarse un flujo, asi que dos
+ * programas distintos nunca comparten IPA aunque usen la misma ranura. */
+#define IPA_SISTEMA 0u
+#define IPA_MAX     999999u
+static unsigned ipa_sig = 1;
+static int  sys_gain = 16;                      /* ganancia del IPA 00000 (0 = mudo, 16 = normal) */
+static unsigned sys_pico;
+
+static unsigned ipa_nueva(void)
 {
-    if (st_head != st_tail) {
-        u32 i = (st_tail++ & (ST_FRAMES - 1)) * 2;
-        *l = st_buf[i];
-        *r = st_buf[i + 1];
+    unsigned v = ipa_sig;
+    ipa_sig = ipa_sig >= IPA_MAX ? 1 : ipa_sig + 1;
+    return v;
+}
+
+static void st_recuento(void)
+{
+    int i;
+    st_on = 0;
+    for (i = 0; i < NST; i++)
+        if (stf[i].on) { st_on = 1; return; }
+}
+
+static void st_pop(struct stflow *f, int *l, int *r)
+{
+    if (f->head != f->tail) {
+        u32 i = (f->tail++ & (ST_FRAMES - 1)) * 2;
+        *l = f->buf[i];
+        *r = f->buf[i + 1];
     } else {
         *l = *r = 0;                            /* cola vacia: silencio */
     }
@@ -467,67 +511,176 @@ static void st_pop(int *l, int *r)
 
 static void st_mix(int *l, int *r)
 {
-    /* los efectos de Doom salen bajos (~-26 dB): ganancia x6; mix_chunk() recorta lo que pase de 16 bits */
-    *l += st_gain * (st_l0 + (int)(((long long)(st_l1 - st_l0) * (int)st_frac) >> 16));
-    *r += st_gain * (st_r0 + (int)(((long long)(st_r1 - st_r0) * (int)st_frac) >> 16));
-    st_frac += (u32)(((u64)st_rate << 16) / RATE);
-    while (st_frac >= 65536) {
-        st_frac -= 65536;
-        st_l0 = st_l1;
-        st_r0 = st_r1;
-        st_pop(&st_l1, &st_r1);
+    int i;
+    for (i = 0; i < NST; i++) {
+        struct stflow *f = &stf[i];
+        if (!f->on)
+            continue;
+        /* los efectos de Doom salen bajos (~-26 dB): ganancia x6; mix_chunk() recorta lo que pase de 16 bits */
+        {   int sl = f->gain * (f->l0 + (int)(((long long)(f->l1 - f->l0) * (int)f->frac) >> 16));
+            int sr = f->gain * (f->r0 + (int)(((long long)(f->r1 - f->r0) * (int)f->frac) >> 16));
+            int pk = sl < 0 ? -sl : sl;
+            if (sr > pk) pk = sr;
+            if (-sr > pk) pk = -sr;
+            if ((unsigned)pk > f->pico) f->pico = (unsigned)pk;   /* el gestor lo lee y lo pone a cero */
+            *l += sl;
+            *r += sr; }
+        f->frac += (u32)(((u64)f->rate << 16) / RATE);
+        while (f->frac >= 65536) {
+            f->frac -= 65536;
+            f->l0 = f->l1;
+            f->r0 = f->r1;
+            st_pop(f, &f->l1, &f->r1);
+        }
     }
+}
+
+/* el banco de 32 MB donde vive quien nos llamo: su carnet */
+static unsigned st_carnet(void *ra) { return (unsigned)(((unsigned long)ra) >> 25); }
+
+/* Un nombre para que el gestor no liste numeros pelados. Primero se mira de quien es el banco de RAM (el
+ * kernel ya lo apunta al prestarlo, ver ram_owner), y si no, una tabla con las direcciones fijas de siempre.
+ * Un programa puede ponerse el suyo con la op 6. */
+static void st_nombre(unsigned long ra, char *o)
+{
+    static const struct { unsigned long a, b; const char *n; } fijos[] = {
+        { 0x300000ul,   0x700000ul,   "SISTEMA" },     /* modulos de /SYS (PLAY.APP y companhia) */
+        { 0x4000000ul,  0x4200000ul,  "DOOM"    },
+        { 0x7000000ul,  0x7400000ul,  "COSMOS"  },
+        { 0x9000000ul,  0xB000000ul,  "TIENDA"  },     /* el que este cargado ahi; se renombra con la op 6 */
+    };
+    u64 ini = 0;
+    const char *n = ram_owner((u64)ra, &ini);
+    unsigned i, k = 0;
+    if (!n || !n[0] || (n[0] == 'T' && n[1] == 'I')) {   /* sin dueno, o el banco generico de la tienda */
+        n = 0;
+        for (i = 0; i < sizeof fijos / sizeof fijos[0]; i++)
+            if (ra >= fijos[i].a && ra < fijos[i].b) { n = fijos[i].n; break; }
+    }
+    if (!n) n = "PROGRAMA";
+    for (; n[k] && k < 11; k++) o[k] = n[k];
+    o[k] = 0;
+}
+
+/* el flujo de quien llama, o 0 si todavia no tiene */
+static struct stflow *st_mio(unsigned quien)
+{
+    int i;
+    for (i = 0; i < NST; i++)
+        if (stf[i].on && stf[i].dueno == quien)
+            return &stf[i];
+    return 0;
 }
 
 int audio_stream_ctl(int op, const void *data, u32 n)
 {
+    unsigned quien = st_carnet(__builtin_return_address(0));
+    struct stflow *f = st_mio(quien);
     switch (op) {
-    case 0:
+    case 0: {
+        int i;
         if (!audio_open())
             return 0;
+        if (!f) {                               /* todavia no tengo: cojo uno libre */
+            for (i = 0; i < NST && !f; i++)
+                if (!stf[i].on) f = &stf[i];
+            if (!f) f = &stf[0];                /* todos ocupados: le quito el suyo al primero */
+        }
         {   unsigned long fl = irq_save();
-            st_on = 0;
-            st_head = st_tail = 0;
-            st_rate = ST_RATE;
-            st_gain = 6;
-            st_frac = 0;
-            st_l0 = st_r0 = st_l1 = st_r1 = 0;
-            st_on = 1;
+            f->on = 0;
+            f->head = f->tail = 0;
+            f->rate = ST_RATE;
+            f->gain = 6;
+            f->frac = 0;
+            f->l0 = f->r0 = f->l1 = f->r1 = 0;
+            f->pico = 0;
+            f->dueno = quien;
+            f->ipa = ipa_nueva();
+            st_nombre((unsigned long)__builtin_return_address(0), f->nom);
+            f->on = 1;
+            st_recuento();
             irq_restore(fl); }
         audio_service();                        /* arranca el flujo si estaba parado */
-        return 1;
+        return (int)f->ipa ? (int)f->ipa : 1;   /* el IPA (siempre > 0, asi el "si (K->stream(0,...))" de siempre vale) */
+    }
     case 1: {
         const s16 *p = (const s16 *)data;
-        u32 room = ST_FRAMES - (st_head - st_tail), i;
-        if (!st_on)
+        u32 room, i;
+        if (!f)
             return 0;
+        room = ST_FRAMES - (f->head - f->tail);
         if (n > room)
             n = room;
-        for (i = 0; i < n; i++, st_head++) {
-            u32 k = (st_head & (ST_FRAMES - 1)) * 2;
-            st_buf[k] = p[i * 2];
-            st_buf[k + 1] = p[i * 2 + 1];
+        for (i = 0; i < n; i++, f->head++) {
+            u32 k = (f->head & (ST_FRAMES - 1)) * 2;
+            f->buf[k] = p[i * 2];
+            f->buf[k + 1] = p[i * 2 + 1];
         }
         return (int)n;
     }
-    case 2: {
+    case 2: {                                   /* parar: SOLO el mio. Antes paraba el de todos. */
         unsigned long fl = irq_save();
-        st_on = 0;
-        st_head = st_tail = 0;
+        if (f) { f->on = 0; f->head = f->tail = 0; }
+        st_recuento();
         irq_restore(fl);
         return 0;
     }
     case 3:
         audio_service();                        /* "sigo vivo": que el anillo no se quede sin relleno (silencio, no bucle) */
-        return (int)(st_head - st_tail);
+        return f ? (int)(f->head - f->tail) : 0;
     case 5:                                     /* ganancia del flujo 1..16 (por defecto 6) */
+        if (!f)
+            return 0;
         if (n >= 1 && n <= 16)
-            st_gain = (int)n;
-        return st_gain;
+            f->gain = (int)n;
+        return f->gain;
     case 4:                                     /* tasa de muestreo del flujo: 4000..48000 Hz */
+        if (!f)
+            return 0;
         if (n >= 4000 && n <= 48000)
-            st_rate = n;
-        return (int)st_rate;
+            f->rate = n;
+        return (int)f->rate;
+    case 6: {                                   /* ponerle nombre al flujo (data = el nombre). Devuelve el IPA */
+        const char *p = (const char *)data;
+        unsigned k = 0;
+        if (!f)
+            return 0;
+        if (p) { for (; p[k] && k < 11; k++) f->nom[k] = p[k]; f->nom[k] = 0; }
+        return (int)f->ipa;
+    }
+    case 7: {                                   /* el gestor pregunta por el flujo numero n (0, 1, 2...) */
+        struct audio_ipa *o = (struct audio_ipa *)(unsigned long)data;
+        unsigned k, vistos = 0;
+        if (!o)
+            return 0;
+        if (n == 0) {                           /* el primero siempre es el sistema */
+            o->ipa = IPA_SISTEMA; o->rate = RATE; o->gain = sys_gain;
+            o->cola = audio_busy() ? 1 : 0; o->pico = sys_pico; sys_pico = 0;
+            for (k = 0; k < 8; k++) o->nom[k] = "SISTEMA"[k];
+            return 1;
+        }
+        for (k = 0; k < NST; k++) {
+            if (!stf[k].on) continue;
+            if (++vistos != n) continue;
+            o->ipa = stf[k].ipa; o->rate = stf[k].rate; o->gain = stf[k].gain;
+            o->cola = stf[k].head - stf[k].tail; o->pico = stf[k].pico; stf[k].pico = 0;
+            for (unsigned j = 0; j < 12; j++) o->nom[j] = stf[k].nom[j];
+            return 1;
+        }
+        return 0;
+    }
+    case 8: {                                   /* ganancia de OTRO flujo: data = unsigned[2] { ipa, 0..16 } */
+        const unsigned *v = (const unsigned *)data;
+        unsigned k;
+        if (!v || v[1] > 16)
+            return 0;
+        if (v[0] == IPA_SISTEMA) { sys_gain = (int)v[1]; return 1; }
+        for (k = 0; k < NST; k++)
+            if (stf[k].on && stf[k].ipa == v[0]) { stf[k].gain = (int)v[1]; return 1; }
+        return 0;
+    }
+    case 9:                                     /* mi IPA (0 = no tengo flujo abierto) */
+        return f ? (int)f->ipa : 0;
     }
     return 0;
 }
@@ -608,6 +761,15 @@ static void mix_chunk(s16 *out, int frames)
             cd_mix(&l, &r);
         if (pcm_on)
             pcm_mix(&l, &r);
+        if (sys_gain != 16) {                   /* ganancia del IPA 00000 (0 = mudo) */
+            l = l * sys_gain / 16;
+            r = r * sys_gain / 16;
+        }
+        {   int p = l < 0 ? -l : l;             /* pico del sistema, para el medidor del gestor */
+            if (r > p) p = r;
+            if (-r > p) p = -r;
+            if ((unsigned)p > sys_pico) sys_pico = (unsigned)p;
+        }
         if (st_on)
             st_mix(&l, &r);
         if (l > 32767) l = 32767;

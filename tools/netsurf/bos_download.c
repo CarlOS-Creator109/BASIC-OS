@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <bos.h>
 
 #include "utils/errors.h"
@@ -38,12 +39,15 @@ int bos_win_mode;                            /* 1: NetSurf corre en una ventana 
 static char *play_buf;
 static size_t play_len;
 
+void bos_note(const char *s);               /* bos_surface.c: aviso en la barra de titulo de la ventana */
+
 static void status(struct gui_window *g, const char *fmt, const char *a, long n)
 {
     char m[200];
     snprintf(m, sizeof m, fmt, a, n);
     if (g && guit && guit->window && guit->window->set_status)
         guit->window->set_status(g, m);
+    bos_note(m);                             /* y en el titulo: ahi no lo tapa el estado del navegador */
 }
 
 /* deja en 'o' letras, numeros, . - _ (mayusculas): %XX y lo raro pasan a '_' */

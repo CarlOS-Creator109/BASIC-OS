@@ -9,6 +9,10 @@
 int elf64_load(const unsigned char *f, unsigned len, void *dst,
                unsigned long cap, unsigned long *entry_out);
 
+/* Cuanta memoria pide el ELF ya cargado (del vaddr mas bajo al mas alto de sus PT_LOAD, con el bss).
+ * Sirve para reservar los bancos antes de cargarlo. 0 = bien; negativo = ELFERR_*. */
+int elf64_span(const unsigned char *f, unsigned len, unsigned long *need);
+
 /* 1 si los primeros bytes de 'buf' son la firma ELF (\x7fELF); 0 si no. */
 static inline int is_elf(const void *buf, int n)
 {

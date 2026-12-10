@@ -27,10 +27,71 @@ struct bos_ctx {
     struct bos_ctx *r_next, *r_prev;
 };
 
+void bos_note(const char *s);               /* bos_surface.c: aviso en la barra de titulo de la ventana */
+void bos_prog(int on, int sube, unsigned done, unsigned total, const char *que);   /* bos_surface.c: la barra */
+
+/* El callback de avance lo llama BN, que es otro modulo: compilado sin SSE y con CR4.OSFXSR apagado. Antes de
+ * tocar un registro xmm (memcpy, snprintf) hay que volver a prenderlo, igual que hace COSMOS en cm_prog. */
+static inline __attribute__((always_inline)) void sse_on(void)
+{
+    unsigned long c;
+    unsigned mx = 0x1F80;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(c));
+    c &= ~((1ul << 2) | (1ul << 3));
+    c |= 1ul << 1;
+    __asm__ volatile("mov %0, %%cr0" : : "r"(c) : "memory");
+    __asm__ volatile("mov %%cr4, %0" : "=r"(c));
+    c |= (1ul << 9) | (1ul << 10);
+    __asm__ volatile("mov %0, %%cr4" : : "r"(c) : "memory");
+    __asm__ volatile("ldmxcsr %0" : : "m"(mx));
+}
+
+static char cur_name[32];                   /* el archivo de la peticion en curso, para el aviso */
 static struct bos_ctx *ring;
 static unsigned int dhcp_ip, dhcp_mask, dhcp_gw, dhcp_dns;
 static unsigned char gw_mac[6], gw_mac_ok;
 static unsigned long long nicbank;          /* la tarjeta que BN deja andando entre peticiones */
+
+/* El nombre del archivo que se esta pidiendo, sacado de la URL: lo que va tras la ultima '/' y antes de
+ * '?' o '#'. Si la URL acaba en '/' (una pagina), se queda el host. Es lo que se lee en el aviso. */
+static void nombre_de(const char *url, char *o, int max)
+{
+    const char *p = url, *ini, *host;
+    int k = 0;
+    if (!strncasecmp(p, "http://", 7)) p += 7;
+    else if (!strncasecmp(p, "https://", 8)) p += 8;
+    host = p;
+    ini = p;
+    for (; *p && *p != '?' && *p != '#'; p++)
+        if (*p == '/') ini = p + 1;
+    if (!*ini || *ini == '?' || *ini == '#') {        /* no hay archivo: me quedo con el host */
+        for (ini = host; *ini && *ini != '/' && *ini != '?' && k + 1 < max; ini++) o[k++] = *ini;
+        o[k] = 0;
+        return;
+    }
+    for (; *ini && *ini != '?' && *ini != '#' && k + 1 < max; ini++) o[k++] = *ini;
+    o[k] = 0;
+}
+
+/* Avance de la peticion. BN lo llama unas seis veces por segundo mientras sube o baja (ver bnraw_prog en
+ * tools/bn/bnraw.h). Va a dos sitios: al titulo de la ventana (lo pinta el escritorio, que no se para) y a
+ * la barra grafica de bos_prog, que es la que se ve tambien a pantalla completa. Devuelve 0: cortar con ESC
+ * ya lo hace BN en sus propios lazos. */
+static int ns_prog(void *user, int phase, unsigned done, unsigned total, int last)
+{
+    char m[88];
+    int sube = (phase == BNRAW_SUBE);
+    sse_on();
+    (void)user; (void)last;
+    if (total)
+        snprintf(m, sizeof m, "NETSURF - %s %s: %u de %u KB (%u%%)", sube ? "subiendo" : "bajando", cur_name,
+                 done >> 10, total >> 10, (unsigned)((unsigned long long)done * 100 / total));
+    else
+        snprintf(m, sizeof m, "NETSURF - %s %s: %u KB...", sube ? "subiendo" : "bajando", cur_name, done >> 10);
+    bos_note(m);
+    bos_prog(1, sube, done, total, cur_name);
+    return 0;
+}
 
 static void send_cb(struct bos_ctx *c, const fetch_msg *m)
 {
@@ -122,9 +183,14 @@ static void bos_do(struct bos_ctx *c)
     memcpy(r.gwmac, gw_mac, 6); r.gwmac_ok = gw_mac_ok;
     r.nicbank = nicbank;
 
+    r.prog = (unsigned long)ns_prog;              /* que BN cuente el avance: la peticion bloquea esta tarea */
+    nombre_de(nsurl_access(c->url), cur_name, sizeof cur_name);
+
     snprintf((char *)K->args, 150, "@bnm raw 0x%lx", (unsigned long)&r);
     t_exec = K->ms();
     exec = K->exec("BN.APP");
+    bos_prog(0, 0, 0, 0, 0);                      /* quita la barra y devuelve lo que habia debajo */
+    bos_note("");                                 /* ya acabo: el titulo vuelve a lo suyo */
     if (r.ip) { dhcp_ip = r.ip; dhcp_mask = r.mask; dhcp_gw = r.gw; dhcp_dns = r.dns; }
     gw_mac_ok = r.gwmac_ok;
     if (r.gwmac_ok) memcpy(gw_mac, r.gwmac, 6);

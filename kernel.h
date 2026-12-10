@@ -74,6 +74,9 @@ void vga_splash(int pct, const char *msg);
 void vga_splash_end(void);
 void vga_splash_tick(void);              /* repinta un cuadro de la bandera (si ya pasaron 40 ms) */
 void vga_splash_wait(int min_ms);        /* mantiene la pantalla de carga al menos min_ms; una tecla la salta */
+int  vga_eegs(void);                     /* EEGS: la bandera otra vez, con TODOS los mensajes (0 = sin graficos) */
+int  vga_eegs_total(void);               /* cuantos mensajes hay */
+const char *vga_eegs_msg(int i);         /* el mensaje i (0 si no existe) */
 int vga_vid(int op, const unsigned char *chars, int w, int h);
 void vga_putc(char c);
 void vga_puts(const char *s);
@@ -283,6 +286,7 @@ const char *kbd_layout_name(int l, int longname);
 u32 pci_read32(int bus, int dev, int fn, int off);
 void pci_write32(int bus, int dev, int fn, int off, u32 v);
 int pci_find(int class, int sub, int prog, int nth, int *bus, int *dev, int *fn);
+int pci_stop_dma(void);                 /* apaga el DMA de todo (menos pantalla y puentes): antes de BASHTERM */
 void *map_mmio(u64 phys, u32 size);   /* mmio.c */
 const char *ram_owner(u64 addr, u64 *start);   /* ram.c */
 long bin_api(int op, const char *spec, const void *buf, unsigned len, const char *owner, unsigned long long *out);   /* binload.c */

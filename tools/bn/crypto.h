@@ -46,10 +46,13 @@ void sha512(const u8 *p, u64 n, u8 out[64]);
 void sha384(const u8 *p, u64 n, u8 out[48]);
 void hash_by_len(int hashlen, const u8 *d, int dl, u8 *out);   /* 32/48/64 -> SHA-256/384/512 */
 
-/* ---- ECDSA sobre P-256 (secp256r1): verificar una firma ----
+/* ---- ECDSA sobre P-256 y P-384: verificar una firma ----
  * pub = 64 bytes (X||Y, 32 cada uno, big-endian). hash = resumen del mensaje (hlen bytes).
  * r,s = 32 bytes cada uno (big-endian). Devuelve 1 si la firma es valida, 0 si no. */
 int ecdsa_p256_verify(const u8 pub[64], const u8 *hash, int hlen, const u8 r[32], const u8 s[32]);
+/* lo mismo sobre P-384 (secp384r1): pub = 96 bytes (X||Y), r y s de 48. Lo piden las raices modernas
+ * (GTS Root R4 y companhia), que es lo que dejaba a BN "cifrado pero sin verificar". */
+int ecdsa_p384_verify(const u8 pub[96], const u8 *hash, int hlen, const u8 r[48], const u8 s[48]);
 
 /* ---- RSA (verificar firma; exponente publico pequeno) ---- */
 /* n,e = modulo y exponente (big-endian). Devuelve 1 si la firma vale, 0 si no. */

@@ -127,6 +127,10 @@ static int vc_busy;             /* dentro del gancho de cambio de consola */
 
 /* ---- entrada cruda: scancodes tal cual (DOOM y otros juegos de pantalla completa) ---- */
 #define RQSIZE 512
+/* raw_on: 0 = apagado, 1 = EXCLUSIVO (el kernel no interpreta nada: Doom a pantalla completa, NetSurf),
+ *         2 = ESPIA (encola los scancodes Y sigue interpretando). El modo espia es el que deja al
+ *         escritorio mandarle a una ventana las teclas pulsadas Y SOLTADAS sin quedarse sin teclado:
+ *         sin eso un juego en ventana no puede saber cuando dejas de pulsar para andar. */
 static u8 rawq[RQSIZE];
 static int rawh, rawt, raw_on;
 
@@ -173,12 +177,21 @@ static u64 lag_now_us(void);
 static unsigned gt_n, gt_max, gt_slow;           /* LAG: cuantos dibujos del escritorio, el peor (ms) y cuantos pasaron de 40 ms */
 static u64 gt_sum;
 
+/* Profundidad del gancho del escritorio. Un solo cerrojo (busy = 0 o 1) parecia lo seguro, pero dejaba muerta
+ * toda la parte de "service anidado" de sys/gui.c: cuando una ventana se queda trabajando (COSMOS bajando un
+ * archivo, por ejemplo) su callback corre DENTRO de este gancho, y la espera de BN vuelve a pasar por aqui con
+ * el cerrojo echado, asi que el escritorio no repintaba nada hasta que acababa la descarga: la ventana se
+ * quedaba congelada y no habia forma de saber si estaba pasando algo (el problema #3 de Nomura). Con dos
+ * niveles, esa segunda vuelta si entra; service() ya trae sus propias defensas (in_service/nested/cb_win) y no
+ * vuelve a llamar al callback de la ventana que esta trabajando. Mas de dos niveles no hacen falta y podrian
+ * encadenarse sin fin, asi que ahi se corta. */
+#define GT_HONDO 2
 static void gui_tick(void)
 {
     static u64 next, next_ms;
     static int busy;
     u64 t;
-    if (!g_gui_tick || busy)
+    if (!g_gui_tick || busy >= GT_HONDO)
         return;
     if (irq_active()) {                 /* con reloj: 60 veces por segundo contadas en milisegundos del PIT */
         if (irq_ticks < next_ms)
@@ -190,7 +203,7 @@ static void gui_tick(void)
             return;
         next = t + (g_tsc_hz ? g_tsc_hz : 2000000000ull) / 60;
     }
-    busy = 1;
+    busy++;
     {   u64 t0 = lag_now_us(), t1;
         g_gui_tick();
         t1 = lag_now_us();
@@ -201,7 +214,7 @@ static void gui_tick(void)
             if (ms >= 40) gt_slow++;
         }
     }
-    busy = 0;
+    busy--;
 }
 
 /* teclas apretadas ahora mismo (para juegos: KEYDOWN de BASIC, BMG). Se lleva por scancode: el de 1 byte y el
@@ -320,14 +333,15 @@ void kbd_poll(void)
             continue;
         }
         track_held(sc);
-        if (raw_on) {                   /* modo crudo: el scancode va a su cola, sin interpretar */
+        if (raw_on) {                   /* modo crudo: el scancode va a su cola */
             int n = (rawh + 1) & (RQSIZE - 1);
             if (n != rawt) {
                 rawq[rawh] = sc;
                 rawh = n;
             }
-            continue;
-        }
+            if (raw_on == 1)
+                continue;               /* exclusivo: ademas, no se interpreta */
+        }                               /* espia: sigue hacia abajo y tambien sale como caracter */
         if (sc == 0x3B || sc == 0x3C) { /* F1 / F2: cambio de consola virtual, no son caracteres */
             vc_want = sc - 0x3B;
             continue;
@@ -450,6 +464,18 @@ int kbd_rawin(int op, int *a, int *b)
     case 3:
         kbd_poll();
         return mouse_raw_get(a, b);
+    case 4:                             /* espiar: encolar scancodes SIN dejar de interpretar */
+        if (raw_on != 1) {              /* si alguien ya tiene el modo exclusivo, no se le quita */
+            raw_on = 2;
+            rawh = rawt = 0;
+        }
+        return raw_on;
+    case 5:                             /* dejar de espiar (el exclusivo se apaga con la op 1) */
+        if (raw_on == 2) {
+            raw_on = 0;
+            rawh = rawt = 0;
+        }
+        return raw_on;
     }
     return -1;
 }

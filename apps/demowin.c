@@ -7,6 +7,13 @@
  */
 #include "sys/wtk.h"
 #include "mod_head.h"
+#include "sys/binmeta.h"
+
+/* La ficha del paquete (ver sys/binmeta.h): viaja DENTRO del .BIN, asi que PKG sabe que hace y que
+ * necesita sin preguntarle al hub. Si pusieras "Dependences: [mplay, netsurf]", PKG buscaria esos dos
+ * en la lista por parecido y los instalaria antes de abrir este. */
+BIN_META("Description: [demo] Ventana de ejemplo hecha con WTK\n"
+         "Version: 1\n");
 
 #define CW 96
 #define CH 64

@@ -685,11 +685,25 @@ static int tcp_connect(u32 ip, u16 port)
  * en transferencias de >= 32 KB (la lista del hub son unos pocos KB) y nunca en modo raw (la pantalla es del programa). */
 #define BAR_MIN 32768u
 static u32 bar_last, bar_shown;
+/* En modo raw la pantalla es del programa que pidio la URL, asi que la barra no se imprime: se le pasa el avance
+ * por este callback (ver bnraw_prog en bnraw.h) y el la dibuja donde quiera. Si devuelve != 0, se corta. */
+static int (*raw_prog)(void *, int, unsigned, unsigned, int);
+static void *raw_proguser;
+static int raw_stop;                                 /* el programa canceló: dejar de recibir */
 static void bar(const char *label, u32 done, u32 total, int final)
 {
     int cols = 80, rows = 25, w, fill, i, pct, k = 0;
     char line[200];
     u32 now;
+    if (raw_prog) {                                  /* aqui no vale BAR_MIN: hasta una pagina chica cuenta */
+        now = K->ms();
+        if (!final && bar_shown && now - bar_last < 150) return;
+        bar_last = now; bar_shown = 1;
+        /* las dos unicas etiquetas son "Bajando" y "Subiendo" */
+        if (raw_prog(raw_proguser, label[0] == 'S' ? BNRAW_SUBE : BNRAW_BAJA, done, total, final))
+            raw_stop = 1;
+        return;
+    }
     if (quiet) return;
     if (total && total < BAR_MIN) return;
     now = K->ms();
@@ -766,6 +780,7 @@ static int tcp_recv(u8 *out, int max)
             got += dn; t_rcv += (sl - thl);
             tcp_out(0x10, 0, 0, 0);                 /* ACK */
             if (out == httpbuf) bar("Bajando", (u32)got, hdr_total(got), 0);
+            if (raw_stop) break;
         } else if (dn > 0) {
             tcp_out(0x10, 0, 0, 0);                 /* fuera de orden: re-ACK */
         }
@@ -815,14 +830,32 @@ static int io_send(void *x, const u8 *p, int n) { (void)x; return tcp_stream_wri
 static int io_recv(void *x, u8 *p, int n) { (void)x; return tcp_stream_read(p, n); }
 static tls_conn tlsc;
 
-/* raíces de confianza: certs DER concatenados en HD0.1:/ROOTS.DER (lo arma 'make roots') */
-static u8 rootbuf[262144]; static int rootlen;
+/* raíces de confianza: certs DER concatenados en /ROOTS.DER (lo arma 'make roots', y las imagenes ya lo
+ * meten solas). rootn = cuantas raices enteras hay: si el archivo no cupo en rootbuf, la ultima queda a
+ * medias y no se cuenta, asi no se descarta una cadena buena por un cert cortado. */
+static u8 rootbuf[262144]; static int rootlen, rootn, roottrunc;
 static void load_roots(void)
 {
     static const char *const where[] = { "HD0.1:/ROOTS.DER", "HD1.1:/ROOTS.DER", "HD2.1:/ROOTS.DER", "HD3.1:/ROOTS.DER", "USB0.1:/ROOTS.DER", "HD0:/ROOTS.DER", 0 };
     unsigned total; int i, n;
-    rootlen = 0;
-    for (i = 0; where[i]; i++) { total = 0; n = K->read(where[i], (char *)rootbuf, (int)sizeof rootbuf, &total); if (n > 100) { rootlen = n; return; } }
+    rootlen = 0; rootn = 0; roottrunc = 0;
+    for (i = 0; where[i]; i++) {
+        total = 0;
+        n = K->read(where[i], (char *)rootbuf, (int)sizeof rootbuf, &total);
+        if (n > 100) { rootlen = n; roottrunc = (total > (unsigned)n); break; }
+    }
+    if (!rootlen) return;
+    {   /* recorre los SEQUENCE de nivel 0 y se queda solo con los que estan completos */
+        const u8 *p = rootbuf; int left = rootlen;
+        while (left > 4 && p[0] == 0x30) {
+            int l, used;
+            if (p[1] & 0x80) { int nb = p[1] & 0x7F, k; if (nb < 1 || nb > 3) break; l = 0; for (k = 0; k < nb; k++) l = l << 8 | p[2 + k]; used = 2 + nb + l; }
+            else { l = p[1]; used = 2 + l; }
+            if (used > left) { roottrunc = 1; break; }
+            rootn++; p += used; left -= used;
+        }
+        rootlen = (int)(p - rootbuf);        /* no le pases a TLS una cola cortada */
+    }
 }
 
 /* ================================================================= HTTP ============ */
@@ -894,11 +927,22 @@ static int dechunk(int hs, int total)
 /* Una peticion HTTP completa. method = "GET" o "POST"; si body != 0 se manda como cuerpo.
  * Deja la respuesta en httpbuf: *bs = donde empieza el cuerpo, *total = bytes en total. */
 static const char *req_ctype;            /* tipo del cuerpo del POST (0 = octet-stream) */
-static int http_req(const char *method, const char *url, const u8 *body, int blen,
-                    int *status, int *bs, int *total)
+/* Copias acotadas para armar la peticion: nunca escriben mas alla de REQMAX-1 y siempre dejan el 0 al final.
+ * Si el texto no cabe, devuelven REQMAX-1 y el llamante lo nota (ver http_req1). */
+#define REQMAX 2048
+static int putn(char *d, int rl, const char *s, int max)
+{
+    while (*s && max-- > 0 && rl < REQMAX - 1) d[rl++] = *s++;
+    d[rl] = 0;
+    return rl;
+}
+static int put(char *d, int rl, const char *s) { return putn(d, rl, s, REQMAX); }
+
+static int http_req1(const char *method, const char *url, const u8 *body, int blen,
+                     int *status, int *bs, int *total)
 {
     char host[128]; const char *path; u16 port; u32 ip; int use_tls;
-    static char req[1200];
+    static char req[REQMAX];
     int rl = 0, i, bodyn, hs = -1;
     *status = 0; *bs = 0; *total = 0;
     if (url_parse(url, host, sizeof host, &port, &path, &use_tls)) return 1;
@@ -916,28 +960,44 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
         hr = tls_connect(&tlsc, 0, io_send, io_recv, host);
         if (hr == -2) { pr("BN: el certificado del servidor NO es de fiar; cancelo. (Puedes usar NET/iPXE de reserva.)\n"); tcp_close(); return 1; }
         if (hr) { pr("BN: fallo el handshake TLS\n"); tcp_close(); return 1; }
-        if (tlsc.verified) pr("TLS 1.3: certificado verificado (AES-128-GCM, X25519).\n");
+        if (tlsc.verified) { pr("TLS 1.3: certificado VERIFICADO contra "); prd((u32)rootn); pr(" raices (AES-128-GCM, X25519, ECDSA P-256/P-384).\n"); }
         else if (!rootlen) pr("TLS 1.3 listo (cifrado) pero NO verificado: no hay ROOTS.DER en el disco (copialo a la raiz) o usa NET. La conexion va cifrada igual.\n");
-        else pr("TLS 1.3 listo (cifrado). Raices OK, pero la cadena del servidor usa un algoritmo que BN aun no verifica (P-384): conexion cifrada, identidad sin confirmar.\n");
+        else { pr("TLS 1.3 listo (cifrado) pero la cadena no llego a ninguna de las "); prd((u32)rootn);
+               pr(" raices: cifrado si, identidad sin confirmar.\n");
+               if (roottrunc) pr("BN: ROOTS.DER no cupo entero en memoria; puede faltar justo la raiz de este servidor.\n"); }
     }
 
-    { const char *s = method; while (*s) req[rl++] = *s++; }
-    req[rl++] = ' ';
-    { const char *s = path; while (*s) req[rl++] = *s++; }
-    { const char *s = " HTTP/1.1\r\nHost: "; while (*s) req[rl++] = *s++; }
-    { const char *s = host; while (*s) req[rl++] = *s++; }
-    { const char *s = "\r\nUser-Agent: BN/1 (BASIC-OS)\r\nAccept: */*\r\nConnection: close\r\n"; while (*s) req[rl++] = *s++; }
+    /* La peticion se armaba copiando method, path, host y las cabeceras en req[] sin mirar cuanto cabia. Una URL
+     * larga (las de upload.wikimedia.org pasan de 300 caracteres, y NetSurf ni las recorta: URLMAX de COSMOS es
+     * 1024) se salia de req y pisaba lo que hubiera detras en el .bss de BN: los anillos de la tarjeta, el
+     * contexto TLS... y el sistema se reiniciaba. Puede ser lo que le paso a Nomura con el OGG de Wikimedia.
+     * Ahora todo pasa por put(), que corta, y si no cabe la peticion se dice y no se manda. */
+    rl = 0;
+    rl = put(req, rl, method);
+    rl = put(req, rl, " ");
+    rl = put(req, rl, path);
+    rl = put(req, rl, " HTTP/1.1\r\nHost: ");
+    rl = put(req, rl, host);
+    rl = put(req, rl, "\r\nUser-Agent: BN/1 (BASIC-OS)\r\nAccept: */*\r\nConnection: close\r\n");
     if (body) {                                      /* POST: hay que anunciar el tamano del cuerpo */
-        { const char *s = "Content-Type: "; while (*s) req[rl++] = *s++; }
-        { const char *s = req_ctype ? req_ctype : "application/octet-stream"; int k = 0; while (*s && k++ < 100) req[rl++] = *s++; }
-        { const char *s = "\r\nContent-Length: "; while (*s) req[rl++] = *s++; }
-        { char d[12]; int k = 0, v = blen;
-          if (!v) d[k++] = '0';
-          while (v) { d[k++] = (char)('0' + v % 10); v /= 10; }
-          while (k) req[rl++] = d[--k]; }
-        { const char *s = "\r\n"; while (*s) req[rl++] = *s++; }
+        char d[12], n[12]; int k = 0, j = 0, v = blen;
+        rl = put(req, rl, "Content-Type: ");
+        rl = putn(req, rl, req_ctype ? req_ctype : "application/octet-stream", 100);
+        rl = put(req, rl, "\r\nContent-Length: ");
+        if (!v) d[k++] = '0';
+        while (v) { d[k++] = (char)('0' + v % 10); v /= 10; }
+        while (k) n[j++] = d[--k];                   /* al reves: se genero del digito menos significativo */
+        n[j] = 0;
+        rl = put(req, rl, n);
+        rl = put(req, rl, "\r\n");
     }
-    { const char *s = "\r\n"; while (*s) req[rl++] = *s++; }
+    rl = put(req, rl, "\r\n");
+    if (rl >= REQMAX - 1) {                          /* se corto: mandarla a medias seria peor que no mandarla */
+        pr("BN: la direccion es demasiado larga para una peticion HTTP (mas de ");
+        prd(REQMAX - 1); pr(" bytes con las cabeceras).\n");
+        tcp_close();
+        return 1;
+    }
 
     if (use_tls) {
         if (tls_write(&tlsc, (u8 *)req, rl)) { pr("BN: fallo al enviar (TLS)\n"); tcp_close(); return 1; }
@@ -951,7 +1011,7 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
           } }
         bar_end();
         bodyn = 0;
-        for (;;) { int r = tls_read(&tlsc, httpbuf + bodyn, HTTPMAX - 1 - bodyn); if (r <= 0) break; bodyn += r; bar("Bajando", (u32)bodyn, hdr_total(bodyn), 0); if (bodyn >= (int)HTTPMAX - 1) break; }
+        for (;;) { int r = tls_read(&tlsc, httpbuf + bodyn, HTTPMAX - 1 - bodyn); if (r <= 0) break; bodyn += r; bar("Bajando", (u32)bodyn, hdr_total(bodyn), 0); if (raw_stop || bodyn >= (int)HTTPMAX - 1) break; }
     } else {
         if (tcp_send((u8 *)req, rl)) { pr("BN: fallo al enviar\n"); tcp_close(); return 1; }
         { int off = 0;
@@ -977,6 +1037,45 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
     if (is_chunked(hs)) bodyn = dechunk(hs, bodyn);
     *bs = hs; *total = bodyn;
     return 0;
+}
+
+/* ¿Vale la pena volver a intentar con este codigo? Render apaga los servicios gratis cuando nadie los
+ * usa, y mientras despierta contesta 502/503 — y a veces 404, con el servidor ya levantado pero las
+ * rutas todavia sin cargar. Esos si se reintentan. Un 400/401/403 no va a cambiar por insistir. */
+static int vale_reintentar(int status, int es_post)
+{
+    if (!status) return 1;                            /* no conecto, o se corto sin respuesta */
+    if (status == 404) return !es_post;               /* en un POST, un 404 es la ruta mal escrita */
+    if (status == 408 || status == 425 || status == 429) return 1;
+    if (status >= 500 && status < 600) return 1;
+    return 0;
+}
+
+#define REINTENTOS 4                                  /* intentos en total, no extras */
+
+/* Igual que http_req1, pero insiste: hasta REINTENTOS pasadas, esperando mas cada vez. */
+static int http_req(const char *method, const char *url, const u8 *body, int blen,
+                    int *status, int *bs, int *total)
+{
+    static const int espera[REINTENTOS] = { 0, 700, 1800, 4000 };   /* ms antes de cada intento */
+    int intento, rc = 1, es_post = (method[0] == 'P');
+    for (intento = 0; intento < REINTENTOS; intento++) {
+        if (intento) {
+            int t;
+            pr("BN: intento "); prd((u32)(intento + 1)); pr(" de "); prd((u32)REINTENTOS);
+            pr(", espero "); prd((u32)espera[intento]); pr(" ms (ESC corta) ...\n");
+            for (t = 0; t < espera[intento]; t += 50) {
+                if (esperar() == 27) { pr("BN: cancelado.\n"); return 1; }   /* ESC, como en los demas lazos */
+                K->sleep(50);
+            }
+        }
+        rc = http_req1(method, url, body, blen, status, bs, total);
+        if (raw_stop) return rc;                      /* lo cancelo el programa: no insistir */
+        if (!vale_reintentar(rc ? 0 : *status, es_post)) return rc;
+        if (!rc) { pr("BN: el servidor contesto "); prd((u32)*status); pr(".\n"); }
+    }
+    pr("BN: me rendi tras "); prd((u32)REINTENTOS); pr(" intentos.\n");
+    return rc;
 }
 
 static int http_fetch(const char *url, int *status, int *bs, int *total)
@@ -1163,9 +1262,14 @@ static int bnm_raw(const char *a)
 {
     struct bnraw *r = (struct bnraw *)(unsigned long)hexval(a);
     int status = 0, bs = 0, tot = 0, rc;
-    if (!r || r->magic != BNRAW_MAGIC || r->size != sizeof *r || !r->buf || !r->url) return 1;
+    if (!r || r->magic != BNRAW_MAGIC || r->size < BNRAW_SIZE_V1 || !r->buf || !r->url) return 1;
     u32 t0 = K->ms(), t1;
     quiet = 1;
+    raw_stop = 0;
+    if (r->size >= sizeof *r && r->prog) {           /* el programa quiere que le cuente el avance */
+        raw_prog = (int (*)(void *, int, unsigned, unsigned, int))(unsigned long)r->prog;
+        raw_proguser = (void *)(unsigned long)r->proguser;
+    } else { raw_prog = 0; raw_proguser = 0; }
     r->len = 0; r->hdrlen = 0; r->status = 0;
     if (nic_resume(r->nicbank)) {
         if (r->nicbank) { K->ram(RAM_FREE, r->nicbank, 0, 0); r->nicbank = 0; }   /* el banco viejo ya no sirve */
@@ -1215,7 +1319,7 @@ static int bnm_raw_close(const char *a)
 {
     struct bnraw *r = (struct bnraw *)(unsigned long)hexval(a);
     quiet = 1;
-    if (!r || r->magic != BNRAW_MAGIC || r->size != sizeof *r || !r->nicbank) return 1;
+    if (!r || r->magic != BNRAW_MAGIC || r->size < BNRAW_SIZE_V1 || !r->nicbank) return 1;
     if (nic_resume(r->nicbank) == 0) nic_stop();
     K->ram(RAM_FREE, r->nicbank, 0, 0);
     r->nicbank = 0; r->ip = 0; r->gwmac_ok = 0;

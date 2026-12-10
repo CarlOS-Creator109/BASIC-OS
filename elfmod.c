@@ -79,6 +79,32 @@ struct rela {
 #define ELFERR_RELOC   -6    /* reubicacion que no se soporta */
 #define ELFERR_NOENTRY -7
 
+/* Cuanta memoria pide el ELF una vez cargado: del vaddr mas bajo al mas alto de sus PT_LOAD, contando el
+ * bss (memsz, no filesz). Hace falta ANTES de reservar los bancos, porque un programa con mucho bss ocupa
+ * bastante mas que su archivo. 0 = bien; negativo = ELFERR_*. */
+int elf64_span(const u8 *f, unsigned len, unsigned long *need)
+{
+    const struct ehdr *e;
+    u64 lo = ~0ull, hi = 0;
+    int i;
+    if (len < sizeof(struct ehdr)) return ELFERR_MAGIC;
+    e = (const struct ehdr *)f;
+    if (e->ident[0] != 0x7f || e->ident[1] != 'E' || e->ident[2] != 'L' || e->ident[3] != 'F')
+        return ELFERR_MAGIC;
+    if (e->ident[4] != 2 || e->ident[5] != 1 || e->machine != 62) return ELFERR_CLASS;
+    if (e->type != ET_EXEC && e->type != ET_DYN) return ELFERR_TYPE;
+    if (e->phoff + (u64)e->phnum * e->phentsize > len) return ELFERR_RANGE;
+    for (i = 0; i < e->phnum; i++) {
+        const struct phdr *p = (const struct phdr *)(f + e->phoff + (u64)i * e->phentsize);
+        if (p->type != PT_LOAD) continue;
+        if (p->vaddr < lo) lo = p->vaddr;
+        if (p->vaddr + p->memsz > hi) hi = p->vaddr + p->memsz;
+    }
+    if (lo == ~0ull || hi <= lo) return ELFERR_TYPE;
+    *need = (unsigned long)(hi - lo);
+    return 0;
+}
+
 /* Carga el ELF que esta en 'f' (len bytes) en la memoria 'dst' (cap bytes de capacidad).
  * 'dst' es la direccion real de carga (en el kernel = la base del modulo).
  * Devuelve 0 y deja en *entry_out la direccion absoluta de mod_main; negativo = error. */

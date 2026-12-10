@@ -27,6 +27,12 @@ u32  ac97_pos(void);
 void ac97_stop(void);
 const char *ac97_info(void);
 
+/* Una fila del gestor de audio: un proceso con sonido. ipa 0 = el sistema (ver audio.c). */
+#ifndef AUDIO_IPA_DEF
+#define AUDIO_IPA_DEF
+struct audio_ipa { unsigned ipa, rate, cola, pico; int gain; char nom[12]; };
+#endif
+
 int  audio_open(void);                  /* 1 = hay tarjeta (HDA o AC'97) */
 const char *audio_info(void);
 /* Lanza una voz y vuelve de inmediato. Para OFF corta todo. 0 = no hay tarjeta. */

@@ -344,6 +344,10 @@ static struct wctx *Wc;
 static Doc *doc;
 static Page pg;
 static int scroll, closed, busy, pending, pend_push, sb_drag;
+/* avance de la descarga que BN esta haciendo ahora mismo (lo llena cm_prog). La peticion bloquea a COSMOS,
+ * asi que sin esto la ventana se queda congelada tal cual y no hay forma de saber si baja algo o si ya acabo. */
+static int dl_on, dl_sube;
+static unsigned dl_done, dl_total;
 static char hist[HMAX][URLMAX];
 static int hn, hpos = -1;
 static char cur[URLMAX], want[URLMAX];
@@ -411,7 +415,7 @@ static void draw_bar(void)
 
 static void draw_status(void)
 {
-    const char *m = hover[0] ? hover : status;
+    const char *m = (hover[0] && !busy) ? hover : status;   /* bajando, lo que importa es el estado */
     noclip();
     rect(0, WH - STATH, WW, STATH, C_DGREY);
     rect(0, WH - STATH, WW, 1, C_GREY);
@@ -478,6 +482,43 @@ static void draw_field(int top)
     }
 }
 
+/* El aviso del centro de la pagina. Mientras BN baja, lleva una barra con los bytes que van llegando: es lo
+ * unico que se mueve en la ventana, porque la peticion bloquea a COSMOS hasta que termina. */
+static void draw_aviso(int w, int h, int top)
+{
+    char l1[64], l2[48];
+    int bw = 8 * 30, bh = dl_on ? 54 : 28;
+    int x = w / 2 - bw / 2 - 6, y = top + h / 2 - bh / 2;
+    if (!dl_on) { bw = 8 * 14; x = w / 2 - bw / 2 - 6; }
+    rect(x, y, bw + 12, bh, C_BLUE);
+    frame(x, y, bw + 12, bh, C_WHITE);
+    clip(x + 1, y + 1, x + bw + 11, y + bh - 1);   /* que ningun texto largo se salga de la caja */
+    if (!dl_on) { atext(x + 6, y + 6, "Cargando...", C_WHITE); return; }
+    /* nada de "ESC para cortar": en el escritorio, ESC cierra el escritorio entero (bucle de sys/gui.c).
+     * Cancelar una descarga desde la ventana queda para la 0655, con su propio boton. */
+    snprintf(l1, sizeof l1, "%s de la red...", dl_sube ? "Subiendo" : "Bajando");
+    atext(x + 6, y + 5, l1, C_WHITE);
+    {   int iw = bw - 4, fill;
+        rect(x + 6, y + 21, iw, 10, C_DGREY);
+        frame(x + 6, y + 21, iw, 10, C_GREY);
+        if (dl_total) {
+            fill = (int)((unsigned long long)dl_done * (unsigned)(iw - 2) / dl_total);
+            if (fill > iw - 2) fill = iw - 2;
+            rect(x + 7, y + 22, fill, 8, C_LGREEN);
+        } else {                                  /* sin Content-Length: un bloque que avanza y vuelve */
+            int t = (int)((dl_done >> 14) % (unsigned)(2 * (iw - 20) + 2));
+            if (t > iw - 20) t = 2 * (iw - 20) - t;
+            rect(x + 7 + t, y + 22, 18, 8, C_LGREEN);
+        }
+    }
+    if (dl_total)
+        snprintf(l2, sizeof l2, "%u / %u KB  (%u%%)", dl_done >> 10, dl_total >> 10,
+                 (unsigned)((unsigned long long)dl_done * 100 / dl_total));
+    else
+        snprintf(l2, sizeof l2, "%u KB (sin tamanho)", dl_done >> 10);
+    atext(x + 6, y + 36, l2, C_WHITE);
+}
+
 static void draw_page(void)
 {
     int top = TOPH, h = vh(), w = vw(), i;
@@ -516,12 +557,8 @@ static void draw_page(void)
     }
     if (fnode)
         draw_field(top);
-    if (busy || pending) {                       /* aviso de carga encima de la pagina */
-        int bw = 8 * 14;
-        rect(w / 2 - bw / 2 - 6, top + h / 2 - 14, bw + 12, 28, C_BLUE);
-        frame(w / 2 - bw / 2 - 6, top + h / 2 - 14, bw + 12, 28, C_WHITE);
-        atext(w / 2 - bw / 2, top + h / 2 - 8, "Cargando...", C_WHITE);
-    }
+    if (busy || pending || dl_on)                /* aviso de carga encima de la pagina */
+        draw_aviso(w, h, top);
     noclip();
     /* barra de desplazamiento */
     rect(w, top, SBW, h, C_DGREY);
@@ -555,6 +592,20 @@ static void redraw_status(void)
     Wc->damage(Wc, 0, WH - STATH, WW, STATH);
 }
 
+/* Repinta SOLO el aviso del centro y la barra de estado (no la pagina: con la Vaio de Carlos, volver a dibujar
+ * la pagina entera seis veces por segundo mientras baja saldria mas caro que la propia descarga). */
+static void redraw_aviso(void)
+{
+    int top = TOPH, h = vh(), w = vw();
+    if (!Wc || closed)
+        return;
+    draw_aviso(w, h, top);                        /* el recorte lo pone el propio aviso */
+    noclip();
+    Wc->damage(Wc, 0, top, w, h);
+    redraw_status();
+}
+
+
 /* ================= red: todo por BNM (BOS Net Manager) =================
  * Antes COSMOS era el unico que NO pasaba por BNM: cargaba NET.BIN (iPXE) aqui mismo con su propio cargador,
  * se guardaba la configuracion del DHCP como texto de comandos de iPXE, y dejaba la pagina en 0x9000000 fijo
@@ -568,6 +619,22 @@ static void redraw_status(void)
  *   - se ve el codigo HTTP de verdad: una pagina de error 404 ya se puede mostrar en vez de "no se pudo bajar".
  */
 #include "tools/bn/bnraw.h"
+/* Lo llama BN unas seis veces por segundo mientras sube o baja (ver bnraw_prog en tools/bn/bnraw.h). Viene de
+ * un modulo compilado sin SSE y que apaga CR4.OSFXSR, asi que lo primero es volver a prenderlo, igual que en
+ * w_frame y companhia. Devuelve 0: cortar con ESC ya lo hace BN en sus propios lazos de espera. */
+static int cm_prog(void *user, int phase, unsigned done, unsigned total, int last)
+{
+    sse_on();
+    (void)user; (void)last;
+    dl_sube = (phase == BNRAW_SUBE);
+    dl_done = done;
+    dl_total = total;
+    if (total && done > total) dl_total = done;        /* chunked: el Content-Length no cuadra */
+    snprintf(status, sizeof status, "%s %u KB%s ...",
+             dl_sube ? "Subiendo" : "Bajando", done >> 10, total ? "" : " (sin tamanho)");
+    redraw_aviso();
+    return 0;
+}
 
 #define PAGE_MAX   0x2000000u                     /* 32 MB: un banco entero */
 static u8 *pagebuf;                               /* banco de COSMOS: la pagina o el video que se esta bajando */
@@ -667,9 +734,14 @@ static long net_fetch(const char *url)
     r.gwmac_ok = nraw_gwmac_ok;
     r.nicbank = nraw_nicbank;
 
+    r.prog = (unsigned long long)(unsigned long)cm_prog;      /* que BN cuente el avance: ver redraw_aviso */
+    dl_on = 1; dl_done = 0; dl_total = 0; dl_sube = 0;
+    redraw();                                     /* el aviso tiene que estar en pantalla ANTES de bloquearse */
+
     snprintf((char *)K->args, 150, "@bnm raw 0x%lx", (unsigned long)&r);
     exec = K->exec("BN.APP");
     sse_on();                                     /* BN y iPXE apagan CR4.OSFXSR */
+    dl_on = 0;
 
     if (r.ip) { nraw_ip = r.ip; nraw_mask = r.mask; nraw_gw = r.gw; nraw_dns = r.dns; }
     nraw_gwmac_ok = r.gwmac_ok;

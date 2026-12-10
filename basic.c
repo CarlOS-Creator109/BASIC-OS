@@ -1355,6 +1355,36 @@ static char spec[STR_MAX + 1];
 
 char net_args[160];                       /* argumento de NET "..." (lo lee el modulo) */
 
+/* IRB / RUBY: buscan el paquete RUBY de la tienda (/APPS/IRB.BIN, /APPS/MRUBY.BIN) en los discos de siempre */
+#define RB_BUSY (-4)                            /* MODERR_BUSY (module.h): el escritorio esta abierto */
+static void ruby_cmd(int irb)
+{
+    static const char *const dsk[] = { "HD0.1:", "HD1.1:", "HD2.1:", "USB0.1:", "USB1.1:" };
+    char file[40];
+    int r = -1, i, j, k;
+    net_args[0] = 0;
+    skip_ws();
+    if (!irb && *tp == '"') {
+        if (!get_spec())
+            return;
+        for (i = 0; spec[i] && i < (int)sizeof net_args - 1; i++)
+            net_args[i] = spec[i];
+        net_args[i] = 0;
+    }
+    for (k = 0; k < (int)(sizeof dsk / sizeof dsk[0]) && r < 0; k++) {
+        const char *d = dsk[k], *f = irb ? "/APPS/IRB.BIN" : "/APPS/MRUBY.BIN";
+        for (i = 0; d[i]; i++) file[i] = d[i];
+        for (j = 0; f[j]; j++) file[i + j] = f[j];
+        file[i + j] = 0;
+        r = plat_runbin(file);
+        if (r == RB_BUSY) break;
+    }
+    if (r == RB_BUSY)
+        puts_("IRB Y RUBY CORREN EN LA CONSOLA: SAL DEL DESKTOP Y ESCRIBELO AHI\n");
+    else if (r < 0)
+        puts_(irb ? "NO ENCUENTRO /APPS/IRB.BIN: INSTALA RUBY CON PKG\n" : "NO ENCUENTRO /APPS/MRUBY.BIN: INSTALA RUBY CON PKG\n");
+}
+
 static void st_exec(void)
 {
     int r;
@@ -1825,8 +1855,9 @@ static void st_help(void)
     puts_("SOUND KICK|SNARE,HZ,MS  HIHAT,MS  OFF\n");
     puts_("SOUND DRUMKIT,HZ,KIT(0-3),MS  SNDWAIT\n");
     puts_("CDTOC CDPLAY [N] CDSTOP CDEJECT CDSTAT\n");
-    puts_("DESKTOP  YAAI  BASHTERM  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  RUN3 \"X.ELF\"  NPA  LOAD \"\" = PONG\n");
+    puts_("IRB  RUBY \"X.RB\"  DESKTOP  YAAI  BASHTERM  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  RUN3 \"X.ELF\"  NPA  LOAD \"\" = PONG\n");
     puts_("RED: BN = LA PILA PROPIA  BNM = BN Y, SI NO, IPXE DE RESERVA  NET = CONSOLA DE IPXE (DIAGNOSTICO)\n");
+    puts_("SECRETOS: EEGS = LA PANTALLA DE LA B CON TODOS SUS MENSAJES (EEGS LISTA = ESCRITOS)\n");
     puts_("RING 3 = ABRE EL BASIC DE ANILLO 3 EN SU PROPIA CONSOLA.  F1 = ANILLO 0   F2 = ANILLO 3\n");
     puts_("LOCATE COL,ROW  (TEXT CURSOR)\n");
     puts_("UNIX = LS CAT RM CLEAR MAN... (ATAJOS PARA LINUX)\n");
@@ -1949,6 +1980,29 @@ static void exec_statement(void)
         st_input();
     } else if (kw("CLS")) {
         plat_clear();
+    } else if (kw("EEGS") || kw("EGGS")) {
+        /* Los mensajes de la pantalla de carga, los 43. En el arranque la bandera solo da tiempo a cinco
+         * (uno fijo y cuatro al azar), asi que casi ninguno los lee nadie. Con una palabra detras (EEGS LISTA)
+         * salen escritos en la terminal en vez de con la bandera. */
+        int lista = 0, i;
+        skip_ws();
+        if (*tp && *tp != ':') { lista = 1; while (*tp && *tp != ':') tp++; }
+        if (!lista) {
+            int n = plat_eegs();
+            if (n > 0) return;                      /* ya los mostro con la bandera */
+            if (n < 0) puts_("EEGS: PIDELO EN LA CONSOLA DEL SISTEMA (AQUI NO HAY BANDERA)\n");
+            /* n == 0: sin pantalla grafica, se listan abajo */
+        }
+        for (i = 0; ; i++) {
+            const char *m = plat_eegs_msg(i);
+            if (!m) break;
+            print_int(i);
+            puts_("  ");
+            puts_(m);
+            puts_("\n");
+            if (plat_break()) break;
+        }
+        if (!i) puts_("EEGS: NO HAY MENSAJES AQUI\n");
     } else if (kw("TEMA")) {
         char nom[24];
         int tot;
@@ -2155,6 +2209,10 @@ static void exec_statement(void)
         r = plat_runbin(file);
         if (r < 0)
             exec_fail(r);
+    } else if (kw("IRB")) {                     /* el paquete RUBY de la tienda: IRB interactivo */
+        ruby_cmd(1);
+    } else if (kw("RUBY")) {                    /* RUBY "HOLA.RB ARGS": corre un programa .rb con MRUBY */
+        ruby_cmd(0);
     } else if (kw("RUN3")) {                    /* RUN3 "HD0.1:/BIN/HOLA.ELF","args": programa de ring 3 con su NPA */
         char file[STR_MAX + 1];
         int r, i;

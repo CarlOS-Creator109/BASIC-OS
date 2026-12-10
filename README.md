@@ -121,6 +121,12 @@ PKG, INSTALL) se compila para 32 bits.
 | `sys/doomapp.c` / `sys/doom.c` | DOOM: `DOOM.APP` (en /SYS) carga `DOOM.BIN` (motor PureDOOM + pantalla/teclado/raton) de la partición FAT; ver sección DOOM |
 | `test/` | Arnés que compila `basic.c` en el host y compara salidas |
 
+## Comentario del Dev
+
+"BASIC-OS: un kernel propio que corre dentro de un emulador dentro de un contenedor dentro de ChromeOS, 
+y que en caliente se convierte en Linux. Si eso no es una matrioshka, no sé qué lo es."
+(Nomura referencia)
+
 ## El BASIC
 
 Enteros de 32 bits, variables `A`-`Z`, hasta 304 líneas. Mensajes de error al estilo

@@ -1,3 +1,26 @@
+# Ruby, BASHTERM desde el escritorio y /APPS preinstalado (0654)
+
+* **RUBY** (`tools/ruby/`, `make ruby`): mruby 3.3 sobre la capa Linux de MPLAY. Tres paquetes para la tienda:
+  `MRUBY.BIN` (corre .rb, con ARGV), `IRB.BIN` (Ruby interactivo: variables entre lineas, bloques de varias
+  lineas, historial con flechas, `_`) y el **metapaquete** `RUBY.BIN` (`Contains: [mruby, irb]`).
+  En BASIC: `IRB` y `RUBY "HOLA.RB ARGS"`. El modulo **BOS** es la kapi en Ruby: `BOS.dir`, `BOS.read`,
+  `BOS.write`, `BOS.basic "CLS"`, `BOS.eval`, `BOS.poll`/`getkey`, `BOS.ram`, `BOS.drives`, `BOS.sound`... y `gets`
+  lee del teclado. En IRB las letras van como en un PC (sin Shift minusculas), al reves que en BASIC.
+* **PKG: dependencias y metapaquetes** dentro del propio .BIN (`sys/binmeta.h`, `BIN_META(...)`): `Dependences:`
+  (o `Dependencies:`) se buscan en el hub por parecido y se instalan antes; `Contains:` = metapaquete. Al subir un
+  .BIN con S, su `Description:` sale como descripcion por defecto.
+* **Paquetes comprimidos .PKG** (tar.gz, o .gz de un solo archivo): PKG los baja a `/.CACHEPKG`, los desempaqueta en
+  `/APPS` y abre su NOMBRE.BIN. El kernel vacia `/.CACHEPKG` en cada arranque (BFS y FAT). Descompresor gzip con
+  limites y CRC-32 en `sys/inflate.h`. `make pkgs` (tools/mkpkg.sh) arma un .PKG por cada .BIN de mas de 2 MB:
+  MPLAY pasa de 6.7 MB a 2.5 MB. El hub acepta .PKG y subidas de hasta 16 MB desde Linux (desde BOS siguen 2 MB).
+  `tools/hubsync.sh` sube los .BIN nuevos (y los .PKG en lugar de los .BIN grandes), borrando antes los viejos.
+* Las imagenes grandes (super, bfs) traen **todo store/ preinstalado en /APPS** (para abrirlo sin red y subirlo al
+  hub desde BOS con PKG -> S -> `HD0.1:/APPS/NOMBRE.BIN`) y los ejemplos .RB en /HOME/BOS.
+* **BASHTERM desde el escritorio**: cargaba Linux en 16-64 MB, donde viven las ventanas y el fondo del escritorio
+  (pool de fb.c); el escritorio seguia pintando encima del kernel recien cargado y la maquina se reiniciaba al
+  saltar. Ahora pide sus propios bancos con K->ram, y antes de saltar llama a `K->handoff_prep()` (kapi 17):
+  calla el sonido, apaga el DMA de los dispositivos (sonido, USB, red) y deja el PIC/PIT como la BIOS.
+
 # Ring 3, NPA y feedback de Nomura (Main-0002)
 
 * **Ring 3** (`user.c`, `docs/RING3.md`): programas ELF con su espacio de direcciones, syscalls estilo Linux, NPA = PID

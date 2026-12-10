@@ -116,6 +116,22 @@ int main(void)
         if (ecdsa_p256_verify(pub, z, 32, r, s)) fails++;
     }
 
+    printf("ECDSA P-384 (clave y firma hechas con openssl, msg \"BASIC-OS 0654 prueba de P-384\"):\n");
+    {
+        u8 pub[96], r[48], s2[48], z[48];
+        const char *m = "BASIC-OS 0654 prueba de P-384";
+        unhex("1d62dc0c0d89742724ef6002cfa3d774f78663717f33a3e7e052fa9dea2e8e884cf99d4583b7f536742116594666d5b3", pub, 48);
+        unhex("773087d6714c6a2bdf1ff56f6ef58c5d531ed9d3965856845a93053a1989a0cb2af5c278dbea80508a4009bf64fbc32b", pub + 48, 48);
+        unhex("a9e7a2729534148b38b28a0f29520125488404b59b2d5306688fcda6f25912b19c59d0c9bc754e95fce0ac82bdaec1fb", r, 48);
+        unhex("d78867baef1d391114646fecbd9eda86642414860b3139dd7d4d4860a902e61df9629850da10f61db16c8fdf735d9277", s2, 48);
+        sha384((const u8 *)m, 29, z);
+        printf("  %s  firma valida\n", ecdsa_p384_verify(pub, z, 48, r, s2) ? "ok   " : "FALLO");
+        if (!ecdsa_p384_verify(pub, z, 48, r, s2)) fails++;
+        r[47] ^= 1;
+        printf("  %s  rechaza firma alterada\n", ecdsa_p384_verify(pub, z, 48, r, s2) ? "FALLO" : "ok   ");
+        if (ecdsa_p384_verify(pub, z, 48, r, s2)) fails++;
+    }
+
     printf(fails ? "\n%d PRUEBAS FALLARON\n" : "\nTODO BIEN\n", fails);
     return fails ? 1 : 0;
 }

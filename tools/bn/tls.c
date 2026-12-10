@@ -139,8 +139,9 @@ static int send_client_hello(tls_conn *c)
     /* supported_groups: x25519 */
     b[i++]=0x00;b[i++]=0x0a; b[i++]=0x00;b[i++]=0x04; b[i++]=0x00;b[i++]=0x02; b[i++]=0x00;b[i++]=0x1d;
     /* signature_algorithms (para que el server mande certificado) */
-    b[i++]=0x00;b[i++]=0x0d; b[i++]=0x00;b[i++]=0x0a; b[i++]=0x00;b[i++]=0x08;
-    b[i++]=0x04;b[i++]=0x03; b[i++]=0x08;b[i++]=0x04; b[i++]=0x08;b[i++]=0x05; b[i++]=0x04;b[i++]=0x01;   /* ecdsa_p256_sha256, rsa_pss_sha256, rsa_pss_sha384, rsa_pkcs1_sha256 */
+    b[i++]=0x00;b[i++]=0x0d; b[i++]=0x00;b[i++]=0x0c; b[i++]=0x00;b[i++]=0x0a;
+    b[i++]=0x04;b[i++]=0x03; b[i++]=0x05;b[i++]=0x03; b[i++]=0x08;b[i++]=0x04; b[i++]=0x08;b[i++]=0x05; b[i++]=0x04;b[i++]=0x01;
+    /* ecdsa_p256_sha256, ecdsa_p384_sha384, rsa_pss_sha256, rsa_pss_sha384, rsa_pkcs1_sha256 */
     /* key_share: x25519 + nuestra clave publica */
     x25519_base(c->pub, c->priv);
     b[i++]=0x00;b[i++]=0x33; b[i++]=0x00;b[i++]=0x26; b[i++]=0x00;b[i++]=0x24;
@@ -247,7 +248,7 @@ static int next_hs_msg(tls_conn *c, u8 **msg, int *len)
 }
 
 /* ---- verificación del certificado (3c) ---- */
-static int der_rs(const u8 *sig, int sl, u8 r[32], u8 s[32])
+static int der_rs(const u8 *sig, int sl, u8 *r, u8 *s, int nb)
 {
     int rl, sll, i, p = 0;
     if (sl < 8 || sig[0] != 0x30) return -1;
@@ -256,21 +257,28 @@ static int der_rs(const u8 *sig, int sl, u8 r[32], u8 s[32])
     rl = sig[p + 1];
     const u8 *rp = sig + p + 2;
     p = p + 2 + rl; if (sig[p] != 0x02) return -1; sll = sig[p + 1]; const u8 *sp = sig + p + 2;
-    while (rl > 32 && *rp == 0) { rp++; rl--; } while (sll > 32 && *sp == 0) { sp++; sll--; }
-    if (rl > 32 || sll > 32) return -1;
-    for (i = 0; i < 32; i++) r[i] = s[i] = 0;
-    for (i = 0; i < rl; i++) r[32 - rl + i] = rp[i];
-    for (i = 0; i < sll; i++) s[32 - sll + i] = sp[i];
+    while (rl > nb && *rp == 0) { rp++; rl--; } while (sll > nb && *sp == 0) { sp++; sll--; }
+    if (rl > nb || sll > nb) return -1;
+    for (i = 0; i < nb; i++) r[i] = s[i] = 0;
+    for (i = 0; i < rl; i++) r[nb - rl + i] = rp[i];
+    for (i = 0; i < sll; i++) s[nb - sll + i] = sp[i];
     return 0;
 }
 /* 1 = firma válida, 0 = INVÁLIDA, -1 = esquema/clave no soportados (no se puede juzgar) */
 static int verify_with(const cert *k, int scheme, const u8 *sig, int sl, const u8 *hash, int hl)
 {
     if (k->unsupported) return -1;
-    if (scheme == 0x0403) { u8 r[32], s[32]; if (k->key_rsa) return -1; if (der_rs(sig, sl, r, s)) return 0; return ecdsa_p256_verify(k->ec, hash, hl, r, s); }
+    if (scheme == 0x0403 || scheme == 0x0503) {      /* ecdsa_secp256r1_sha256 / ecdsa_secp384r1_sha384 */
+        u8 r[48], s[48];
+        int nb = scheme == 0x0503 ? 48 : 32;
+        if (k->key_rsa || k->key_curve != nb * 8) return -1;   /* el esquema y la curva de la clave no cuadran */
+        if (der_rs(sig, sl, r, s, nb)) return 0;
+        return nb == 48 ? ecdsa_p384_verify(k->ec, hash, hl, r, s)
+                        : ecdsa_p256_verify(k->ec, hash, hl, r, s);
+    }
     if (scheme == 0x0804 || scheme == 0x0805) { if (!k->key_rsa) return -1; return rsa_pss_verify(k->n, k->nlen, k->e, k->elen, sig, sl, hash, hl); }
     if (scheme == 0x0401) { if (!k->key_rsa) return -1; return rsa_pkcs1_verify(k->n, k->nlen, k->e, k->elen, sig, sl, hash, hl); }
-    return -1;                                       /* ed25519, ECDSA P-384 (0503), etc.: no soportado */
+    return -1;                                       /* ed25519, P-521, etc.: no soportado */
 }
 /* describe en el log el tipo de clave y el algoritmo de firma de un cert (para diagnóstico) */
 static void log_cert(tls_conn *c, const char *tag, const cert *x)
@@ -278,8 +286,9 @@ static void log_cert(tls_conn *c, const char *tag, const cert *x)
     if (!c->log) return;
     log_(c, tag);
     if (x->key_rsa) log_(c, " clave=RSA");
-    else if (x->unsupported) log_(c, " clave=EC-no-P256(P-384?)");
-    else log_(c, " clave=EC-P256");
+    else if (x->key_curve == 384) log_(c, " clave=EC-P384");
+    else if (x->key_curve == 256) log_(c, " clave=EC-P256");
+    else log_(c, " clave=EC-no-soportada(P-521?)");
     if (x->sig_alg == SIG_ECDSA)
         log_(c, x->sig_hash == 32 ? " firma=ECDSA-SHA256" : x->sig_hash == 48 ? " firma=ECDSA-SHA384" : " firma=ECDSA-SHA512");
     else if (x->sig_alg == SIG_RSA_PKCS1) log_(c, " firma=RSA-PKCS1");
@@ -289,7 +298,7 @@ static void log_cert(tls_conn *c, const char *tag, const cert *x)
 }
 
 /* ¿el chain[m-1] encadena a una raíz de confianza?
-   1 = sí (firma de la raíz verificada), 0 = ninguna raíz coincide, -1 = coincide por nombre pero no puedo verificar (p.ej. raíz P-384) */
+   1 = sí (firma de la raíz verificada), 0 = ninguna raíz coincide, -1 = coincide por nombre pero no puedo verificar */
 static int anchored(tls_conn *c, const cert *top)
 {
     const u8 *p = c->roots; int left = c->roots_len, unsup = 0;
@@ -302,7 +311,7 @@ static int anchored(tls_conn *c, const cert *top)
             if (top->issuer_len == R.subject_len && !diff(top->issuer, R.subject, R.subject_len)) {
                 int v = x509_check_sig(top, &R);
                 if (v == 1) return 1;                 /* raíz encontrada y firma buena */
-                if (v < 0) unsup = 1;                 /* raíz encontrada pero algoritmo no soportado (R4 = P-384) */
+                if (v < 0) unsup = 1;                 /* raíz encontrada pero algoritmo no soportado (P-521, Ed25519) */
                 /* v == 0: mismo nombre pero firma mala; podría ser otra raíz homónima, sigo buscando */
             }
         } }
@@ -361,7 +370,7 @@ static int tls_verify(tls_conn *c)
     if (c->roots) {
         int a = anchored(c, &chain[m - 1]);
         if (a == 0) { log_(c, "TLS: no encadena a ninguna raiz de confianza\n"); unsup = 1; }   /* no es "malicioso": puede faltar la raíz o ser P-384 */
-        else if (a < 0) { log_(c, "TLS: la raiz existe pero es de un algoritmo que no soporto (GTS Root R4 = P-384)\n"); unsup = 1; }
+        else if (a < 0) { log_(c, "TLS: la raiz existe pero es de un algoritmo que no soporto (P-521 o Ed25519)\n"); unsup = 1; }
     }
     /* 4) nombre del host: esto SÍ lo puedo comprobar siempre y un fallo es sospechoso */
     if (!x509_match_host(&chain[0], c->host)) { log_(c, "TLS: el certificado no es para este host\n"); invalid = 1; }
@@ -414,7 +423,8 @@ int tls_connect(tls_conn *c, void *io, tls_send_fn snd, tls_recv_fn rcv, const c
      * (ECDSA/RSA) es cara — no tiene sentido pagarla para tirarla.
      *   0 = verificado   -> todo bien
      *   1 = INVALIDO      -> cert malo/suplantación: cancelo (fatal)
-     *   2 = no verificable (algoritmo no soportado, p.ej. GTS Root R4 P-384) -> sigo CIFRADO pero sin autenticar, con aviso */
+     *   2 = no verificable (no encadena a ninguna raiz, o algoritmo que no soporto: P-521, Ed25519,
+     *       o un cert firmado con SHA-1) -> sigo CIFRADO pero sin autenticar, con aviso */
     if (c->roots) {
         int v = tls_verify(c);
         if (v == 1) { log_(c, "TLS: el certificado no es de fiar (invalido), cancelo\n"); return -2; }

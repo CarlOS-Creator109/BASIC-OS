@@ -344,51 +344,72 @@ void sha384(const u8 *p, u64 n, u8 out[48])
     sha512_run(&c, p, n, out, 48);
 }
 
-/* ================================================================= bignum 256 + P-256 ============ */
-/* enteros de 256 bits en 4 limbs de 64 (poco significativo primero) */
-typedef struct { u64 v[4]; } bn;
+/* ========================================================= bignum 384 + curvas P-256 y P-384 ========
+ * Un solo juego de rutinas para las dos curvas NIST que salen en los certificados de verdad: P-256
+ * (casi todas las hojas y las intermedias) y P-384 (las raices modernas, como GTS Root R4, la que hacia
+ * que BN se quedara en "cifrado pero sin verificar").
+ *
+ * Los enteros son 6 limbs de 64 bits (384) y BNN dice cuantos estan en uso de verdad: 4 para P-256,
+ * 6 para P-384. Asi P-256 sigue costando lo mismo que antes en vez de arrastrar dos limbs de ceros en
+ * cada multiplicacion. BNN y FP (el primo del cuerpo) se ponen al entrar al verify y no se vuelven a
+ * tocar: BN atiende una peticion a la vez, no hay dos cadenas verificandose al mismo tiempo. */
+#define BNMAX 6
+typedef struct { u64 v[BNMAX]; } bn;
+static int BNN = 4;                                  /* limbs en uso (4 = 256 bits, 6 = 384) */
+
 static const bn P256P = { { 0xFFFFFFFFFFFFFFFFULL, 0x00000000FFFFFFFFULL, 0x0000000000000000ULL, 0xFFFFFFFF00000001ULL } };
 static const bn P256N = { { 0xF3B9CAC2FC632551ULL, 0xBCE6FAADA7179E84ULL, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFF00000000ULL } };
 static const bn P256GX = { { 0xF4A13945D898C296ULL, 0x77037D812DEB33A0ULL, 0xF8BCE6E563A440F2ULL, 0x6B17D1F2E12C4247ULL } };
 static const bn P256GY = { { 0xCBB6406837BF51F5ULL, 0x2BCE33576B315eceULL, 0x8EE7EB4A7C0F9E16ULL, 0x4FE342E2FE1A7F9BULL } };
 
-static int bn_iszero(const bn *a) { return !(a->v[0]|a->v[1]|a->v[2]|a->v[3]); }
-static int bn_cmp(const bn *a, const bn *b) { int i; for (i=3;i>=0;i--){ if(a->v[i]<b->v[i])return -1; if(a->v[i]>b->v[i])return 1; } return 0; }
-static int bn_add(bn *r, const bn *a, const bn *b) { unsigned __int128 c=0; int i; for(i=0;i<4;i++){ c += (unsigned __int128)a->v[i]+b->v[i]; r->v[i]=(u64)c; c>>=64; } return (int)c; }
-static int bn_sub(bn *r, const bn *a, const bn *b) { unsigned __int128 br=0; int i; for(i=0;i<4;i++){ unsigned __int128 t=(unsigned __int128)a->v[i]-b->v[i]-br; r->v[i]=(u64)t; br=(t>>64)&1; } return (int)br; }
-static void bn_set(bn *r, const bn *a) { r->v[0]=a->v[0];r->v[1]=a->v[1];r->v[2]=a->v[2];r->v[3]=a->v[3]; }
-static void bn_zero(bn *r) { r->v[0]=r->v[1]=r->v[2]=r->v[3]=0; }
+/* P-384 (secp384r1): p = 2^384 - 2^128 - 2^96 + 2^32 - 1, y la misma a = -3 que P-256,
+ * asi que el doblado jacobiano de abajo vale igual para las dos. */
+static const bn P384P = { { 0x00000000FFFFFFFFULL, 0xFFFFFFFF00000000ULL, 0xFFFFFFFFFFFFFFFEULL,
+                            0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL } };
+static const bn P384N = { { 0xECEC196ACCC52973ULL, 0x581A0DB248B0A77AULL, 0xC7634D81F4372DDFULL,
+                            0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL } };
+static const bn P384GX = { { 0x3A545E3872760AB7ULL, 0x5502F25DBF55296CULL, 0x59F741E082542A38ULL,
+                             0x6E1D3B628BA79B98ULL, 0x8EB1C71EF320AD74ULL, 0xAA87CA22BE8B0537ULL } };
+static const bn P384GY = { { 0x7A431D7C90EA0E5FULL, 0x0A60B1CE1D7E819DULL, 0xE9DA3113B5F0B8C0ULL,
+                             0xF8F41DBD289A147CULL, 0x5D9E98BF9292DC29ULL, 0x3617DE4A96262C6FULL } };
+
+static int bn_iszero(const bn *a) { int i; u64 o = 0; for (i=0;i<BNN;i++) o |= a->v[i]; return !o; }
+static int bn_cmp(const bn *a, const bn *b) { int i; for (i=BNN-1;i>=0;i--){ if(a->v[i]<b->v[i])return -1; if(a->v[i]>b->v[i])return 1; } return 0; }
+static int bn_add(bn *r, const bn *a, const bn *b) { unsigned __int128 c=0; int i; for(i=0;i<BNN;i++){ c += (unsigned __int128)a->v[i]+b->v[i]; r->v[i]=(u64)c; c>>=64; } return (int)c; }
+static int bn_sub(bn *r, const bn *a, const bn *b) { unsigned __int128 br=0; int i; for(i=0;i<BNN;i++){ unsigned __int128 t=(unsigned __int128)a->v[i]-b->v[i]-br; r->v[i]=(u64)t; br=(t>>64)&1; } return (int)br; }
+static void bn_set(bn *r, const bn *a) { int i; for(i=0;i<BNMAX;i++) r->v[i]=a->v[i]; }
+static void bn_zero(bn *r) { int i; for(i=0;i<BNMAX;i++) r->v[i]=0; }
 static int bn_bit(const bn *a, int i) { return (int)((a->v[i>>6] >> (i&63)) & 1); }
-/* r = a mod m  (a tiene 512 bits en lo[4]+hi[4]); division larga bit a bit */
 static void bn_addmod(bn *r, const bn *a, const bn *b, const bn *m) { bn t; int c = bn_add(&t,a,b); if (c || bn_cmp(&t,m)>=0) bn_sub(&t,&t,m); bn_set(r,&t); }
 static void bn_submod(bn *r, const bn *a, const bn *b, const bn *m) { bn t; int br = bn_sub(&t,a,b); if (br) bn_add(&t,&t,m); bn_set(r,&t); }
-/* multiplicacion 256x256 -> 512, luego reduccion mod m por resta desplazada */
+/* multiplicacion escolar a doble ancho y luego reduccion mod m por resta desplazada, bit a bit desde arriba */
 static void bn_mulmod(bn *r, const bn *a, const bn *b, const bn *m)
 {
-    u64 prod[8]; int i,j; for(i=0;i<8;i++) prod[i]=0;
-    for (i=0;i<4;i++){ unsigned __int128 c=0; for(j=0;j<4;j++){ unsigned __int128 t=(unsigned __int128)a->v[i]*b->v[j]+prod[i+j]+c; prod[i+j]=(u64)t; c=t>>64; } prod[i+4]+=(u64)c; }
-    /* reducir: res de 512 bits mod m (256), bit a bit desde el mas alto */
-    { bn res; bn_zero(&res); int k;
-      for (k=511;k>=0;k--){
-          /* res = res*2 + bit k de prod */
-          u64 carry = (res.v[3]>>63)&1;
-          res.v[3]=(res.v[3]<<1)|(res.v[2]>>63); res.v[2]=(res.v[2]<<1)|(res.v[1]>>63); res.v[1]=(res.v[1]<<1)|(res.v[0]>>63); res.v[0]=(res.v[0]<<1)|((prod[k>>6]>>(k&63))&1);
-          if (carry || bn_cmp(&res,m)>=0) bn_sub(&res,&res,m);
-      }
-      bn_set(r,&res);
+    u64 prod[2*BNMAX]; bn res; int i,j,k,t;
+    for (i=0;i<2*BNN;i++) prod[i]=0;
+    for (i=0;i<BNN;i++){ unsigned __int128 c=0; for(j=0;j<BNN;j++){ unsigned __int128 p=(unsigned __int128)a->v[i]*b->v[j]+prod[i+j]+c; prod[i+j]=(u64)p; c=p>>64; } prod[i+BNN]+=(u64)c; }
+    bn_zero(&res);
+    for (k=BNN*128-1;k>=0;k--){
+        u64 carry = (res.v[BNN-1]>>63)&1;                        /* lo que se sale por arriba */
+        for (t=BNN-1;t>0;t--) res.v[t]=(res.v[t]<<1)|(res.v[t-1]>>63);
+        res.v[0]=(res.v[0]<<1)|((prod[k>>6]>>(k&63))&1);         /* res = res*2 + bit k */
+        if (carry || bn_cmp(&res,m)>=0) bn_sub(&res,&res,m);
     }
+    bn_set(r,&res);
 }
-static void bn_modexp(bn *r, const bn *base, const bn *exp, const bn *m) { bn res, b; bn_zero(&res); res.v[0]=1; bn_set(&b,base); int i; for(i=0;i<256;i++){ if(bn_bit(exp,i)) bn_mulmod(&res,&res,&b,m); bn_mulmod(&b,&b,&b,m); } bn_set(r,&res); }
+static void bn_modexp(bn *r, const bn *base, const bn *exp, const bn *m) { bn res, b; int i; bn_zero(&res); res.v[0]=1; bn_set(&b,base); for(i=0;i<BNN*64;i++){ if(bn_bit(exp,i)) bn_mulmod(&res,&res,&b,m); bn_mulmod(&b,&b,&b,m); } bn_set(r,&res); }
 static void bn_inv(bn *r, const bn *a, const bn *m) { bn e, two; bn_zero(&two); two.v[0]=2; bn_sub(&e,m,&two); bn_modexp(r,a,&e,m); }   /* a^(m-2) */
+/* lee BNN*8 bytes en big-endian (32 para P-256, 48 para P-384) */
+static void bn_frombe(bn *r, const u8 *p) { int i,k; bn_zero(r); for (i=0;i<BNN;i++){ u64 w=0; for(k=0;k<8;k++) w=w<<8|p[i*8+k]; r->v[BNN-1-i]=w; } }
 
-/* punto en afin; inf=1 => infinito */
 /* punto en coordenadas Jacobianas: (X,Y,Z) = afin (X/Z^2, Y/Z^3). Z=0 => infinito.
  * Hace suma y doblado SIN inversiones (solo una inversion al final), ~100x mas rapido que afin. */
 typedef struct { bn X, Y, Z; } jpt;
-static void fsq(bn *r, const bn *a) { bn_mulmod(r, a, a, &P256P); }
-static void fmul(bn *r, const bn *a, const bn *b) { bn_mulmod(r, a, b, &P256P); }
-static void fadd(bn *r, const bn *a, const bn *b) { bn_addmod(r, a, b, &P256P); }
-static void fsub(bn *r, const bn *a, const bn *b) { bn_submod(r, a, b, &P256P); }
+static const bn *FP = &P256P;                        /* el primo del cuerpo de la curva en uso */
+static void fsq(bn *r, const bn *a) { bn_mulmod(r, a, a, FP); }
+static void fmul(bn *r, const bn *a, const bn *b) { bn_mulmod(r, a, b, FP); }
+static void fadd(bn *r, const bn *a, const bn *b) { bn_addmod(r, a, b, FP); }
+static void fsub(bn *r, const bn *a, const bn *b) { bn_submod(r, a, b, FP); }
 static void j_dbl(jpt *r, const jpt *p)
 {
     bn delta, gamma, beta, alpha, t, u, X3, Y3, Z3;
@@ -432,30 +453,51 @@ static void j_mul(jpt *r, const bn *k, const bn *px, const bn *py)       /* k * 
     jpt acc, P; int i;
     bn_zero(&acc.X); bn_zero(&acc.Y); bn_zero(&acc.Z);                    /* infinito */
     bn_set(&P.X, px); bn_set(&P.Y, py); bn_zero(&P.Z); P.Z.v[0] = 1;
-    for (i = 255; i >= 0; i--) { jpt t; j_dbl(&t, &acc); acc = t; if (bn_bit(k, i)) { j_add(&t, &acc, &P); acc = t; } }
+    for (i = BNN*64 - 1; i >= 0; i--) { jpt t; j_dbl(&t, &acc); acc = t; if (bn_bit(k, i)) { j_add(&t, &acc, &P); acc = t; } }
     *r = acc;
 }
-static void bn_frombe(bn *r, const u8 *p) { int i; for (i=0;i<4;i++){ u64 w=0,k; for(k=0;k<8;k++) w=w<<8|p[i*8+k]; r->v[3-i]=w; } }
 
-int ecdsa_p256_verify(const u8 pub[64], const u8 *hash, int hlen, const u8 r[32], const u8 s[32])
+typedef struct { int nl; const bn *p, *n, *gx, *gy; } curva;
+static const curva CURVA_P256 = { 4, &P256P, &P256N, &P256GX, &P256GY };
+static const curva CURVA_P384 = { 6, &P384P, &P384N, &P384GX, &P384GY };
+
+/* ECDSA: 1 = firma valida, 0 = no. pub = X||Y (nb bytes cada uno), r y s de nb bytes. */
+static int ecdsa_verify(const curva *cv, const u8 *pub, const u8 *hash, int hlen, const u8 *r, const u8 *s)
 {
     bn rr, ss, z, w, u1, u2, zinv, z2, x; jpt A, B, R;
+    int nb = cv->nl * 8;
+    BNN = cv->nl; FP = cv->p;
     bn_frombe(&rr, r); bn_frombe(&ss, s);
-    if (bn_iszero(&rr) || bn_iszero(&ss) || bn_cmp(&rr,&P256N)>=0 || bn_cmp(&ss,&P256N)>=0) return 0;
-    { u8 zb[32]; int i, n = hlen < 32 ? hlen : 32; for (i=0;i<32;i++) zb[i]=0; for (i=0;i<n;i++) zb[i]=hash[i]; bn_frombe(&z, zb); }
-    bn_inv(&w, &ss, &P256N);                        /* w = s^-1 mod n */
-    bn_mulmod(&u1, &z, &w, &P256N);
-    bn_mulmod(&u2, &rr, &w, &P256N);
-    { bn qx, qy; bn_frombe(&qx, pub); bn_frombe(&qy, pub + 32);
-      j_mul(&A, &u1, &P256GX, &P256GY);             /* u1*G */
+    if (bn_iszero(&rr) || bn_iszero(&ss) || bn_cmp(&rr,cv->n)>=0 || bn_cmp(&ss,cv->n)>=0) return 0;
+    /* z = los nb bytes de mas peso del resumen. Si el resumen es MAS CORTO que el orden (SHA-256 con
+     * P-384, que pasa de verdad), vale entero y va alineado a la derecha: es un numero, no un relleno. */
+    { u8 zb[48]; int i;
+      for (i=0;i<nb;i++) zb[i]=0;
+      if (hlen >= nb) { for (i=0;i<nb;i++) zb[i]=hash[i]; }
+      else            { for (i=0;i<hlen;i++) zb[nb-hlen+i]=hash[i]; }
+      bn_frombe(&z, zb); }
+    bn_inv(&w, &ss, cv->n);                         /* w = s^-1 mod n */
+    bn_mulmod(&u1, &z, &w, cv->n);
+    bn_mulmod(&u2, &rr, &w, cv->n);
+    { bn qx, qy; bn_frombe(&qx, pub); bn_frombe(&qy, pub + nb);
+      j_mul(&A, &u1, cv->gx, cv->gy);               /* u1*G */
       j_mul(&B, &u2, &qx, &qy); }                   /* u2*Q */
     j_add(&R, &A, &B);
     if (bn_iszero(&R.Z)) return 0;
-    bn_inv(&zinv, &R.Z, &P256P);                    /* la unica inversion de todo el verify */
+    bn_inv(&zinv, &R.Z, cv->p);                     /* la unica inversion de todo el verify */
     fsq(&z2, &zinv);
     fmul(&x, &R.X, &z2);                            /* x afin = X / Z^2 */
-    if (bn_cmp(&x,&P256N) >= 0) bn_sub(&x,&x,&P256N);
+    if (bn_cmp(&x,cv->n) >= 0) bn_sub(&x,&x,cv->n);
     return bn_cmp(&x,&rr) == 0 ? 1 : 0;
+}
+
+int ecdsa_p256_verify(const u8 pub[64], const u8 *hash, int hlen, const u8 r[32], const u8 s[32])
+{
+    return ecdsa_verify(&CURVA_P256, pub, hash, hlen, r, s);
+}
+int ecdsa_p384_verify(const u8 pub[96], const u8 *hash, int hlen, const u8 r[48], const u8 s[48])
+{
+    return ecdsa_verify(&CURVA_P384, pub, hash, hlen, r, s);
 }
 
 /* ================================================================= RSA (verificar firma) ============ */

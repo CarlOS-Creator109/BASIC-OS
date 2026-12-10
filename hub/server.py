@@ -58,16 +58,17 @@ Rutas (con varias tiendas, delante va /NOMBRE: /liberty/list, /liberty/get/X, PO
                 la memoria de BASIC-OS) o por la web de GitHub (hasta 25 MB).
   /             pagina de estado de todas las tiendas      /health   "ok"
 
-Un paquete es  <GH_PATH>/NOMBRE.BIN  o  NOMBRE.BAS  (nombre 8.3, el SO solo lee nombres cortos) y, opcionalmente,
+Un paquete es  <GH_PATH>/NOMBRE.BIN, NOMBRE.BAS o NOMBRE.PKG (comprimido: tar.gz)  (nombre 8.3, el SO solo lee nombres cortos) y, opcionalmente,
 <GH_PATH>/NOMBRE.TXT cuya primera linea es la descripcion.
 """
 import base64, collections, textwrap, hashlib, hmac, json, os, re, ssl, sys, threading, time, unicodedata, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-NAME_RE = re.compile(r"^[A-Za-z0-9_~-]{1,8}\.(BIN|BAS)$", re.I)
+NAME_RE = re.compile(r"^[A-Za-z0-9_~-]{1,8}\.(BIN|BAS|PKG)$", re.I)
 VIDEO_RE = re.compile(r"^[A-Za-z0-9_~-]{1,8}\.(BVC|MP4)$", re.I)
 VIDEO_MAX = 32 * 1024 * 1024           # BASIC-OS baja el video a 0x9000000 y tiene hasta 0xB000000
-POST_MAX = 2 * 1024 * 1024             # lo que puede mandar BASIC-OS (bospost copia al heap de iPXE de 4 MB)
+POST_MAX = 16 * 1024 * 1024            # subida maxima. Desde BASIC-OS PKG no pasa de 2 MB (bospost copia al heap de iPXE
+                                       # de 4 MB); desde Linux (tools/hubsync.sh, hubadmin) se puede mas: MPLAY.PKG son 2.6 MB
 MAX_BYTES = 16 * 1024 * 1024           # el SO reserva 32 MB para un programa de la tienda
 CFG = {
     "repo": os.environ.get("GH_REPO", ""),
@@ -937,10 +938,13 @@ class H(BaseHTTPRequestHandler):
             print("subida rechazada (clave) de", self.address_string(), flush=True)
             return self.send(403, "ERROR clave equivocada\n")
         if not NAME_RE.match(name):
-            return self.send(400, "ERROR el nombre debe ser 8.3 terminado en .BIN o .BAS\n")
+            return self.send(400, "ERROR el nombre debe ser 8.3 terminado en .BIN, .BAS o .PKG\n")
         if not data:
             return self.send(400, "ERROR paquete vacio\n")
-        if name.endswith(".BIN"):
+        if name.endswith(".PKG"):
+            if len(data) < 18 or data[:3] != b"\x1f\x8b\x08":
+                return self.send(400, "ERROR un .PKG debe ser un tar.gz (o un .gz)\n")
+        elif name.endswith(".BIN"):
             magic, end, entry, base = (int.from_bytes(data[i:i + 4], "little") for i in (0, 4, 8, 12))
             if len(data) < 16 or magic != 0x4D424350 or base != 0x9000000:
                 return self.send(400, "ERROR un .BIN debe ser un modulo PCBM enlazado a 0x9000000\n")
@@ -972,7 +976,7 @@ class H(BaseHTTPRequestHandler):
             print("borrado rechazado (clave) de", self.address_string(), flush=True)
             return self.send(403, "ERROR clave equivocada\n")
         if not NAME_RE.match(name):
-            return self.send(400, "ERROR el nombre debe ser 8.3 terminado en .BIN o .BAS\n")
+            return self.send(400, "ERROR el nombre debe ser 8.3 terminado en .BIN, .BAS o .PKG\n")
         try:
             where = store_delete(st, name)
         except Exception as e:                                     # noqa: BLE001

@@ -15,6 +15,10 @@
 
 [bits 16]
 [org 0x7C00]
+
+; Cuanto espera el menu antes de arrancar solo, en ticks de la BIOS (18,2 por segundo).
+; 36 = 2 s, 91 = 5 s. Si lo cambias, cambia tambien el texto de msg_title mas abajo.
+MENU_TICKS equ 36
 STAGE   equ 0x1000
 NSTAGE  equ 15
 
@@ -77,7 +81,7 @@ stage:
     mov si, msg_title
     call puts
     mov byte [choice], 1
-    ; esperar 5 segundos (91 ticks) una tecla
+    ; esperar MENU_TICKS una tecla (18,2 ticks por segundo)
     mov ax, [0x46C]
     mov [t0], ax
 .wait:
@@ -86,7 +90,7 @@ stage:
     jnz .key
     mov ax, [0x46C]
     sub ax, [t0]
-    cmp ax, 91
+    cmp ax, MENU_TICKS
     jb .wait
     jmp .go
 .key:
@@ -190,7 +194,7 @@ msg_title:
     db "  1) PC BASIC 64 bits  (DOOM, video, Linux/BashTerm, red)", 13, 10
     db "  2) PC BASIC 32 bits  (para CPUs viejos y v86)", 13, 10, 13, 10
     db "  Los dos ven la misma particion BASICOS (HD0.1:).", 13, 10, 13, 10
-    db "  Elige 1 o 2 (en 5 segundos arranca el 1)... ", 0
+    db "  Elige 1 o 2 (en 2 segundos arranca el 1)... ", 0
 msg_boot: db 13, 10, "  Arrancando...", 13, 10, 0
 msg_err2: db 13, 10, "  SUPER: no pude leer el sistema elegido", 0
 

@@ -38,6 +38,27 @@ void pci_write32(int bus, int dev, int fn, int off, u32 v)
 
 static void scan(void);
 
+/* BASHTERM: antes de darle la maquina a otro sistema, que ningun dispositivo siga escribiendo en la RAM por su
+ * cuenta (DMA). Se apaga el bit "bus master" de todo menos la pantalla (clase 3) y los puentes (clase 6): el
+ * sonido, el USB y la red de BOS dejan de tocar la memoria y Linux los vuelve a encender con sus drivers. */
+int pci_stop_dma(void)
+{
+    int i, n = 0;
+    if (ndev < 0)
+        scan();
+    for (i = 0; i < ndev; i++) {
+        u32 c;
+        if (devs[i].class == 0x03 || devs[i].class == 0x06)
+            continue;
+        c = pci_read32(devs[i].bus, devs[i].dev, devs[i].fn, 0x04);
+        if (c & 0x4) {
+            pci_write32(devs[i].bus, devs[i].dev, devs[i].fn, 0x04, (c & 0xFFFF) & ~0x4u);
+            n++;
+        }
+    }
+    return n;
+}
+
 /* n-esimo dispositivo con esa clase/subclase/prog-if (prog = -1: cualquiera). 1 = encontrado */
 int pci_find(int class, int sub, int prog, int nth, int *bus, int *dev, int *fn)
 {

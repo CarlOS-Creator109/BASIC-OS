@@ -39,14 +39,42 @@ void *memcpy(void *dst, const void *src, unsigned long n);
 
 static const struct kapi *K;
 
-#define HEAP_BASE  0x4200000u
+/* ---- la memoria grande de Doom: prestada, no clavada ----
+ * Hasta la 0654 esto eran direcciones fijas: heap en 0x4200000, el WAD en 0x5400000 y la copia de la
+ * pantalla detras, o sea de 0x4200000 a 0x7400000 largos. El problema no era el espacio, era la vecindad:
+ * BN.BIN se carga en 0x4000000 (justo debajo) y COSMOS en 0x7000000 (justo encima), asi que Doom solo podia
+ * existir si no habia nadie mas. Con Doom a pantalla completa eso colaba; en una ventana del escritorio, con
+ * la red viva al lado, no.
+ * Ahora se le piden bancos al kernel (K->ram, 32 MB cada uno) y Doom se apunta donde le toquen. La copia de
+ * la pantalla solo se pide a pantalla completa: en una ventana no hay pantalla que devolver. */
 #define HEAP_SIZE  0x1100000u           /* 17 MB */
-#define META_ADDR  0x5300000u
-#define WAD_BASE   0x5400000u
+#define META_SIZE  0x1000u
 #define WAD_MAX    0x1000000u           /* 16 MB (DOOM2.WAD pesa 14.6 MB) */
-#define MEM_END    (WAD_BASE + WAD_MAX)
-#define SAVE_BASE  MEM_END              /* copia de la pantalla de antes de Doom, para devolverla intacta al salir */
-#define SAVE_MAX   0x2000000u           /* 32 MB: pantallas de hasta ~3840x2160 */
+#define BANCO      0x2000000ull         /* lo que presta K->ram de una vez */
+
+static u8 *HEAP, *METAP, *WADP, *SAVEP;
+static unsigned long long bk_main, bk_save;
+static u32 save_cap;
+
+/* pide de una vez heap + meta + WAD. 0 = no hubo manera */
+static int mem_pedir(void)
+{
+    unsigned long long n = (HEAP_SIZE + META_SIZE + WAD_MAX + BANCO - 1) / BANCO;
+    if (bk_main)
+        return 1;
+    bk_main = K->ram(RAM_ALLOC, 0, (unsigned)n, "DOOM");
+    if (!bk_main)
+        return 0;
+    HEAP  = (u8 *)(unsigned long)bk_main;
+    METAP = HEAP + HEAP_SIZE;
+    WADP  = METAP + META_SIZE;
+    return 1;
+}
+static void mem_soltar(void)
+{
+    if (bk_save) { K->ram(RAM_FREE, bk_save, 0, 0); bk_save = 0; SAVEP = 0; save_cap = 0; }
+    if (bk_main) { K->ram(RAM_FREE, bk_main, 0, 0); bk_main = 0; HEAP = METAP = WADP = 0; }
+}
 
 /* ---- bootinfo: lo deja stage2.asm en 0x6000 (igual que kernel.h) ---- */
 struct bootinfo {
@@ -111,18 +139,18 @@ static void d_print(const char *s)
     logbuf[loglen] = 0;
 }
 
-/* ---- memoria: un bump allocator sobre el heap fijo ---- */
-static u32 heap_ptr;
+/* ---- memoria: un bump allocator sobre el heap prestado ---- */
+static u32 heap_ptr;                    /* desplazamiento dentro de HEAP, no una direccion */
 
 static void *d_malloc(int size)
 {
     u32 n = ((u32)size + 15u) & ~15u;
     void *p;
-    if (size <= 0 || heap_ptr + n > HEAP_BASE + HEAP_SIZE) {
+    if (size <= 0 || !HEAP || heap_ptr + n > HEAP_SIZE) {
         d_print("DOOM: sin memoria en el heap\n");
         return 0;
     }
-    p = (void *)(unsigned long)heap_ptr;
+    p = HEAP + heap_ptr;
     heap_ptr += n;
     return p;
 }
@@ -136,7 +164,7 @@ struct meta {
     u32 sum;                        /* suma de comprobacion de la cabeza y la cola */
     char name[16];                  /* "DOOM1.WAD", "DOOM.WAD"... */
 };
-#define META ((struct meta *)META_ADDR)
+#define META ((struct meta *)METAP)
 #define META_MAGIC 0x44415744u
 
 static struct { const u8 *base; int size, pos; } wadf;
@@ -159,7 +187,7 @@ static void *d_open(const char *fn, const char *mode)
         ;
     if (*n || *t)
         return 0;
-    wadf.base = (const u8 *)(unsigned long)WAD_BASE;
+    wadf.base = WADP;
     wadf.size = (int)META->size;
     wadf.pos = 0;
     return &wadf;
@@ -304,19 +332,32 @@ static void clear_screen(void)
     fill_px(0, 0, (int)scw, (int)sch, 0);
 }
 
+/* Copia de la pantalla de antes, para devolverla intacta al salir. Se pide su propio prestamo y solo a
+ * pantalla completa: en una ventana no hay nada que guardar. */
 static void save_screen(void)
 {
+    unsigned long long n;
     save_size = pitch * sch;
-    if (save_size > SAVE_MAX)
+    n = ((unsigned long long)save_size + BANCO - 1) / BANCO;
+    if (!n)
         return;
-    memcpy((void *)(unsigned long)SAVE_BASE, (const void *)fbp, save_size);
+    if (!bk_save) {
+        bk_save = K->ram(RAM_ALLOC, 0, (unsigned)n, "DOOM-PANT");
+        if (!bk_save)
+            return;                         /* sin sitio: al salir se repinta, que no es lo mismo pero vale */
+        SAVEP = (u8 *)(unsigned long)bk_save;
+        save_cap = (u32)(n * BANCO);
+    }
+    if (save_size > save_cap)
+        return;
+    memcpy(SAVEP, (const void *)fbp, save_size);
     saved = 1;
 }
 
 static void restore_screen(void)
 {
-    if (saved)
-        memcpy((void *)fbp, (const void *)(unsigned long)SAVE_BASE, save_size);
+    if (saved && SAVEP)
+        memcpy((void *)fbp, SAVEP, save_size);
 }
 
 static void draw_text(int x, int y, const char *s, int sc, u32 color)
@@ -604,7 +645,7 @@ static u32 wad_sum(const u8 *w, u32 size)
 
 static int wad_cached(void)
 {
-    const u8 *w = (const u8 *)(unsigned long)WAD_BASE;
+    const u8 *w = WADP;
     struct meta *m = META;
     if (m->magic != META_MAGIC || !m->size || m->size > WAD_MAX || m->name[0] == 0)
         return 0;
@@ -619,7 +660,7 @@ static int load_wad(void)
     int i, j, k, n;
     unsigned total;
     struct meta *m = META;
-    const u8 *w = (const u8 *)(unsigned long)WAD_BASE;
+    const u8 *w = WADP;
 
     if (wad_cached()) {
         wadname = m->name;
@@ -635,7 +676,7 @@ static int load_wad(void)
                 spec[j + k] = wadnames[n][k];
             spec[j + k] = 0;
             total = 0;
-            k = K->read(spec, (char *)(unsigned long)WAD_BASE, (int)WAD_MAX, &total);
+            k = K->read(spec, (char *)WADP, (int)WAD_MAX, &total);
             if (k > 0 && (unsigned)k == total && total <= WAD_MAX && w[1] == 'W' && w[2] == 'A' && w[3] == 'D') {
                 for (j = 0; wadnames[n][j] && j < 15; j++)
                     m->name[j] = wadnames[n][j];
@@ -668,10 +709,8 @@ static u64 ram_end(void)
     return end;
 }
 
-static int ram_ok(void)
-{
-    return ram_end() >= (u64)MEM_END;
-}
+/* Ya no se mira "hasta donde llega la RAM": quien dice si hay sitio es mem_pedir(), que es el que pide
+ * los bancos de verdad. Se queda ram_end() porque la usa la pantalla de diagnostico. */
 
 static void delay_note(void) { K->sleep(1200); }     /* que alcance a leerse el aviso de sonido */
 
@@ -762,19 +801,19 @@ int mod_main(const struct kapi *api)
     }
     gfx_init();
     K->set_tick(0);                         /* el escritorio no debe pintar mientras Doom corre */
-    if (ram_end() >= (u64)SAVE_BASE + (u64)pitch * sch)
-        save_screen();
-    if (!ram_ok()) {
-        say("DOOM NECESITA ~100 MB DE RAM", "(en QEMU: -m 128)");
-        wait_key(4000);
-        restore_screen();
+    if (!mem_pedir()) {
+        /* El gancho del escritorio no se vuelve a armar aqui: lo hace el propio escritorio cuando este
+         * modulo devuelve (ver launch() en sys/gui.c), igual que en los demas caminos de error. */
+        K->print("DOOM: no hay bancos de RAM libres (hacen falta ~64 MB)\n");
         return 1;
     }
+    save_screen();
     say("CARGANDO DOOM...", "BUSCANDO EL WAD EN LOS DISCOS");
     if (!load_wad()) {
         say("NO ENCUENTRO EL WAD (DOOM.WAD / DOOM1.WAD)", "COPIALO A LA PARTICION FAT, JUNTO A DOOM.BIN");
         wait_key(8000);
         restore_screen();
+        mem_soltar();
         return 1;
     }
     /* el audio se arranca despues de cargar el WAD: durante lecturas largas del disco nadie rellena el anillo
@@ -787,8 +826,8 @@ int mod_main(const struct kapi *api)
     say(wadname, snd_on ? "SONIDO: TARJETA HDA/AC97 ACTIVA (PITIDO)" : "SONIDO: SIN TARJETA HDA/AC97 (MUDO)");
     delay_note();                           /* K->sleep mantiene vivo el audio: suena el pitido */
 
-    heap_ptr = HEAP_BASE;
-    memset((void *)(unsigned long)HEAP_BASE, 0, 4096);
+    heap_ptr = 0;
+    memset(HEAP, 0, 4096);
     doom_set_print(d_print);
     doom_set_malloc(d_malloc, d_free);
     doom_set_file_io(d_open, d_close, d_read, d_write, d_seek, d_tell, d_eof);
@@ -819,5 +858,6 @@ int mod_main(const struct kapi *api)
         if (K->vid(0, 0, 0, 0) >= 0)        /* sin copia: al menos repintar la consola de texto */
             K->vid(2, 0, 0, 0);
     }
+    mem_soltar();                           /* devolver los bancos: ahora son prestados */
     return ok ? 0 : 1;
 }

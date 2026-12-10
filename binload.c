@@ -18,6 +18,7 @@
 #include "fs.h"
 #include "kapi.h"
 #include "module.h"
+#include "elfmod.h"
 
 #define LINK_BASE 0x9000000u               /* donde se enlazan los .BIN */
 #define BANK      0x2000000ull             /* 32 MB */
@@ -59,6 +60,69 @@ static int relocate(u8 *dst, const struct rltail *t)
     return 0;
 }
 
+/* ---- el formato nuevo: ELF64 PIE en bancos propios ----
+ * El esquema RLOC de arriba funciona, pero necesita enlazar el programa DOS veces (a 0x9000000 y a
+ * 0x19000000), una herramienta nuestra (tools/mkreloc) y una cola que solo entiende BASIC-OS. Un ELF PIE
+ * trae sus reubicaciones de fabrica, lo produce gcc de un tiron y lo lee cualquier otra cosa.
+ *
+ * Como elf64_load necesita el archivo en un sitio y la memoria de destino en otro, el archivo se lee a unos
+ * bancos de paso; luego elf64_span dice cuanto ocupa de verdad una vez cargado (cuenta el bss, que en un
+ * programa grande es bastante mas que el archivo), se reservan los bancos definitivos, se carga ahi y los
+ * bancos de paso se devuelven antes de volver: el programa se queda solo con lo suyo.
+ * Si el programa ya esta en memoria (lo que PKG acaba de bajar), no hace falta ninguno de paso. */
+static int elf_en_bancos(const char *spec, const void *buf, unsigned total, const char *owner,
+                         unsigned long long *base, unsigned long long *size, unsigned long long *entry)
+{
+    const u8 *img;
+    u64 paso = 0, pnb = 0, a, nb;
+    unsigned long need = 0, ent = 0;
+    int n, r;
+
+    if (spec) {
+        unsigned leido = 0;
+        pnb = (total + BANK - 1) / BANK;
+        if (!pnb || pnb > 64)
+            return MODERR_TOOBIG;
+        paso = ram_api(RAM_ALLOC, 0, (unsigned)pnb, "ELF (leyendo)");
+        if (!paso)
+            return MODERR_NOMEM;
+        n = fs_read(spec, (char *)(unsigned long)paso, (int)(pnb * BANK), &leido);
+        if (n < 0 || (unsigned)n != leido) {
+            ram_api(RAM_FREE, paso, 0, 0);
+            return n < 0 ? MODERR_NOFILE : MODERR_TOOBIG;
+        }
+        total = leido;
+        img = (const u8 *)(unsigned long)paso;
+    } else
+        img = (const u8 *)buf;
+
+    if (elf64_span(img, total, &need) || !need) {
+        if (paso) ram_api(RAM_FREE, paso, 0, 0);
+        return MODERR_BADHDR;
+    }
+    nb = (need + BANK - 1) / BANK;
+    if (!nb || nb > 64) {
+        if (paso) ram_api(RAM_FREE, paso, 0, 0);
+        return MODERR_TOOBIG;
+    }
+    a = ram_api(RAM_ALLOC, 0, (unsigned)nb, owner && *owner ? owner : "PROGRAMA");
+    if (!a || a + nb * BANK > LIMIT) {              /* el mismo tope que los .BIN: codigo de 32 bits debajo de 2 GB */
+        if (a) ram_api(RAM_FREE, a, 0, 0);
+        if (paso) ram_api(RAM_FREE, paso, 0, 0);
+        return MODERR_NOMEM;
+    }
+    r = elf64_load(img, total, (void *)(unsigned long)a, (unsigned long)(nb * BANK), &ent);
+    if (paso) ram_api(RAM_FREE, paso, 0, 0);        /* el archivo ya no hace falta */
+    if (r || !ent) {
+        ram_api(RAM_FREE, a, 0, 0);
+        return MODERR_BADHDR;
+    }
+    *base = a;
+    *size = nb * BANK;
+    *entry = ent;
+    return 0;
+}
+
 /* K->binload: carga un .BIN reubicable en bancos propios (dueno = owner, p. ej. el nombre del programa).
  *   spec != 0: lo lee del disco; si no, lo copia de buf (len bytes), p. ej. lo que PKG acaba de bajar.
  * Devuelve 0 = listo (*base = donde quedo, *size = bytes prestados, *entry = mod_main),
@@ -73,20 +137,22 @@ int bin_load(const char *spec, const void *buf, unsigned len, const char *owner,
     u64 nb, a;
     u8 *dst;
     int n;
+    u8 head[16];
     if (spec) {
-        u8 head[16];
         n = fs_read(spec, (char *)head, (int)sizeof head, &total);
         if (n < 0)
             return MODERR_NOFILE;
         if (n < 16)
             return MODERR_BADHDR;
-        memcpy(&h, head, sizeof h);
     } else {
         if (!buf || len < 16)
             return MODERR_BADHDR;
-        memcpy(&h, buf, sizeof h);
+        memcpy(head, buf, sizeof head);
         total = len;
     }
+    if (is_elf(head, (int)sizeof head))             /* el formato nuevo: ELF64 PIE, sin tabla ni doble enlace */
+        return elf_en_bancos(spec, buf, total, owner, base, size, entry);
+    memcpy(&h, head, sizeof h);
     if (h.magic != 0x4D424350u || h.base != LINK_BASE || h.end < LINK_BASE + total || h.entry < LINK_BASE)
         return MODERR_BADHDR;
     need = h.end - LINK_BASE;

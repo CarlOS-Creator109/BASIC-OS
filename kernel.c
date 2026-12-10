@@ -34,6 +34,8 @@ int plat_tema(int n, char *nombre, int max)
         nombre[i] = 0;
     return vga_temas();
 }
+int  plat_eegs(void)                      { return vga_eegs(); }
+const char *plat_eegs_msg(int i)          { return vga_eegs_msg(i); }
 int  plat_bmg(int op, int a, int b, int c, const char *s) { return bmg_api(op, a, b, c, s); }
 int  plat_keydown(int code)               { return kbd_held(code); }
 
@@ -279,6 +281,31 @@ static void api_set_tick(void (*fn)(void)) { g_gui_tick = fn; }
 static void api_wm_publish(const struct wapp *a) { pub_app = a; }
 static const struct wapp *api_wm_take(void)      { const struct wapp *a = pub_app; pub_app = 0; return a; }
 
+/* wm_keys: un buzon de un solo hueco entre el programa de ventana y el escritorio.
+ *   el programa:   wm_keys(1) / wm_keys(0)   "quiero (o ya no quiero) scancodes"
+ *   el escritorio: wm_keys(-1)               lo lee y lo vacia; -1 = ese programa no dijo nada
+ * Se vacia en cada lectura para que el escritorio sepa a QUE ventana atribuirlo: lo consulta justo
+ * despues de llamar al callback de una, y si hay algo es de ella. */
+/* v17: ver kapi.h. El orden importa: primero callar el sonido (que el reloj no vuelva a llenar el anillo),
+ * luego el DMA y al final las interrupciones (irq_shutdown hace cli y deja el PIC/PIT como la BIOS). */
+static int api_handoff_prep(void)
+{
+    int n;
+    audio_stop();                           /* sin tarjeta no hace nada; el DMA de la tarjeta lo corta pci_stop_dma */
+    n = pci_stop_dma();
+    irq_shutdown();
+    return n;
+}
+
+static int wm_keys_box = -1;
+static int api_wm_keys(int on)
+{
+    int v = wm_keys_box;
+    if (on < 0) { wm_keys_box = -1; return v; }
+    wm_keys_box = on ? 1 : 0;
+    return wm_keys_box;
+}
+
 extern char net_args[];                   /* basic.c: argumento de NET */
 
 static void api_con_size(int *c, int *r)          /* kapi 12 */
@@ -302,7 +329,7 @@ const struct kapi kernel_api = {
     basic_do, basic_eval, vga_col,
     fb_overlay, ram_api, task_api, api_fsop,
     fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again,
-    bin_api, fb_cursor_shape
+    bin_api, fb_cursor_shape, api_wm_keys, api_handoff_prep
 };
 
 static int is_gui(const char *n)
@@ -911,6 +938,55 @@ void plat_lag(void)
 
 /* ---- kernel ---- */
 
+/* PKG deja los paquetes comprimidos (.PKG) en /.CACHEPKG mientras los instala (sys/pkg.c). Ya desempaquetados en
+ * /APPS no sirven para nada, asi que cada arranque vacia esa carpeta en todos los discos escribibles: da igual si
+ * la maquina se reinicio, se apago bien o se le fue la luz. */
+static char pc_nom[24][40];
+static int pc_n;
+static void pc_cb(const char *name, unsigned int size, int isdir)
+{
+    int i;
+    (void)size;
+    if (isdir || pc_n >= 24) return;
+    for (i = 0; name[i] && i < 39; i++) pc_nom[pc_n][i] = name[i];
+    pc_nom[pc_n][i] = 0;
+    pc_n++;
+}
+static void pkgcache_clean(void)
+{
+    static const char dir[] = "/.CACHEPKG";
+    int d, p, i, k, borrados = 0;
+    for (d = 0; d < blk_count(); d++) {
+        struct blk *b = blk_get(d);
+        char base[24];
+        if (!b || b->bps != 512 || b->name[0] == 'F' || b->name[0] == 'C')
+            continue;                               /* disquetes y CD: ni se escriben ni guardan la cache */
+        for (p = 1; p <= 4; p++) {
+            int j = 0, vueltas = 0, existe = 0;
+            for (i = 0; b->name[i]; i++) base[j++] = b->name[i];
+            base[j++] = '.'; base[j++] = (char)('0' + p); base[j++] = ':';
+            for (i = 0; dir[i]; i++) base[j++] = dir[i];
+            base[j] = 0;
+            do {                                    /* de 24 en 24 hasta que quede vacia */
+                pc_n = 0;
+                if (fs_dir(base, pc_cb) < 0) break;
+                existe = 1;
+                for (k = 0; k < pc_n; k++) {
+                    char sp[80];
+                    int q = 0;
+                    for (i = 0; base[i]; i++) sp[q++] = base[i];
+                    sp[q++] = '/';
+                    for (i = 0; pc_nom[k][i]; i++) sp[q++] = pc_nom[k][i];
+                    sp[q] = 0;
+                    if (!fs_remove(sp)) borrados++;
+                }
+            } while (pc_n == 24 && ++vueltas < 50);
+            if (existe) fs_remove(base);            /* y la carpeta, ya vacia */
+        }
+    }
+    (void)borrados;
+}
+
 void kmain(void)
 {
     char line[128];
@@ -942,6 +1018,7 @@ void kmain(void)
     vga_splash(45, "CARGANDO BASIC");
     g_vc_tick = vc_service;                 /* F1/F2 entre el BASIC de anillo 0 y el de anillo 3 */
     basic_init();
+    pkgcache_clean();                       /* los .PKG de la instalacion anterior ya no hacen falta */
     vga_splash(100, "LISTO");
     vga_splash_wait(SPLASH_MS);             /* una tecla la salta; el valor esta en kernel.h */
     vga_splash_end();

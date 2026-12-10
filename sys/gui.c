@@ -43,6 +43,7 @@ struct win {
     const struct wapp *app;
     struct wctx ctx;
     int term;                           /* 0 = app; 1 o 2 = consola del kernel */
+    int rawkeys;                        /* el programa pidio scancodes (K->wm_keys): juegos, emuladores */
     char line[128], last[128];
     int ln, busy, closing, cur_on;
     unsigned cur_t;
@@ -89,6 +90,7 @@ static const struct item items[] = {
     { "DOOM",        "DOOM.ICB",  "DOOM.APP",  'D' },
     { "COSMOS",      "COSMOS.ICB","COSMOS.APP",'N' },
     { "EDITOR",      "EDITOR.ICB","EDITOR.APP",'E' },
+    { "MEZCLA",      "MEZCLA.ICB","MEZCLA.APP",'M' },
 };
 #define NITEMS ((int)(sizeof items / sizeof items[0]))
 static struct icon icons[NITEMS];
@@ -611,6 +613,11 @@ static void win_damage_all(const struct win *w)
 }
 
 static void set_focus(int i);
+static void focus_raise(int i);
+static void raise_win(int i);
+static void keys_consume(int i);
+static void keys_tap_sync(void);
+static void keys_pump(void);
 
 static void win_draw(struct win *w, int foc)
 {
@@ -743,6 +750,22 @@ static void zorder_remove(int i)
     nz--;
 }
 
+/* El foco y el orden de apilado son dos cosas distintas desde la 0654: el raton da el FOCO a la ventana
+ * sobre la que esta (como en los escritorios de toda la vida de Unix), y el CLIC la trae al frente. Asi se
+ * puede escribir en una ventana de atras sin taparla, que es justo lo que se quiere con un juego o un
+ * reproductor abierto al lado. */
+static void raise_win(int i)
+{
+    if (i < 0 || !wins[i].used)
+        return;
+    if (nz > 0 && zord[nz - 1] == i)
+        return;                          /* ya estaba arriba del todo */
+    zorder_remove(i);
+    zord[nz++] = i;
+    win_damage_all(&wins[i]);
+    desk_dirty(0, 0, SW, SH);            /* las de abajo pueden quedar descubiertas */
+}
+
 static void set_focus(int i)
 {
     if (i == focus_w)
@@ -755,11 +778,16 @@ static void set_focus(int i)
     if (i >= 0) {
         struct win *w = &wins[i];
         w->ctx.focus = 1;
-        zorder_remove(i);
-        zord[nz++] = i;
         win_damage_all(w);
     }
     desk_dirty(0, SH - TBAR, SW, TBAR);
+}
+
+/* foco + al frente: lo de siempre cuando se abre una ventana o se hace clic en ella */
+static void focus_raise(int i)
+{
+    raise_win(i);
+    set_focus(i);
 }
 
 static void term_fill(struct win *w)     /* fondo del terminal: todo el interior azul */
@@ -897,8 +925,9 @@ static int win_new(int term, const struct wapp *app, const char *appname)
         }
         if (app->start)
             app->start(&w->ctx);
+        keys_consume(i);                 /* por si pidio scancodes en su start() */
     }
-    set_focus(i);
+    focus_raise(i);
     win_damage_all(w);
     return i;
 }
@@ -926,7 +955,7 @@ static void launch(const char *name)
         for (i = 0; i < MAXW; i++)
             if (wins[i].used && wins[i].term && !wins[i].busy) {
                 if (i != focus_w) {
-                    set_focus(i);
+                    focus_raise(i);
                     return;
                 }
             }
@@ -935,7 +964,7 @@ static void launch(const char *name)
     }
     i = find_app(name);
     if (i >= 0) {
-        set_focus(i);
+        focus_raise(i);
         return;
     }
     r = K->exec(name);
@@ -983,7 +1012,7 @@ static int launch_rbin(const char *spec, const char *name)
         return 0;
     for (i = 0; i < MAXW; i++)                      /* ya abierto (el doble clic llega 2 veces): al frente */
         if (wins[i].used && !wins[i].term && same_name(wins[i].appname, name)) {
-            set_focus(i);
+            focus_raise(i);
             return 1;
         }
     for (i = 0; name[i] && name[i] != '.' && i < 11; i++)
@@ -1067,7 +1096,7 @@ static void launch_bin(const char *spec)
     if (busy) {                                     /* ya hay uno abierto: si es el mismo, al frente */
         for (i = 0; i < MAXW; i++)
             if (wins[i].used && wins[i].app == BW_PUB) {
-                set_focus(i);
+                focus_raise(i);
                 return;
             }
         if (!b2b_running && !b2b_entry && !K->basic_busy()) {
@@ -1257,7 +1286,7 @@ static void taskbar_click(int px)
         if (x + TB_BTN_W > tb_bg_x() - 4)
             break;
         if (px >= x && px < x + TB_BTN_W) {
-            set_focus(zord[i]);
+            focus_raise(zord[i]);
             return;
         }
         x += TB_BTN_W + 4;
@@ -1338,7 +1367,7 @@ static void wm_mouse(void)
             return;                      /* ni se abren programas mientras otra ventana trabaja */
         if (i >= 0) {
             int part = hit_part(&wins[i], mx, my);
-            set_focus(i);
+            focus_raise(i);              /* el clic manda: foco Y al frente */
             if (part == P_CLOSE) {
                 if (wins[i].busy || nested) {
                     wins[i].closing = 1;
@@ -1377,6 +1406,16 @@ static void wm_mouse(void)
             else
                 set_focus(-1);
         }
+    }
+
+    /* El raton da el foco a la ventana que tiene debajo, sin moverla de sitio ni traerla al frente. Solo
+     * cuando no se esta arrastrando nada y con el boton suelto: si no, al mover una ventana por encima de
+     * otra el foco saltaria solo. Sobre el escritorio o la barra no se quita el foco a nadie, para poder
+     * ir al menu sin perder donde escribias. */
+    if (moved && mode == M_NONE && !(nb & 1) && !nested) {
+        int h = win_at(mx, my);
+        if (h >= 0 && h != focus_w && !wins[h].busy)
+            set_focus(h);
     }
 
     if (mode == M_MOVE && (nb & 1) && moved) {
@@ -1491,6 +1530,7 @@ static void service(void)
                 w->app->frame(&w->ctx);
                 cb_win = -1;
             }
+            keys_consume(i);             /* un programa puede pedir o soltar los scancodes en marcha */
         }
         if (w->term && !w->busy) {       /* cursor parpadeante en la terminal inactiva */
             int want = (i == focus_w) && ((now / 500) & 1);
@@ -1553,6 +1593,59 @@ static void wm_hook(void)
 
 /* ---- teclado y bucle principal ---- */
 
+/* ---- teclas crudas (scancodes) para la ventana con el foco ----
+ * El callback key() de una ventana solo lleva caracteres, y un caracter no dice cuando SUELTAS la tecla.
+ * Un juego necesita las dos cosas. Un programa pide los scancodes con K->wm_keys(1) y el kernel nos lo
+ * deja en un buzon de un hueco; aqui se recoge justo despues de llamar a esa ventana, asi se sabe de quien
+ * era. Mientras la ventana que los pidio tenga el foco, se enciende el modo espia del teclado (rawin 4):
+ * el kernel encola los scancodes y SIGUE interpretando, asi que nadie se queda sin teclado. */
+static int tap_on;                       /* el modo espia esta encendido */
+
+static void keys_consume(int i)
+{
+    int v;
+    if (K->ver < 16 || !K->wm_keys)
+        return;
+    v = K->wm_keys(-1);
+    if (v >= 0 && i >= 0 && wins[i].used)
+        wins[i].rawkeys = v;
+}
+
+static void keys_tap_sync(void)
+{
+    int want = (focus_w >= 0 && wins[focus_w].used && wins[focus_w].rawkeys);
+    if (K->ver < 16 || !K->rawin)
+        return;
+    if (want == tap_on)
+        return;
+    K->rawin(want ? 4 : 5, 0, 0);
+    tap_on = want;
+}
+
+/* reparte lo que haya en la cola de scancodes a la ventana con el foco */
+static void keys_pump(void)
+{
+    static int e0;
+    int sc;
+    if (!tap_on || focus_w < 0 || !wins[focus_w].used)
+        return;
+    while ((sc = K->rawin(2, 0, 0)) >= 0) {
+        struct win *w = &wins[focus_w];
+        int k;
+        if (sc == 0xE0) { e0 = 1; continue; }
+        if (sc == 0xE1) { e0 = 0; continue; }          /* Pausa: tiene su propia secuencia, se ignora */
+        k = WK_RAW | (e0 ? WK_E0 : 0) | ((sc & 0x80) ? WK_UP : 0) | (sc & 0x7F);
+        e0 = 0;
+        if (w->rawkeys && w->app && w->app->key && !w->term) {
+            int sv = cb_win;
+            if (!nested) cb_win = focus_w;
+            w->app->key(&w->ctx, k);
+            cb_win = sv;
+            keys_consume(focus_w);
+        }
+    }
+}
+
 static void dispatch_key(int k)
 {
     if (focus_w >= 0 && wins[focus_w].used) {
@@ -1563,6 +1656,7 @@ static void dispatch_key(int k)
             cb_win = focus_w;
             w->app->key(&w->ctx, k);
             cb_win = -1;
+            keys_consume(focus_w);
         }
         return;
     }
@@ -1619,6 +1713,8 @@ int mod_main(const struct kapi *api)
     while (!quit) {
         k = K->poll();
         service();
+        keys_tap_sync();                 /* el espia del teclado solo mientras lo quiera quien tiene el foco */
+        keys_pump();                     /* scancodes (pulsar y soltar) a esa ventana */
         if (K->esc())
             break;
         if (k)
@@ -1631,7 +1727,7 @@ int mod_main(const struct kapi *api)
             scopy(line, pend, (int)sizeof line);
             pend_set = 0;
             if (w && !K->basic_busy()) {
-                set_focus((int)(w - wins));
+                focus_raise((int)(w - wins));
                 term_hide_cursor(w);
                 for (k = 0; line[k]; k++)
                     K->con_putc(w->term, line[k]);
@@ -1642,6 +1738,7 @@ int mod_main(const struct kapi *api)
         K->sleep(1);
     }
     K->set_tick(0);
+    if (tap_on && K->ver >= 16 && K->rawin) { K->rawin(5, 0, 0); tap_on = 0; }
     for (i = 0; i < MAXW; i++) {
         wins[i].busy = 0;
         win_close(i);

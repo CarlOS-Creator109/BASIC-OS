@@ -4,7 +4,7 @@ SECTIONS
 {
     . = MODBASE;
     __mod_base = .;                    /* inicio del modulo (la libc lo usa; en un .BIN reubicable se corrige) */
-    .header : { KEEP(*(.header)) KEEP(*(.header.icon)) }
+    .header : { KEEP(*(.header)) KEEP(*(.header.icon)) KEEP(*(.header.meta)) }
     .text   : { *(.text) *(.text.*) }
     .rodata : ALIGN(4) { *(.rodata) *(.rodata.*) }
     .init_array : ALIGN(8) {           /* constructores de C (__attribute__((constructor))): los corre libc_start */

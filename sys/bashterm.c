@@ -32,9 +32,14 @@ struct e820 { u64 base, len; u32 type, attr; } __attribute__((packed));
 #define BI   ((const struct bootinfo *)0x6000)
 #define E8   ((const struct e820 *)0x6020)
 
-#define TMP_ADDR   0x1000000u           /* aqui se lee BZIMAGE completo (max 14 MB) */
-#define TMP_MAX    0xE00000
-#define KLOAD      0x2000000u           /* nucleo protegido, alineado a 2 MB */
+/* Donde va cada cosa. ANTES era fijo (BZIMAGE en 16 MB, el nucleo en 32 MB), pero de 16 a 64 MB vive el pool del
+ * escritorio (fb.c: capas y superficies de las ventanas): lanzado desde el escritorio, el fondo y la ventana
+ * de la terminal seguian pintando ENCIMA del Linux recien cargado y la maquina se reiniciaba al saltar.
+ * Ahora se piden bancos de RAM propios con K->ram, que no son de nadie mas. */
+#define TMP_MAX    0xE00000             /* BZIMAGE completo (max 14 MB), en su propio banco */
+#define RD_MAX     0x1000000u           /* initrd: hasta 16 MB */
+#define BANK       0x2000000ull
+static u64 TMP_ADDR = 0x1000000u, KLOAD = 0x2000000u;   /* los de siempre, si no hay K->ram (kapi < 7) */
 #define BP_ADDR    0x90000u             /* boot_params (zero page) */
 #define CMD_ADDR   0x91000u
 #ifdef TCMODE                           /* Tiny Core Linux (CorePlus, 32 bits): instalacion "frugal" en la particion FAT */
@@ -180,7 +185,7 @@ static void cfg_load(void)
     }
 }
 
-int mod_main(const struct kapi *api)
+static int arranca(const struct kapi *api)
 {
     u8 *bz = (u8 *)TMP_ADDR, *bp = (u8 *)BP_ADDR;
     unsigned total = 0, rtotal = 0;
@@ -196,6 +201,14 @@ int mod_main(const struct kapi *api)
     K->print("\nBASHTERMINAL: LINUX + BASH SOBRE ESTA MAQUINA\n");
 #endif
     cfg_load();
+    if (K->ver >= 7 && K->ram) {
+        u64 t = K->ram(RAM_ALLOC, 0, 1, "BASHTERM");
+        if (t && t + BANK <= 0x100000000ull) {
+            TMP_ADDR = t;
+            bz = (u8 *)TMP_ADDR;
+        } else if (t)                           /* sin bancos (poca RAM): las direcciones fijas de antes */
+            K->ram(RAM_FREE, t, 0, 0);
+    }
     K->print("BUSCANDO EL KERNEL EN LA PARTICION FAT DEL DISCO...\n");
     n = load(cfg_kernel, bz, TMP_MAX, &total);
     if (n < 0x2000 || total > TMP_MAX) {
@@ -212,18 +225,29 @@ int mod_main(const struct kapi *api)
     pm_size = (u32)n - pm_off;
     init_size = rd32(bz + 0x260);
     align = rd32(bz + 0x230);
+    if (K->ver >= 7 && K->ram) {                /* nucleo + lo que descomprime (init_size) + el initrd, seguidos */
+        u64 need = (u64)init_size + 0x200000u + 0x100000u + RD_MAX;
+        unsigned nb = (unsigned)((need + BANK - 1) / BANK);
+        u64 k = K->ram(RAM_ALLOC, 0, nb, "BASHTERM");
+        if (k && k + (u64)nb * BANK <= 0x100000000ull)
+            KLOAD = k;
+        else if (k)
+            K->ram(RAM_FREE, k, 0, 0);
+        if (KLOAD < 0x4000000u && K->scr_w && K->scr_w())   /* sin bancos y con el escritorio pintando ahi */
+            K->print("(POCA RAM: LINUX VA EN LA ZONA DEL ESCRITORIO; SI SE REINICIA, LANZALO DESDE BASIC SIN DESKTOP)\n");
+    }
     if (align > 0x200000u || (KLOAD & (align - 1))) {
         K->print("ALINEACION DEL KERNEL NO SOPORTADA\n");
         return 0;
     }
-    ird = (KLOAD + init_size + 0x1FFFFFu) & ~0xFFFFFu;
+    ird = (u32)((KLOAD + init_size + 0x1FFFFFu) & ~0xFFFFFull);
     ird += 0x100000u;
     K->print("CARGANDO KERNEL...\n");
     memcpy((void *)KLOAD, bz + pm_off, pm_size);
 
     K->print("CARGANDO EL INITRD...\n");
-    rn = load(cfg_initrd, (void *)(u64)ird, 0x1000000, &rtotal);
-    if (rn <= 0 || rtotal > 0x1000000u) {
+    rn = load(cfg_initrd, (void *)(u64)ird, RD_MAX, &rtotal);
+    if (rn <= 0 || rtotal > RD_MAX) {
         K->print("NO ENCUENTRO EL INITRD\n");
         return 0;
     }
@@ -283,14 +307,27 @@ int mod_main(const struct kapi *api)
 
     K->print("ENTREGANDO LA MAQUINA A LINUX...\n");
     K->sleep(300);
+    /* que nada de BOS siga escribiendo en la RAM (sonido, USB, red por DMA) ni lleguen sus interrupciones:
+     * en una maquina real eso tumbaba a Linux en el arranque y la PC se reiniciaba sola al menu */
+    if (K->ver >= 17 && K->handoff_prep)
+        K->handoff_prep();
     if (is64) {
         handoff((u64)KLOAD + 0x200, BP_ADDR);
     } else {                                    /* kernel de 32 bits: arranca en el inicio del nucleo protegido */
         gdtr32.limit = sizeof gdt32 - 1;
         gdtr32.base = (u32)(u64)gdt32;
-        h32_entry = KLOAD;
+        h32_entry = (u32)KLOAD;
         h32_bp = BP_ADDR;
         h32_go();
     }
     return 0;
+}
+
+/* arranca() solo vuelve si algo fallo: lo que haya pedido de RAM se devuelve aqui, de una vez */
+int mod_main(const struct kapi *api)
+{
+    int r = arranca(api);
+    if (K->ver >= 7 && K->ram)
+        K->ram(RAM_FREEALL, 0, 0, "BASHTERM");
+    return r;
 }

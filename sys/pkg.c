@@ -10,11 +10,14 @@
  * Direccion del hub: primera linea de HUB.CFG en la particion FAT (HD0.1:HUB.CFG ...) o la que escribas con U.
  * No hay direccion por defecto a proposito: PKG ejecuta lo que baja, asi que solo habla con el hub que tu pongas.
  * Uso:  PKG   (o EXEC "PKG.APP")     Teclas: numero + Enter = ejecutar (del disco si ya esta), +numero = bajar otra vez,
- *       -numero = borrar del disco, S = subir un paquete al hub, R = recargar, U = direccion del hub, Q/ESC = salir.
+ *       -numero = borrar del disco, I 3 6 8 = instalar varios sin abrirlos (y seguir en la tienda),
+ *       S = subir un paquete al hub, R = recargar, U = direccion del hub, Q/ESC = salir.
  *       Con muchos paquetes: F texto = buscar en nombre y descripcion (F solo = quitar el filtro), T = ver las etiquetas,
  *       T etiqueta = solo esa, flechas o N / A = pagina siguiente / anterior (12 por pagina). La etiqueta es el [texto] con el que empieza la
  *       descripcion. Los numeros no cambian al filtrar: son los de la lista completa.
- * Paquetes: NOMBRE.BIN (modulo PCBM, se ejecuta) o NOMBRE.BAS (programa BASIC en texto: se carga y se escribe RUN).
+ * Paquetes: NOMBRE.BIN (modulo PCBM, se ejecuta), NOMBRE.BAS (programa BASIC en texto: se carga y se escribe RUN) o
+ *   NOMBRE.PKG (comprimido: tar.gz con uno o varios archivos; se guarda en /.CACHEPKG, se desempaqueta en /APPS y se abre
+ *   su NOMBRE.BIN. El kernel vacia /.CACHEPKG al arrancar).
  * Subir (S): un programa guardado con SAVE (se sube como NOMBRE.BAS) o un archivo de la particion (HD0.1:RUTA/X.BIN).
  *   Viaja por HTTPS como POST a HUB/upload por BNM ("@bnm post"). El hub pide una clave: la segunda linea de
  *   HUB.CFG, o la que escribas. Maximo 2 MB por paquete.
@@ -149,6 +152,7 @@ static void load_cfg(void)
 
 
 #include "fatw.h"                               /* escritor FAT16 (compartido con BCC) */
+#include "sys/inflate.h"                        /* gzip con limites: los paquetes comprimidos (.PKG) */
 
 /* ---- el buzon 'BSTH' compartido con BNM/BN ---- */
 static void clear_mbox(void)
@@ -199,6 +203,37 @@ struct dfile { char name[16]; u32 size; };
 static int napps;
 static int truncated;                   /* el hub tiene mas de MAXAPPS programas */
 
+/* ---- paquetes comprimidos (.PKG) ----
+ * NOMBRE.PKG = un tar.gz con uno o varios archivos (o un .gz de un solo archivo). Sirve para lo que no cabe en el hub
+ * tal cual (MPLAY: 7 MB -> 2.6 MB) y para bajar menos por la red. PKG lo deja en HDn.1:/.CACHEPKG/ (el kernel vacia esa
+ * carpeta cada vez que arranca BOS), lo desempaqueta en /APPS/ y abre el programa principal: el NOMBRE.BIN de dentro.
+ * En la lista, un .PKG cuenta como instalado si ya esta su NOMBRE.BIN en /APPS. */
+static int ends_with(const char *n, const char *ext)
+{
+    int a = (int)strlen(n), b = (int)strlen(ext), i;
+    if (a < b) return 0;
+    for (i = 0; i < b; i++) {
+        char c = n[a - b + i];
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (c != ext[i]) return 0;
+    }
+    return 1;
+}
+static int is_pkg(const char *name) { return ends_with(name, ".PKG"); }
+static void pkg_main(char *out, const char *pkg)        /* "MPLAY.PKG" -> "MPLAY.BIN" */
+{
+    int i;
+    for (i = 0; pkg[i] && pkg[i] != '.' && i < 11; i++) out[i] = pkg[i];
+    out[i++] = '.'; out[i++] = 'B'; out[i++] = 'I'; out[i++] = 'N'; out[i] = 0;
+}
+static int same_pkg(const char *app, const char *file)  /* el archivo del disco es el programa de ese .PKG */
+{
+    char m[16];
+    if (!is_pkg(app)) return 0;
+    pkg_main(m, app);
+    return streq(m, file);
+}
+
 /* ---- lo que ya esta guardado en el disco ---- */
 #define disk ((struct dfile *)(unsigned long)DISK_ADDR)
 static int ndisk;
@@ -223,9 +258,12 @@ static void merge_disk(void)
     fw_spec(spec, 0);
     K->dir(spec, disk_cb);
     for (i = 0; i < ndisk; i++) {
-        for (j = 0; j < napps; j++)
+        int pk = 0;
+        for (j = 0; j < napps; j++) {
+            if (same_pkg(apps[j].name, disk[i].name)) { apps[j].inst = 1; pk = 1; }   /* y sigue: puede estar suelto tambien */
             if (streq(apps[j].name, disk[i].name)) { apps[j].inst = 1; break; }
-        if (j == napps && napps < MAXAPPS) {
+        }
+        if (j == napps && !pk && napps < MAXAPPS) {
             int k;
             for (k = 0; disk[i].name[k]; k++) apps[napps].name[k] = disk[i].name[k];
             apps[napps].name[k] = 0;
@@ -417,7 +455,8 @@ static void show_list(void)
     if (truncated) { pr("(el hub tiene mas de "); prnum(MAXAPPS); pr(" programas: solo se ven los primeros)\n"); }
     pr("\nNumero = ejecutar (del disco si ya esta, si no se baja y se guarda)   +N = bajar otra vez   -N = borrar del disco\n"
        "F texto = buscar   T = etiquetas   T etiqueta = solo esa   flechas (o N / A) = cambiar de pagina\n"
-       "S = subir un paquete   C = compilar un .BAS a .BIN   R = recargar   U = hub   Q = salir\n");
+       "I 3 6 8 = instalar varios sin abrirlos   S = subir un paquete   C = compilar un .BAS a .BIN\n"
+       "R = recargar   U = hub   Q = salir\n");
 }
 
 /* leer una linea corta con eco; devuelve la longitud, -1 si ESC.
@@ -553,24 +592,301 @@ static int run_disk(int i)
     char sp[40], sum[65];
     unsigned total = 0;
     int n;
-    fw_spec(sp, apps[i].name);
+    char nm[16];
+    const char *name = apps[i].name;
+    if (is_pkg(name)) { pkg_main(nm, name); name = nm; }    /* de un .PKG se abre su programa principal */
+    fw_spec(sp, name);
     pr("\nCargando "); pr(sp); pr(" del disco ...\n");
     n = K->read(sp, (char *)(unsigned long)APP_BASE, (int)APP_MAX, &total);
     if (n <= 0 || (unsigned)n != total) {
         pr("PKG: no pude leerlo del disco.\n");
         return 0;
     }
-    if (apps[i].hub && apps[i].sha[0]) {
+    if (apps[i].hub && apps[i].sha[0] && name == apps[i].name) {
         sha256_hex((const u8 *)(unsigned long)APP_BASE, (u32)n, sum);
         if (!streq(sum, apps[i].sha))
             pr("(aviso: es distinto al del hub; usa +numero para actualizarlo)\n");
     }
-    return launch(apps[i].name, (u32)n);
+    return launch(name, (u32)n);
 }
 
-static int run_app(int i)
+/* ================= fichas de los paquetes: dependencias y metapaquetes =================
+ * Un .BIN puede traer dentro un bloque 'BMTA' con campos "Clave: valor" (ver sys/binmeta.h):
+ *
+ *     Description: [video] Reproductor con FFmpeg
+ *     Dependences: [mplayav1]
+ *
+ * PKG lo lee del archivo recien bajado (o del que ya estaba en el disco), resuelve cada nombre contra la
+ * lista del hub POR PARECIDO y baja lo que falte antes de abrir el programa. Con 'Contains:' en vez de
+ * 'Dependences:' el paquete es un METAPAQUETE: solo instala lo que nombra y no se ejecuta.
+ */
+#define BMTA_MAGIC 0x41544D42u
+#define META_MAXDEP 12
+#define META_DEPTH  4
+static int meta_sucio;                         /* alguien uso APP_BASE para bajar una dependencia */                           /* hasta donde se siguen las dependencias de las dependencias */
+
+/* busca el bloque en el archivo; devuelve el texto o 0 */
+static const char *meta_find(const u8 *buf, u32 n)
 {
-    char sum[65];
+    u32 i;
+    if (n < 16)
+        return 0;
+    for (i = 0; i + 8 <= n; i += 4) {           /* el bloque va alineado a 4 */
+        u32 mg = (u32)buf[i] | ((u32)buf[i+1] << 8) | ((u32)buf[i+2] << 16) | ((u32)buf[i+3] << 24);
+        u32 vr = (u32)buf[i+4] | ((u32)buf[i+5] << 8) | ((u32)buf[i+6] << 16) | ((u32)buf[i+7] << 24);
+        if (mg == BMTA_MAGIC && vr == 1u && i + 8 < n)
+            return (const char *)(buf + i + 8);
+    }
+    return 0;
+}
+
+/* el valor de un campo ("Dependences") en 'out'; 1 si estaba. La clave no distingue mayusculas. */
+static int meta_field(const char *txt, const char *key, char *out, int max)
+{
+    const char *p = txt;
+    int k;
+    if (!txt)
+        return 0;
+    while (*p) {
+        const char *ini = p;
+        for (k = 0; key[k] && p[k] && lc(p[k]) == lc(key[k]); k++)
+            ;
+        if (!key[k]) {
+            const char *v = p + k;
+            while (*v == ' ') v++;
+            if (*v == ':') {
+                v++;
+                while (*v == ' ') v++;          /* los corchetes NO se tocan aqui: en Description: el
+                                                 * "[etiqueta]" del principio es parte del valor y es lo
+                                                 * que PKG usa para filtrar con T. De las listas ya se
+                                                 * encarga dep_lista, que se salta '[' y para en ']'. */
+                for (k = 0; v[k] && v[k] != '\n' && v[k] != '\r' && k < max - 1; k++)
+                    out[k] = v[k];
+                while (k > 0 && out[k-1] == ' ') k--;
+                out[k] = 0;
+                return k > 0;
+            }
+        }
+        while (*p && *p != '\n') p++;           /* a la linea siguiente */
+        if (*p) p++;
+        if (p == ini) break;
+    }
+    return 0;
+}
+
+/* el nombre "pelado" de un paquete: minusculas, sin extension y sin lo que no sea letra o numero.
+ * Asi "NETSURF.BIN", "netsurf" y "Net-Surf" son lo mismo. */
+static void pelado(const char *s, char *o, int max)
+{
+    int k = 0, i;
+    for (i = 0; s[i] && k < max - 1; i++) {
+        char c = lc(s[i]);
+        if (c == '.') break;                    /* la extension no cuenta */
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            o[k++] = c;
+    }
+    o[k] = 0;
+}
+
+/* busca en la lista el paquete que mas se parezca a 'quiero'. -1 = ninguno.
+ * Primero el nombre igual, luego el que empieza igual, y por ultimo el que lo lleva dentro. */
+static int dep_buscar(const char *quiero)
+{
+    char q[24], c[24];
+    int i, pref = -1, dentro = -1;
+    pelado(quiero, q, sizeof q);
+    if (!q[0])
+        return -1;
+    for (i = 0; i < napps; i++) {
+        pelado(apps[i].name, c, sizeof c);
+        if (streq(c, q))
+            return i;
+        if (pref < 0 && has_ci(c, q))           /* q esta dentro de c: "ruby" encuentra "rubyirb" */
+            pref = i;
+        if (dentro < 0 && has_ci(q, c) && c[0])  /* c esta dentro de q */
+            dentro = i;
+    }
+    return pref >= 0 ? pref : dentro;
+}
+
+/* instala (sin abrirlo) el paquete i si falta. 1 = quedo instalado */
+static int dep_instalar(int i, int prof);
+
+/* recorre una lista "a, b, c" e instala cada uno. Devuelve cuantos fallaron. */
+static int dep_lista(const char *lista, int prof, const char *que)
+{
+    const char *p = lista;
+    int fallos = 0;
+    while (*p) {
+        char nom[24];
+        int k = 0, d;
+        while (*p == ' ' || *p == ',' || *p == '[') p++;
+        while (*p && *p != ',' && *p != ']' && *p != '\n' && k < (int)sizeof nom - 1)
+            nom[k++] = *p++;
+        while (k > 0 && nom[k-1] == ' ') k--;
+        nom[k] = 0;
+        if (!k) { if (*p) p++; continue; }
+        d = dep_buscar(nom);
+        if (d < 0) {
+            pr("  "); pr(que); pr(" "); pr(nom); pr(": no esta en el hub (sigo sin el)\n");
+            fallos++;
+        } else if (apps[d].inst) {
+            pr("  "); pr(que); pr(" "); pr(apps[d].name); pr(": ya estaba\n");
+        } else if (!dep_instalar(d, prof)) {
+            fallos++;
+        }
+        if (*p == ',' || *p == ']') p++;
+    }
+    return fallos;
+}
+
+/* Lee la ficha de lo que haya en APP_BASE (n bytes) y atiende sus campos.
+ * Los valores se COPIAN antes de tocar nada: instalar una dependencia vuelve a usar APP_BASE y se llevaria
+ * por delante el texto de la ficha que estamos leyendo.
+ * Devuelve 1 si era un METAPAQUETE (no hay nada que ejecutar). */
+static int meta_aplicar(const char *name, u32 n, int prof)
+{
+    const char *txt = meta_find((const u8 *)(unsigned long)APP_BASE, n);
+    char dentro[160], necesita[160];
+    int hay_dentro, hay_nec, meta = 0;
+    if (!txt)
+        return 0;
+    hay_dentro = meta_field(txt, "Contains", dentro, sizeof dentro);
+    hay_nec    = meta_field(txt, "Dependences", necesita, sizeof necesita) ||
+                 meta_field(txt, "Dependencies", necesita, sizeof necesita);
+    if (!hay_dentro && !hay_nec)
+        return 0;
+    if (!fw.ok) {                               /* sin disco no hay donde dejarlas */
+        pr("("); pr(name); pr(" pide otros paquetes, pero sin disco FAT no puedo instalarlos: usa INSTALL)\n");
+        return 0;
+    }
+    if (prof >= META_DEPTH) {
+        pr("  (cadena de paquetes demasiado larga, paro aqui)\n");
+        return hay_dentro;
+    }
+    if (hay_dentro) {
+        pr("("); pr(name); pr(" es un metapaquete: "); pr(dentro); pr(")\n");
+        meta = 1;
+        dep_lista(dentro, prof + 1, "incluye");
+    }
+    if (hay_nec) {
+        pr(name); pr(" necesita: "); pr(necesita); pr("\n");
+        dep_lista(necesita, prof + 1, "dependencia");
+    }
+    return meta;
+}
+
+/* ---- desempaquetar un .PKG que ya esta en APP_BASE (n bytes, SHA-256 comprobado) ----
+ * Devuelve el tamano del programa principal (ya copiado a APP_BASE, con su nombre en mainn), 0 si el paquete no trae
+ * NOMBRE.BIN (solo datos o plugins: queda instalado y ya) o -1 si fallo. */
+#define CACHE_DIR ".CACHEPKG"
+static void cache_spec(char *o, const char *name)
+{
+    int j = 0, i;
+    const char *d = CACHE_DIR;
+    for (i = 0; fw.dev[i]; i++) o[j++] = fw.dev[i];
+    o[j++] = '.'; o[j++] = fw.pn ? fw.pn : '1'; o[j++] = ':'; o[j++] = '/';
+    for (i = 0; d[i]; i++) o[j++] = d[i];
+    if (name) { o[j++] = '/'; for (i = 0; name[i] && j < 70; i++) o[j++] = name[i]; }
+    o[j] = 0;
+}
+
+static u32 tar_octal(const u8 *p, int n)
+{
+    u32 v = 0;
+    int i;
+    for (i = 0; i < n && (p[i] == ' ' || (p[i] >= '0' && p[i] <= '7')); i++)
+        if (p[i] >= '0' && p[i] <= '7') v = v * 8 + (u32)(p[i] - '0');
+    return v;
+}
+
+static long pkg_unpack(const char *pkgname, u32 n, char *mainn)
+{
+    const u8 *src = (const u8 *)(unsigned long)APP_BASE;
+    u32 isz, cap, nb, bank;
+    unsigned long long buf = 0;
+    long r, mainsz = 0;
+    char want[16];
+    u8 *out;
+    int nfiles = 0, guardados = 0;
+
+    pkg_main(want, pkgname);
+    mainn[0] = 0;
+    if (!gz_is(src, n)) { pr("PKG: "); pr(pkgname); pr(" no es un paquete comprimido (gzip).\n"); return -1; }
+    if (fw.ok) {                                 /* la copia comprimida, para desempaquetar "desde el disco" */
+        char sp[80];
+        cache_spec(sp, 0);
+        K->fsop(FSOP_MKDIR, sp, 0, 0, 0);
+        cache_spec(sp, pkgname);
+        if (!K->fsop(FSOP_WRITE, sp, src, n, 0)) { pr("Comprimido en "); pr(sp); pr(" (se borra al reiniciar)\n"); }
+    }
+    isz = gz_size(src, n);
+    if (K->ver < 7 || !K->ram) { pr("PKG: este kernel no presta RAM para desempaquetar.\n"); return -1; }
+    bank = (u32)K->ram(RAM_INFO, 0, 2, 0);
+    cap = isz + 16;
+    nb = (cap + bank - 1) / bank;
+    if (!nb) nb = 1;
+    buf = K->ram(RAM_ALLOC, 0, nb, "PKG");
+    if (!buf) { pr("PKG: no hay RAM libre para desempaquetarlo ("); prsize(isz); pr(").\n"); return -1; }
+    out = (u8 *)(unsigned long)buf;
+    pr("Descomprimiendo "); pr(pkgname); pr(" ("); prsize(n); pr(" -> "); prsize(isz); pr(") ...\n");
+    r = gz_inflate(src, n, out, cap);
+    if (r < 0) {
+        pr("PKG: el paquete esta danado (el gzip no cuadra).\n");
+        K->ram(RAM_FREE, buf, 0, 0);
+        return -1;
+    }
+    if (r >= 512 && out[257] == 'u' && out[258] == 's' && out[259] == 't' && out[260] == 'a' && out[261] == 'r') {
+        u32 off = 0;
+        while (off + 512 <= (u32)r && out[off]) {
+            const u8 *h = out + off;
+            u32 fsz = tar_octal(h + 124, 12), k, b = 0;
+            char t = (char)h[156], nm[16];
+            off += 512;
+            if (off + fsz > (u32)r) { pr("PKG: el tar viene cortado.\n"); break; }
+            if (t == '0' || t == 0) {
+                for (k = 0; k < 100 && h[k]; k++) if (h[k] == '/') b = k + 1;   /* sin carpetas: todo va a /APPS */
+                for (k = 0; k < 15 && h[b + k] && b + k < 100; k++) {
+                    char c = (char)h[b + k];
+                    nm[k] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+                }
+                nm[k] = 0;
+                if (nm[0] && nm[0] != '.') {
+                    nfiles++;
+                    if (fw.ok && !fw_save(nm, out + off, fsz)) guardados++;
+                    else if (fw.ok) { pr("PKG: no pude guardar "); pr(nm); pr("\n"); }
+                    pr("  "); pr(nm); pr(" ("); prsize(fsz); pr(")\n");
+                    if (streq(nm, want) && fsz <= APP_MAX) { mainsz = (long)fsz; for (k = 0; nm[k]; k++) mainn[k] = nm[k]; mainn[k] = 0;
+                        memcpy((void *)(unsigned long)APP_BASE, out + off, fsz); }
+                }
+            }
+            off += (fsz + 511) & ~511u;
+        }
+    } else {                                     /* un .gz de un solo archivo: es el programa */
+        nfiles = 1;
+        if ((u32)r <= APP_MAX) {
+            if (fw.ok && !fw_save(want, out, (u32)r)) guardados++;
+            pr("  "); pr(want); pr(" ("); prsize((u32)r); pr(")\n");
+            memcpy((void *)(unsigned long)APP_BASE, out, (u32)r);
+            mainsz = r;
+            for (nb = 0; want[nb]; nb++) mainn[nb] = want[nb];
+            mainn[nb] = 0;
+        }
+    }
+    K->ram(RAM_FREE, buf, 0, 0);
+    if (fw.ok) { pr("Desempaquetado en "); { char sp[40]; fw_spec(sp, 0); pr(sp); } pr(": "); prnum((unsigned)guardados);
+                 pr(" de "); prnum((unsigned)nfiles); pr(" archivos.\n"); }
+    if (!nfiles) { pr("PKG: el paquete venia vacio.\n"); return -1; }
+    return mainsz;
+}
+
+/* Baja el programa, comprueba tamano y SHA-256 y lo guarda en el disco. Con ejecutar=0 se queda ahi y
+ * PKG sigue en el menu: asi se pueden instalar varios de una sentada (el comando I) sin tener que volver
+ * a entrar en la tienda y recargar la lista por cada uno. */
+static int run_app(int i, int ejecutar, int prof)
+{
+    char sum[65], mainn[16];
+    const char *name = apps[i].name;
     const struct mbox *m = (const struct mbox *)(unsigned long)MBOX_ADDR;
     u32 n;
 
@@ -592,12 +908,63 @@ static int run_app(int i)
         return 0;
     }
     pr("SHA-256 correcto: "); pr(sum); pr("\n");
-    if (fw.ok) {
+    if (is_pkg(name)) {                         /* comprimido: a /.CACHEPKG, se desempaqueta en /APPS y sigue con lo de dentro */
+        long mn = pkg_unpack(apps[i].name, n, mainn);
+        if (mn < 0)
+            return 0;
+        if (fw.ok) apps[i].inst = 1;
+        if (mn == 0) {
+            pr("Paquete "); pr(apps[i].name); pr(" instalado (no trae "); { char w[16]; pkg_main(w, apps[i].name); pr(w); } pr(" que abrir).\n");
+            return 1;
+        }
+        n = (u32)mn;
+        name = mainn;
+    } else if (fw.ok) {
         int r = fw_save(apps[i].name, (const u8 *)(unsigned long)APP_BASE, n);
         if (r) { pr("PKG: no pude guardarlo en el disco (codigo "); prnum((unsigned)r); pr("); se ejecuta desde la RAM.\n"); }
         else { char sp[40]; fw_spec(sp, apps[i].name); pr("Guardado en "); pr(sp); pr("\n"); apps[i].inst = 1; }
     }
-    return launch(apps[i].name, n);
+    {   /* la ficha del paquete: dependencias y metapaquetes (ver sys/binmeta.h) */
+        int era_meta = meta_aplicar(name, n, prof);
+        if (era_meta) {
+            pr("Metapaquete "); pr(name); pr(" instalado.\n");
+            return 1;
+        }
+        if (!ejecutar) {
+            pr("Instalado. (Sigues en la tienda: pon otro numero, o Q para salir.)\n");
+            return 1;
+        }
+        /* bajar las dependencias reutiliza APP_BASE, asi que el programa hay que volver a leerlo */
+        if (meta_sucio) {
+            char sp[40];
+            unsigned total = 0;
+            int r;
+            meta_sucio = 0;
+            fw_spec(sp, name);
+            r = K->read(sp, (char *)(unsigned long)APP_BASE, (int)APP_MAX, &total);
+            if (r <= 0 || (unsigned)r != total) {
+                pr("PKG: instale lo que faltaba, pero no pude releer "); pr(name); pr(" del disco.\n");
+                return 0;
+            }
+            n = (u32)r;
+        }
+    }
+    return launch(name, n);
+}
+
+/* Instala el paquete i sin abrirlo (y de paso lo suyo). 1 = quedo instalado. */
+static int dep_instalar(int i, int prof)
+{
+    if (!apps[i].hub) {
+        pr("  "); pr(apps[i].name); pr(": solo esta en el disco, no lo puedo bajar\n");
+        return 0;
+    }
+    pr("  instalando "); pr(apps[i].name); pr(" ...\n");
+    meta_sucio = 1;                             /* esto pisa APP_BASE: quien nos llamo tendra que releer */
+    if (!run_app(i, 0, prof))
+        return 0;
+    apps[i].inst = 1;
+    return 1;
 }
 
 /* ---- subir un paquete al hub ---- */
@@ -615,7 +982,7 @@ static int name_ok(const char *n)              /* NOMBRE.BIN / NOMBRE.BAS, 8.3 *
     }
     if (i == 0 || n[i] != '.')
         return 0;
-    return streq(n + i, ".BIN") || streq(n + i, ".BAS");
+    return streq(n + i, ".BIN") || streq(n + i, ".BAS") || streq(n + i, ".PKG");
 }
 
 static void up_name(char *dst, const char *src, const char *ext)   /* nombre 8.3 en mayusculas desde cualquier texto */
@@ -661,14 +1028,17 @@ static void upload(void)
         b = what + last;
         for (j = 0; b[j]; j++)
             if (b[j] == '.') dot = b + j;
-        up_name(name, b, (dot && (dot[1] | 32) == 'b' && (dot[2] | 32) == 'a' && (dot[3] | 32) == 's') ? ".BAS" : ".BIN");
+        up_name(name, b, (dot && (dot[1] | 32) == 'b' && (dot[2] | 32) == 'a' && (dot[3] | 32) == 's') ? ".BAS" :
+                         (dot && (dot[1] | 32) == 'p' && (dot[2] | 32) == 'k' && (dot[3] | 32) == 'g') ? ".PKG" : ".BIN");
     } else {
         n = K->saved(what, (char *)src, (int)(POST_MAX - 4096u));
         if (n < 0) { pr("PKG: no hay un programa guardado con ese nombre (mira DIR).\n"); return; }
         up_name(name, what, ".BAS");
     }
     if (n == 0) { pr("PKG: esta vacio.\n"); return; }
-    if (!is_bas(name)) {
+    if (is_pkg(name)) {
+        if (!gz_is(src, (u32)n)) { pr("PKG: un .PKG debe ser un tar.gz (o un .gz).\n"); return; }
+    } else if (!is_bas(name)) {
         const struct hdr *h = (const struct hdr *)src;
         if ((u32)n < sizeof *h || h->magic != 0x4D424350u || h->base != APP_BASE) {
             pr("PKG: un .BIN de la tienda debe ser un modulo PCBM enlazado a 0x9000000 (mira apps/hello.c).\n");
@@ -684,8 +1054,17 @@ static void upload(void)
         for (i = 0; what[i]; i++) name[i] = what[i];
         name[i] = 0;
     }
-    pr("Descripcion (una linea, mejor con [etiqueta] al inicio: [juego] Mi juego; Enter = ninguna): ");
-    if (readline(desc, 56, 0) < 0) return;
+    {   /* si el .BIN trae su bloque BIN_META, su Description es la de por defecto (Enter = esa) */
+        char md[64];
+        const char *mt = (is_bas(name) || is_pkg(name)) ? 0 : meta_find(src, (u32)n);
+        md[0] = 0;
+        if (mt) meta_field(mt, "Description", md, 56);
+        if (md[0]) { pr("Descripcion ["); pr(md); pr("]: "); }
+        else pr("Descripcion (una linea, mejor con [etiqueta] al inicio: [juego] Mi juego; Enter = ninguna): ");
+        if (readline(desc, 56, 0) < 0) return;
+        if (!desc[0] && md[0])
+            for (i = 0; (desc[i] = md[i]); i++) ;
+    }
     if (hubkey[0]) {
         for (i = 0; hubkey[i]; i++) key[i] = hubkey[i];
         key[i] = 0;
@@ -853,7 +1232,8 @@ int mod_main(const struct kapi *k)
         if (napps)
             show_list();
         else
-            pr("\nU = direccion del hub   S = subir un paquete   C = compilar un .BAS   R = reintentar   Q = salir\n");
+            pr("\nI 3 6 8 = instalar varios sin abrirlos   U = direccion del hub   S = subir un paquete\n"
+               "C = compilar un .BAS   R = reintentar   Q = salir\n");
         pr("> ");
         arrows = 1;
         n = readline(line, sizeof line, 0);
@@ -893,6 +1273,28 @@ int mod_main(const struct kapi *k)
             merge_disk();
             continue;
         }
+        if (line[0] == 'i' || line[0] == 'I') {
+            /* I 3 6 8  ->  baja e instala esos tres y SIGUE en la tienda. Antes, bajar un programa que
+             * abre ventana (MPLAY, NETSURF) cerraba PKG, asi que para el siguiente habia que volver a
+             * entrar y recargar la lista entera. */
+            const char *q = line + 1;
+            int hubo = 0;
+            if (!loaded) { pr("No hay lista del hub: pulsa R para recargarla.\n"); continue; }
+            while (*q) {
+                int num = 0, d = 0;
+                while (*q == ' ' || *q == ',') q++;
+                while (*q >= '0' && *q <= '9') { num = num * 10 + (*q++ - '0'); d = 1; }
+                if (!d) break;
+                hubo = 1;
+                if (num < 1 || num > napps) { pr("Numero no valido: "); prnum((unsigned)num); pr("\n"); continue; }
+                if (!apps[num - 1].hub) { pr(apps[num - 1].name); pr(": ese solo esta en el disco.\n"); continue; }
+                if (apps[num - 1].inst) { pr(apps[num - 1].name); pr(": ya estaba instalado.\n"); continue; }
+                run_app(num - 1, 0, 0);
+            }
+            if (!hubo) pr("Uso: I 3 6 8   (baja e instala esos, sin abrirlos, y sigues aqui)\n");
+            merge_disk();
+            continue;
+        }
         if (line[0] == 'r' || line[0] == 'R') {
             loaded = hub[0] ? fetch_list() : 0;
             if (!loaded) napps = 0;
@@ -911,7 +1313,10 @@ int mod_main(const struct kapi *k)
         v--;
         if (del) {
             if (!apps[v].inst) { pr("No esta en el disco.\n"); continue; }
-            if (fw_delete(apps[v].name)) pr("PKG: no pude borrarlo.\n");
+            char dn[16];
+            const char *dname = apps[v].name;
+            if (is_pkg(dname)) { pkg_main(dn, dname); dname = dn; }
+            if (fw_delete(dname)) pr("PKG: no pude borrarlo.\n");
             else { pr("Borrado de "); pr(apps[v].name); pr("\n"); apps[v].inst = 0;
                    if (!apps[v].hub) { int j; for (j = v; j + 1 < napps; j++) apps[j] = apps[j + 1]; napps--; } }
             continue;
@@ -919,7 +1324,7 @@ int mod_main(const struct kapi *k)
         if (apps[v].inst && !force)
             run_disk(v);
         else if (apps[v].hub && loaded)
-            run_app(v);
+            run_app(v, 1, 0);
         else
             pr("Ese programa solo existe en el disco, o no hay conexion con el hub.\n");
         if (bas_loaded)

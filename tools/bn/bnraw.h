@@ -23,5 +23,18 @@ struct bnraw {
     unsigned char gwmac[6], gwmac_ok, pad;          /* cache de la MAC del gateway: evita el ARP en cada peticion */
     unsigned long long nicbank;          /* banco donde BN dejo la tarjeta andando (0 = no hay). Al terminar, el
                                           * programa manda "@bnm raw-close 0x<struct>" para apagarla y liberarlo */
+    /* --- de aqui para abajo, campos nuevos: BN mira "size" antes de leerlos --- */
+    unsigned long long prog, proguser;   /* bnraw_prog opcional (0 = ninguno) y su primer argumento */
 };
+
+/* Progreso. La peticion bloquea al programa que la pide, asi que sin esto la ventana se queda tal cual y el que
+ * mira no sabe si esta bajando algo o si ya acabo (lo que le paso a Nomura con COSMOS en la Main-0002).
+ * BN llama a prog unas 6 veces por segundo mientras sube o baja, con "done" bytes de "total" (total = 0 si el
+ * servidor no dijo cuanto pesa). phase: BNRAW_BAJA o BNRAW_SUBE; last = 1 en la ultima llamada de esa fase.
+ * Tiene que volver pronto: dibujar y ya. Si devuelve != 0, BN corta la transferencia (el usuario canceló). */
+enum { BNRAW_BAJA = 0, BNRAW_SUBE = 1 };
+typedef int (*bnraw_prog)(void *user, int phase, unsigned done, unsigned total, int last);
+
+/* tamano de la primera version (sin prog): BN sigue aceptando structs de ese tamano */
+#define BNRAW_SIZE_V1 ((unsigned)__builtin_offsetof(struct bnraw, prog))
 #endif
