@@ -12,6 +12,9 @@
   plugin y los demás.
 * **Zona roja**: las IRQ de 64 bits entran por un trampolín IST que respeta los 128 bytes de debajo de `rsp`. Era lo que
   rompía dav1d (AV1) y FFmpeg al azar, porque estaban compilados con gcc normal. Ahora los videos AV1 se ven.
+* **fs_dir junta la lista antes de entregarla** (`fs.c`): MPLAY leía archivos desde el aviso de cada entrada y en un
+  disco FAT el recorrido de la carpeta seguía con basura (entradas repetidas, y con nombres largos, el crash en
+  `fat_name`/`mount_spec`). Ahora ningún programa puede romper un `K->dir` por leer dentro del aviso.
 * **BN**: la descarga ya no se cortaba al llegar el FIN fuera de orden; si faltan bytes, BN lo dice y reintenta.
   La cadena de Render (GTS Root R4 firmada en cruz por GlobalSign) se verifica contra la raíz que sí está.
 

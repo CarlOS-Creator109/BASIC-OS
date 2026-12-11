@@ -1429,11 +1429,61 @@ static int fs_format_raw(const char *spec, const char *label)
     return bfs_err(bfs_mount(&kbfs));
 }
 
+/* fs_dir NO llama al programa mientras recorre el disco: primero junta la lista y despues la entrega. Antes el
+ * aviso por cada archivo llegaba en plena lectura de la carpeta, y si el programa leia un archivo ahi mismo (MPLAY
+ * mira el principio de los que no tienen extension) la lectura usaba los mismos sectores y nombres guardados que el
+ * recorrido: en FAT la carpeta seguia con basura y el kernel se caia (fat_name, mount_spec). Una lista por nivel
+ * (se puede listar otra carpeta desde el aviso); si una carpeta no cabe, un banco prestado; sin banco, como antes. */
+#define DIRCOL 16384
+#define DIRLVL 4
+static u8 dircol[DIRLVL][DIRCOL];
+static int dir_lvl;
+static struct dcol { u8 *b; unsigned n, cap; int full; } *dcur;
+static void dir_collect(const char *name, unsigned int size, int isdir)
+{
+    struct dcol *c = dcur;
+    unsigned l = (unsigned)strlen(name) + 1;
+    if (c->full || c->n + 5 + l > c->cap) { c->full = 1; return; }
+    memcpy(c->b + c->n, &size, 4);
+    c->b[c->n + 4] = (u8)(isdir != 0);
+    memcpy(c->b + c->n + 5, name, l);
+    c->n += 5 + l;
+}
 int fs_dir(const char *spec, fs_cb cb)
 {
+    struct dcol c, *prev = dcur;
+    u64 bank = 0;
+    unsigned p;
+    int r;
     if (io_in_pump)
         return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
-    return fs_dir_raw(spec, cb);
+    if (dir_lvl >= DIRLVL)
+        return fs_dir_raw(spec, cb);    /* demasiado anidado: como antes */
+    c.b = dircol[dir_lvl]; c.n = 0; c.cap = DIRCOL; c.full = 0;
+    dcur = &c;
+    r = fs_dir_raw(spec, dir_collect);
+    if (c.full) {                       /* carpeta grande: otra vez, en un banco */
+        bank = ram_api(RAM_ALLOC, 0, 1, "DIR");
+        if (bank) {
+            c.b = (u8 *)(unsigned long)bank; c.n = 0; c.cap = (unsigned)ram_api(RAM_INFO, 0, 2, 0); c.full = 0;
+            r = fs_dir_raw(spec, dir_collect);
+        }
+    }
+    dcur = prev;
+    if (c.full && !bank)
+        return fs_dir_raw(spec, cb);    /* no hay donde juntarla: como antes */
+    dir_lvl++;
+    for (p = 0; p < c.n; ) {
+        unsigned size;
+        const char *name = (const char *)c.b + p + 5;
+        memcpy(&size, c.b + p, 4);
+        cb(name, size, c.b[p + 4]);
+        p += 5 + (unsigned)strlen(name) + 1;
+    }
+    dir_lvl--;
+    if (bank)
+        ram_api(RAM_FREE, bank, 0, 0);
+    return r;
 }
 
 int fs_read(const char *spec, char *buf, int max, unsigned int *total)
