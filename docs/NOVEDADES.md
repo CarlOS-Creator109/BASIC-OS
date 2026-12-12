@@ -1,5 +1,20 @@
 # Memoria sin encimarse: todo reubicable y candado del kernel (0654, para la Pre-Release 2)
 
+* **IRB y RUBY en la terminal del escritorio**: RUNBIN acepta .BIN reubicables con el escritorio abierto (los de
+  antes siguen solo en la consola). **ESC corta** un programa Ruby colgado (`loop {}`): lanza `Interrupt`, IRB lo
+  muestra y sigue (mruby con `MRB_USE_DEBUG_HOOK`).
+* **DOOM en ventana**: con el escritorio abierto DOOM se abre en una ventana redimensionable (hueco a todo color con
+  `K->overlay`, teclas crudas con `wm_keys`); sin el foco se pausa. Desde la consola sigue a pantalla completa.
+  kapi 19 suma `K->gui_active()`.
+* **BCC con la forma de bos-gcc** y como parte del sistema (preinstalado en /APPS, comando `BCC` en BASIC):
+  `BCC "A.C B.C -DVAL=21 -O DOBLE.BIN"`, `-I` para carpetas de include, sin disco busca en /HOME/BOS, /SRC y la raíz,
+  y sin disco en la salida la deja en /APPS. Sin argumentos abre `bcc>` y acepta la misma línea.
+* **WTK en el kernel** (kapi 19, `wtkcore.c`): los programas con ventanas WTK solo traen su estado; el código está una
+  vez en el kernel. DEMOWIN baja de 19.9 KB a 4.2 KB. `#define WTK_EMBED` para la forma de antes.
+* **bos-gcc** (`tools/bos-gcc`): `bos-gcc hola.c -o HOLA.BIN` compila C normal con `main()` contra la libc de BASIC-OS
+  y saca un .BIN reubicable. Pone solo la cabecera y el arranque si faltan. `-c` para Makefiles, `--sse -lm` para
+  float y math.h, `CC=bos-gcc ./configure --host=x86_64-bos` para portar.
+
 * **Todo lo de la tienda es reubicable**: MPLAY, su plugin MPLAYAV1, MRUBY/IRB/RUBY, BCC (y los .BIN que compila BCC),
   y los .BIN de bas2bin (empaquetados y nativos). Cada uno va a sus propios bancos de RAM, así que PKG, MPLAY,
   NetSurf, COMETAS y los demás pueden estar abiertos a la vez. BCC y bas2bin escriben la tabla RLOC ellos mismos;

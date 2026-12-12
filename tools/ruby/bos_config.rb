@@ -39,6 +39,7 @@ MRuby::CrossBuild.new('bos') do |conf|
   conf.gem File.join(__dir__, 'mruby-bos') # el modulo BOS: la kapi de BASIC-OS en Ruby
 
   conf.defines << 'MRB_UTF8_STRING'        # String#size por caracteres, no bytes
+  conf.defines << 'MRB_USE_DEBUG_HOOK'     # ESC corta un programa colgado (main.c: esc_hook)
   conf.test_runner.command = 'true'        # las pruebas de mruby no corren aqui (corren dentro de BOS)
   conf.bins = []
 end

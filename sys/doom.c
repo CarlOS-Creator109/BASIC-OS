@@ -36,6 +36,7 @@ typedef unsigned long long u64;
 
 void *memset(void *dst, int c, unsigned long n);
 void *memcpy(void *dst, const void *src, unsigned long n);
+int   memcmp(const void *a, const void *b, unsigned long n);
 
 static const struct kapi *K;
 
@@ -789,6 +790,154 @@ static int game_loop(void)
     return e;
 }
 
+/* ================= DOOM EN VENTANA (kapi 19) =================
+ * Con el escritorio abierto Doom no se queda con la pantalla: publica una ventana. Con el foco pide al escritorio un
+ * hueco a todo color (K->overlay, como MPLAY) y pinta ahi su cuadro escalado 4:3; sin el foco se pausa (no hay
+ * teclado que le llegue) y muestra un aviso. Las teclas llegan crudas (wm_keys: pulsar y soltar). El motor
+ * avanza a 35 cuadros por segundo desde frame(), que el escritorio llama ~60 veces por segundo. Si Doom termina
+ * (Salir del menu), la ventana se cierra; al cerrarla, DOOM.APP devuelve los bancos del motor (binload). */
+static struct wctx *WC;
+static int w_dead, w_ovon, w_ov[4], w_paused;
+static unsigned w_t0, w_frame;
+
+static void w_set_rect(int x, int y, int w, int h)
+{
+    int i;
+    dh = h; dw = dh * 4 / 3;
+    if (dw > w) { dw = w; dh = dw * 3 / 4; }
+    if (dw > 4096) dw = 4096;
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    ox = x + (w - dw) / 2; oy = y + (h - dh) / 2;
+    for (i = 0; i < dw; i++) xmap[i] = (u16)((i * SRC_W) / dw);
+    fill_px(x, y, w, h, 0);                 /* las franjas a los lados */
+}
+static void w_ov_off(void) { if (w_ovon) { K->overlay(1, 0); w_ovon = 0; } }
+static void w_pix_text(struct wctx *c, int x, int y, const char *t, int col)
+{
+    const u8 *font = (const u8 *)FONT_ADDR;
+    for (; *t; t++, x += 8) {
+        const u8 *g = font + (u8)*t * 16;
+        int r, k;
+        for (r = 0; r < 16; r++)
+            for (k = 0; k < 8; k++)
+                if ((g[r] & (0x80 >> k)) && x + k < c->w && y + r < c->h && x + k >= 0 && y + r >= 0)
+                    c->pix[(y + r) * c->stride + x + k] = (u8)col;
+    }
+}
+static void w_pause_screen(struct wctx *c)
+{
+    int y;
+    for (y = 0; y < c->h; y++) memset(c->pix + y * c->stride, 0, (unsigned long)c->w);
+    w_pix_text(c, c->w / 2 - 15 * 4, c->h / 2 - 16, "DOOM EN PAUSA", 7);
+    w_pix_text(c, c->w / 2 - 24 * 4, c->h / 2 + 4, "haz clic para seguir", 1);
+    c->damage(c, 0, 0, c->w, c->h);
+}
+static void w_start(struct wctx *c)
+{
+    WC = c;
+    c->title(c, "DOOM");
+    if (K->wm_keys) K->wm_keys(1);
+    w_t0 = K->ms(); w_frame = 0;
+    w_paused = -1;
+}
+static void w_tick(struct wctx *c)
+{
+    unsigned now, due;
+    int r[4];
+    WC = c;
+    if (w_dead) return;
+    if (quit_req) { w_dead = 1; w_ov_off(); c->close(c); return; }
+    if (!c->focus) {                        /* sin teclado: pausa */
+        if (w_paused != 1) { release_all_keys(); w_ov_off(); w_pause_screen(c); w_paused = 1; }
+        snd_pump();
+        w_t0 = K->ms(); w_frame = 0;
+        return;
+    }
+    w_paused = 0;
+    r[0] = c->sx; r[1] = c->sy; r[2] = c->w; r[3] = c->h;
+    if (!w_ovon || memcmp(r, w_ov, sizeof r)) {
+        int rr[4];
+        memcpy(rr, r, sizeof r);
+        if (!K->overlay(0, rr)) { w_ovon = 0; return; }
+        memcpy(w_ov, r, sizeof r);
+        w_ovon = 1;
+        w_set_rect(rr[0], rr[1], rr[2], rr[3]);
+        blit();
+        K->overlay(2, 0);
+    }
+    snd_pump();
+    now = K->ms();
+    due = w_t0 + w_frame * 1000u / 35u;
+    if (now < due) return;
+    if (d_setjmp(jb)) {                     /* Doom llamo a exit (Salir del menu, o un error) */
+        w_dead = 1; w_ov_off(); c->close(c); return;
+    }
+    doom_update();
+    snd_pump();
+    cur_frame++;
+    flush_pending_ups();
+    blit();
+    K->overlay(2, 0);
+    w_frame++;
+    if (now - due > 250u) { w_t0 = now; w_frame = 1; }
+}
+static void w_key(struct wctx *c, int k)
+{
+    (void)c;
+    if (!(k & WK_RAW)) return;              /* los caracteres no: Doom quiere pulsar y soltar */
+    if (k & WK_E0) key_event(0xE0);
+    key_event(WK_SC(k) | ((k & WK_UP) ? 0x80 : 0));
+}
+static void w_resize(struct wctx *c) { (void)c; w_ovon = 0; w_ov[2] = -1; }
+static void w_stop(struct wctx *c)
+{
+    (void)c;
+    w_ov_off();
+    release_all_keys();
+    if (K->wm_keys) K->wm_keys(0);
+    if (snd_on) { K->stream(2, 0, 0); snd_on = 0; }
+    mem_soltar();
+    WC = 0;
+}
+static const struct wapp doom_win = {
+    "DOOM", 640, 480, 320, 240, 1, w_start, w_tick, w_key, 0, w_resize, w_stop
+};
+
+static int en_ventana(void)
+{
+    static char *argv[] = { "doom", 0 };
+    if (!mem_pedir()) {
+        K->print("DOOM: no hay bancos de RAM libres (hacen falta ~64 MB)\n");
+        return 1;
+    }
+    if (!load_wad()) {
+        K->print("DOOM: no encuentro el WAD (DOOM.WAD / DOOM1.WAD): copialo a la particion FAT, junto a DOOM.BIN\n");
+        mem_soltar();
+        return 1;
+    }
+    snd_on = K->stream(0, 0, 0);
+    if (snd_on) K->stream(4, 0, MUS_SR);
+    heap_ptr = 0;
+    memset(HEAP, 0, 4096);
+    doom_set_print(d_print);
+    doom_set_malloc(d_malloc, d_free);
+    doom_set_file_io(d_open, d_close, d_read, d_write, d_seek, d_tell, d_eof);
+    doom_set_gettime(d_gettime);
+    doom_set_exit(d_exit);
+    doom_set_getenv(d_getenv);
+    if (d_setjmp(jb)) {                     /* fallo al arrancar */
+        if (snd_on) { K->stream(2, 0, 0); snd_on = 0; }
+        mem_soltar();
+        K->print("DOOM: el motor no arranco (mira el WAD)\n");
+        return 1;
+    }
+    doom_init(1, argv, snd_on ? 0 : (DOOM_FLAG_HIDE_SOUND_OPTIONS | DOOM_FLAG_HIDE_MUSIC_OPTIONS));
+    w_dead = 0; w_ovon = 0; quit_req = 0;
+    K->wm_publish(&doom_win);
+    return MOD_WINAPP;
+}
+
 int mod_main(const struct kapi *api)
 {
     static char *argv[] = { "doom", 0 };
@@ -800,6 +949,8 @@ int mod_main(const struct kapi *api)
         return 1;
     }
     gfx_init();
+    if (K->ver >= 19 && K->gui_active && K->gui_active() && K->overlay && K->wm_publish)
+        return en_ventana();                /* con el escritorio abierto: en una ventana */
     K->set_tick(0);                         /* el escritorio no debe pintar mientras Doom corre */
     if (!mem_pedir()) {
         /* El gancho del escritorio no se vuelve a armar aqui: lo hace el propio escritorio cuando este

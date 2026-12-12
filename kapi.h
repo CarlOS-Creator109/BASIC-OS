@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 18
+#define KAPI_VER 19
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -139,6 +139,7 @@ struct wapp {
 
 typedef void (*kapi_dirty_cb)(void *user, int x, int y, int w, int h);
 
+struct wtk_api;                     /* sys/wtk.h */
 struct kapi {
     unsigned ver;
     int  (*scr_w)(void);                              /* 0 si no hay modo grafico */
@@ -259,6 +260,9 @@ struct kapi {
      * Despues de esto BOS ya no atiende nada: solo se llama justo antes de saltar. Devuelve cuantos
      * dispositivos tenian el DMA encendido. */
     int (*handoff_prep)(void);
+    /* v19: WTK, el kit de ventanas, vive en el kernel: sys/wtk.h trae solo envoltorios que llaman aqui (ver wtk.h) */
+    const struct wtk_api *wtk;
+    int (*gui_active)(void);                /* v19: 1 si el escritorio esta abierto (DOOM se abre en ventana) */
 };
 
 /* teclas crudas de una ventana (ver wm_keys) */

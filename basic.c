@@ -1365,6 +1365,28 @@ static void ruby_cmd(int irb)
     int r = -1, i, j, k;
     net_args[0] = 0;
     skip_ws();
+    if (irb == 2) {                             /* BCC "hola.c -o HOLA.BIN": el compilador de C, como bos-gcc */
+        if (*tp == '"') {
+            if (!get_spec())
+                return;
+            for (i = 0; spec[i] && i < (int)sizeof net_args - 1; i++)
+                net_args[i] = spec[i];
+            net_args[i] = 0;
+        }
+        for (k = 0; k < (int)(sizeof dsk / sizeof dsk[0]) && r < 0; k++) {
+            const char *d = dsk[k], *f = "/APPS/BCC.BIN";
+            for (i = 0; d[i]; i++) file[i] = d[i];
+            for (j = 0; f[j]; j++) file[i + j] = f[j];
+            file[i + j] = 0;
+            r = plat_runbin(file);
+            if (r == RB_BUSY || r == -6) break;
+        }
+        if (r == RB_BUSY || r == -6)
+            exec_fail(r);
+        else if (r < 0)
+            puts_("NO ENCUENTRO /APPS/BCC.BIN (VIENE CON EL SISTEMA; SI LO BORRASTE, BAJALO CON PKG)\n");
+        return;
+    }
     if (!irb && *tp == '"') {
         if (!get_spec())
             return;
@@ -1381,7 +1403,7 @@ static void ruby_cmd(int irb)
         if (r == RB_BUSY || r == -6) break;
     }
     if (r == RB_BUSY)
-        puts_("IRB Y RUBY CORREN EN LA CONSOLA: SAL DEL DESKTOP Y ESCRIBELO AHI\n");
+        puts_("IRB.BIN/MRUBY.BIN ES DE LOS DE ANTES (SIN REUBICAR): ACTUALIZA RUBY CON PKG, O USALO EN LA CONSOLA\n");
     else if (r == -6)
         exec_fail(r);
     else if (r < 0)
@@ -2212,6 +2234,8 @@ static void exec_statement(void)
         r = plat_runbin(file);
         if (r < 0)
             exec_fail(r);
+    } else if (kw("BCC")) {                     /* BCC "hola.c -o HOLA.BIN -DX": compilador de C (como bos-gcc) */
+        ruby_cmd(2);
     } else if (kw("IRB")) {                     /* el paquete RUBY de la tienda: IRB interactivo */
         ruby_cmd(1);
     } else if (kw("RUBY")) {                    /* RUBY "HOLA.RB ARGS": corre un programa .rb con MRUBY */

@@ -41,8 +41,13 @@ static int probar_elf(const struct kapi *K)
         if ((int)K->binload(0, where_elf[i], 0, 0, "DOOM", mem) != 0)
             continue;
         rc = ((int (*)(const struct kapi *))(unsigned long)mem[2])(K);
+        if (rc == MOD_WINAPP) {             /* en una ventana (escritorio abierto): el motor sigue vivo */
+            const struct wapp *a = K->wm_take();
+            const struct wapp *pub = a ? (const struct wapp *)(unsigned long)K->binload(2, 0, a, 0, 0, mem) : 0;
+            if (pub) { K->wm_publish(pub); return MOD_WINAPP; }
+        }
         K->binload(1, 0, 0, 0, 0, mem);     /* devolver los bancos del motor */
-        return rc;
+        return rc == MOD_WINAPP ? 1 : rc;
     }
     return -1;
 }

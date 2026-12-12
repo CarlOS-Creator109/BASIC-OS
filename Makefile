@@ -45,7 +45,7 @@ LIBO    := lib.o
 endif
 LDFLAGS := -m $(LDEMU) -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
-OBJS := $(ENTRYO) kernel.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
+OBJS := $(ENTRYO) kernel.o wtkcore.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
         hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o
 
 # todas las versiones; la de video solo si hay un .BVC (make VIDEO=mi.bvc)
@@ -82,8 +82,14 @@ entry.o: entry.asm thunk.bin
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
 # de Arch, hacen el codigo mas grande con -O2). basic.o paso a -Os con ring 3 (ahorra ~11 KB). VGA y audio siguen en -O2.
-KOS      := basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
+KOS      := fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
+ifeq ($(ARCH),32)
+KOS      += audio.o      # el de 32 bits (v86 en la web) tiene solo 306 sectores: con WTK en el kernel no cabia
+endif
+# WTK del kernel (kapi 19): sys/wtk.h compilado una vez, con -Os para que quepa en KSECT
+wtkcore.o: wtkcore.c sys/wtk.h sys/ui.h kapi.h
+	$(CC) $(CFLAGS) -Os -I. -Wno-unused-function -c $< -o $@
 
 # ---- programas de anillo 3 (user/*.c -> user/bin/NOMBRE.ELF) --------------------------------------
 # Se compilan con musl. Los .ELF van EN EL REPO, asi que quien no tenga musl-gcc arma la imagen igual con
@@ -411,14 +417,14 @@ endef
 $(foreach a,$(STORECAPPS),$(eval $(call STORECAPP,$(a))))
 
 store: $(foreach a,$(STOREAPPS) $(STORECAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN
-# Lo que va PREINSTALADO en /APPS de las imagenes grandes (super, bfs). Por defecto, como siempre: solo COMETAS (el
-# ejemplo de icono en el escritorio); todo lo demas de la tienda se baja con PKG.
-#   make super                  /APPS = COMETAS.BIN
+# Lo que va PREINSTALADO en /APPS de las imagenes grandes (super, bfs). Por defecto: COMETAS (el ejemplo de icono
+# en el escritorio) y BCC (el compilador de C del sistema: comando BCC); lo demas de la tienda se baja con PKG.
+#   make super                  /APPS = COMETAS.BIN BCC.BIN
 #   make super PREINST=nada     /APPS vacia
 #   make super PREINST=todo     todo store/ (MRUBY, IRB, MPLAY...) y los ejemplos .RB en /HOME/BOS: para probar sin red
 #                               o para subir al hub desde BOS (PKG -> S -> HD0.1:/APPS/NOMBRE.BIN)
 PREINST ?= antes
-STOREBUILT := $(foreach a,$(STOREAPPS) $(STORECAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN
+STOREBUILT := $(foreach a,$(STOREAPPS) $(STORECAPPS),store/$(shell echo $(a) | tr a-z A-Z).BIN) store/COMETAS.BIN store/BCC.BIN
 ifeq ($(PREINST),todo)
 APPSPRE := $(sort $(STOREBUILT) $(wildcard store/*.BIN))
 RUBYEJ  := $(wildcard tools/ruby/ejemplos/*.RB)
@@ -426,7 +432,7 @@ else ifeq ($(PREINST),nada)
 APPSPRE :=
 RUBYEJ  :=
 else
-APPSPRE := store/COMETAS.BIN
+APPSPRE := store/COMETAS.BIN store/BCC.BIN
 RUBYEJ  :=
 endif
 # si cambia PREINST hay que rehacer la imagen aunque no haya cambiado ningun archivo
@@ -655,7 +661,7 @@ MINIDIR  := build-mini
 MINIOBJS := entry.o $(addprefix $(MINIDIR)/,$(filter-out entry.o basic.o store.o,$(OBJS)) nobasic.o)
 $(MINIDIR)/%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h
 	@mkdir -p $(MINIDIR)
-	$(CC) $(CFLAGS) -Os -DBOS_MINI -c $< -o $@
+	$(CC) $(CFLAGS) -Os -DBOS_MINI -I. -c $< -o $@
 $(MINIDIR)/kernel.bin: $(MINIOBJS) linker.ld
 	ld $(LDFLAGS) $(MINIOBJS) -o $(MINIDIR)/kernel.elf
 	objcopy -O binary $(MINIDIR)/kernel.elf $@

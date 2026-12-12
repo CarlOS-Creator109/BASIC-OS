@@ -119,6 +119,21 @@ static char *path_join(const char *dir, const char *name, int nlen)
     return p;
 }
 
+/* carpetas de -I (BCC "... -IHD0.1:/SRC/INC"): se buscan despues de la del archivo y antes de los de serie */
+static const char *bcc_incdirs[8];
+static int bcc_nincdirs;
+static char *read_incdirs(const char *name, int nlen, int *len, char **full)
+{
+    int i;
+    for (i = 0; i < bcc_nincdirs; i++) {
+        char *t;
+        *full = path_join(bcc_incdirs[i], name, nlen);
+        t = plat_read(*full, len);
+        if (t) return t;
+    }
+    return 0;
+}
+
 static Token *read_include(Token *dirtok, char *name, int nlen, int angle, Token *rest)
 {
     char *full = 0, *text = 0;
@@ -132,6 +147,8 @@ static Token *read_include(Token *dirtok, char *name, int nlen, int angle, Token
         full = path_join(dir_of(dirtok->file->name), name, nlen);
         text = plat_read(full, &len);
     }
+    if (!text && !angle)
+        text = read_incdirs(name, nlen, &len, &full);
     if (!text) {
         char *nm = sdup(name, nlen);
         bt = bcc_header(nm);
@@ -146,6 +163,8 @@ static Token *read_include(Token *dirtok, char *name, int nlen, int angle, Token
         full = path_join(dir_of(dirtok->file->name), name, nlen);
         text = plat_read(full, &len);
     }
+    if (!text && angle)
+        text = read_incdirs(name, nlen, &len, &full);
     if (!text)
         error_tok2(dirtok, "no encuentro el archivo de #include", sdup(name, nlen));
     if (once_seen(full))

@@ -2,7 +2,9 @@
  * marcos, lienzos para dibujar y una barra de menus. El programa solo DECLARA los controles y recibe avisos; WTK los dibuja,
  * lleva el foco (Tab), el teclado, el raton y el cambio de tamano de la ventana.
  *
- * Sirve igual para las apps de /SYS (.APP) y para los programas de la tienda (.BIN): es una cabecera, se compila dentro.
+ * Sirve igual para las apps de /SYS (.APP) y para los programas de la tienda (.BIN). Desde kapi 19 el codigo vive una
+ * sola vez en el kernel (K->wtk) y esta cabecera solo trae envoltorios; con #define WTK_EMBED antes del include se
+ * compila dentro del programa como antes (para kernels viejos).
  *
  *   #include "sys/wtk.h"
  *   static char nombre[32];
@@ -62,7 +64,8 @@ struct wt_widget {
 
 struct wt_menu { char title[16]; const char *const *items; int n; void (*cb)(int item); int x, w; };
 
-static struct {
+/* el estado de UNA ventana de WTK. Con WTK global (kapi 19) vive en el programa y el codigo en el kernel */
+struct wt_inst {
     struct wt_widget w[WT_MAX];
     int n;
     struct wt_menu m[WT_MENUS];
@@ -80,7 +83,67 @@ static struct {
     void (*on_close)(void);
     void (*on_resize)(int w, int h);
     struct wapp app;
-} WT;
+    unsigned last_ms;                      /* ultimo cuadro (parpadeo del cursor) */
+};
+
+/* WTK GLOBAL (kapi 19): el codigo de WTK esta UNA vez, en el kernel; los programas solo llaman a K->wtk. Asi pesan
+ * menos, todos se ven igual y un arreglo en WTK les llega a todos sin recompilarlos.
+ *   por defecto        -> global (hace falta kapi 19)
+ *   #define WTK_EMBED  -> el codigo dentro del programa, como antes (para correr en kernels viejos)
+ *   WTK_CORE           -> lo usa el kernel (wtkcore.c) para tener el codigo */
+struct wtk_api {
+    unsigned ver, inst_size;
+    void (*use)(struct wt_inst *i);        /* "estas son mis ventana y controles" (lo hacen los envoltorios) */
+    int *ev;
+    int  (*label)(int x, int y, const char *t);
+    int  (*button)(int x, int y, int w, int h, const char *t, void (*cb)(int));
+    int  (*check)(int x, int y, const char *t, int *v, void (*cb)(int));
+    int  (*input)(int x, int y, int w, char *buf, int max, void (*cb)(int));
+    int  (*list)(int x, int y, int w, int h, const char *const *items, int n, int *sel, void (*cb)(int));
+    int  (*progress)(int x, int y, int w, int h, int *v, int max);
+    int  (*box)(int x, int y, int w, int h, const char *title);
+    int  (*canvas)(int x, int y, int w, int h, void (*draw)(struct surf *, int, int), void (*click)(int, int, int, int));
+    void (*menu)(const char *title, const char *const *items, int n, void (*cb)(int item));
+    void (*anchor)(int id, int flags);
+    void (*text)(int id, const char *t);
+    void (*color)(int id, int fg, int bg);
+    void (*show)(int id, int on);
+    void (*enable)(int id, int on);
+    void (*items)(int id, const char *const *items, int n);
+    void (*focus)(int id);
+    void (*redraw)(void);
+    void (*background)(int color);
+    void (*msg)(const char *t);
+    void (*title)(const char *t);
+    void (*close)(void);
+    void (*on_tick)(void (*fn)(void));
+    void (*on_key)(int (*fn)(int k));
+    int  (*keys)(int on);
+    void (*on_close)(void (*fn)(void));
+    void (*on_resize)(void (*fn)(int w, int h));
+    int  (*width)(void);
+    int  (*height)(void);
+    int  (*top)(void);
+    int  (*window)(const char *title, int w, int h, int resizable, void (*build)(void));
+};
+
+#if defined(WTK_CORE)
+static struct wt_inst *wt_cur;
+/* las ventanas publicadas que todavia no abre el escritorio: start() no dice de quien es, se toman en orden */
+static struct wt_inst *wt_pend[8];
+static int wt_npend;
+static const struct kapi *wt_k;
+#define WT (*wt_cur)
+#define WT_BIND(c) (wt_cur = (struct wt_inst *)(c)->priv, K = wt_k)
+#elif defined(WTK_EMBED)
+static struct wt_inst wt_one;
+#define WT wt_one
+#define WT_BIND(c) ((void)0)
+#else
+#define WTK_GLOBAL 1
+#endif
+
+#ifndef WTK_GLOBAL
 WT_FN int wt_ev;
 
 /* ---------- crear controles ---------- */
@@ -421,6 +484,7 @@ WT_FN int wt_menu_pick(int k)
 
 WT_FN void wt_key_cb(struct wctx *c, int k)
 {
+    WT_BIND(c);
     struct wt_widget *g;
     WT.c = c;
     if (k & WK_RAW) {                                       /* scancode: no es para los controles ni los menus */
@@ -481,6 +545,7 @@ WT_FN void wt_key_cb(struct wctx *c, int k)
 
 WT_FN void wt_mouse_cb(struct wctx *c, int x, int y, int btn, int prev)
 {
+    WT_BIND(c);
     int press = (btn & 1) && !(prev & 1), release = !(btn & 1) && (prev & 1), i;
     WT.c = c;
     if (WT.msg[0]) {
@@ -566,6 +631,15 @@ WT_FN void wt_mouse_cb(struct wctx *c, int x, int y, int btn, int prev)
 
 WT_FN void wt_start_cb(struct wctx *c)
 {
+#ifdef WTK_CORE
+    int i;
+    if (!wt_npend) return;
+    wt_cur = wt_pend[0];
+    for (i = 1; i < wt_npend; i++) wt_pend[i - 1] = wt_pend[i];
+    wt_npend--;
+    c->priv = wt_cur;
+    K = wt_k;
+#endif
     WT.c = c;
     WT.n = 0; WT.nm = 0; WT.open = -1; WT.hover = -1;
     WT.focus = -1; WT.pressed = -1; WT.msg[0] = 0;
@@ -580,17 +654,17 @@ WT_FN void wt_start_cb(struct wctx *c)
 
 WT_FN void wt_frame_cb(struct wctx *c)
 {
-    static unsigned last;
     unsigned now;
+    WT_BIND(c);
     WT.c = c;
     now = K->ms();
-    if (last && now - last < 1000) {
+    if (WT.last_ms && now - WT.last_ms < 1000) {
         unsigned before = WT.blink;
-        WT.blink += now - last;
+        WT.blink += now - WT.last_ms;
         if (wt_ok(WT.focus) && WT.w[WT.focus].type == WT_INPUT && before / 500 != WT.blink / 500)
             WT.dirty = 1;
     }
-    last = now;
+    WT.last_ms = now;
     if (WT.tick)
         WT.tick();
     if (WT.dirty)
@@ -599,6 +673,7 @@ WT_FN void wt_frame_cb(struct wctx *c)
 
 WT_FN void wt_resize_cb(struct wctx *c)
 {
+    WT_BIND(c);
     WT.c = c;
     wt_layout();
     if (WT.on_resize)
@@ -609,7 +684,7 @@ WT_FN void wt_resize_cb(struct wctx *c)
 
 WT_FN void wt_stop_cb(struct wctx *c)
 {
-    (void)c;
+    WT_BIND(c);
     if (WT.on_close)
         WT.on_close();
     WT.c = 0;
@@ -634,8 +709,54 @@ WT_FN int wt_window(const char *title, int w, int h, int resizable, void (*build
     WT.app.mouse = wt_mouse_cb;
     WT.app.resize = wt_resize_cb;
     WT.app.stop = wt_stop_cb;
+#ifdef WTK_CORE
+    if (wt_npend < 8) wt_pend[wt_npend++] = wt_cur;
+#endif
     K->wm_publish(&WT.app);
     return MOD_WINAPP;
 }
+
+#else /* WTK_GLOBAL: envoltorios. El codigo esta en el kernel (K->wtk); aqui solo va el estado de la ventana */
+static struct wt_inst wt_me;
+static inline const struct wtk_api *wtk_(void) { K->wtk->use(&wt_me); return K->wtk; }
+#define wt_ev (*K->wtk->ev)
+WT_FN int wt_label(int x, int y, const char *t) { return wtk_()->label(x, y, t); }
+WT_FN int wt_button(int x, int y, int w, int h, const char *t, void (*cb)(int)) { return wtk_()->button(x, y, w, h, t, cb); }
+WT_FN int wt_check(int x, int y, const char *t, int *v, void (*cb)(int)) { return wtk_()->check(x, y, t, v, cb); }
+WT_FN int wt_input(int x, int y, int w, char *buf, int max, void (*cb)(int)) { return wtk_()->input(x, y, w, buf, max, cb); }
+WT_FN int wt_list(int x, int y, int w, int h, const char *const *items, int n, int *sel, void (*cb)(int)) { return wtk_()->list(x, y, w, h, items, n, sel, cb); }
+WT_FN int wt_progress(int x, int y, int w, int h, int *v, int max) { return wtk_()->progress(x, y, w, h, v, max); }
+WT_FN int wt_box(int x, int y, int w, int h, const char *title) { return wtk_()->box(x, y, w, h, title); }
+WT_FN int wt_canvas(int x, int y, int w, int h, void (*draw)(struct surf *, int, int), void (*click)(int, int, int, int)) { return wtk_()->canvas(x, y, w, h, draw, click); }
+WT_FN void wt_menu(const char *title, const char *const *items, int n, void (*cb)(int item)) { wtk_()->menu(title, items, n, cb); }
+WT_FN void wt_anchor(int id, int flags) { wtk_()->anchor(id, flags); }
+WT_FN void wt_text(int id, const char *t) { wtk_()->text(id, t); }
+WT_FN void wt_color(int id, int fg, int bg) { wtk_()->color(id, fg, bg); }
+WT_FN void wt_show(int id, int on) { wtk_()->show(id, on); }
+WT_FN void wt_enable(int id, int on) { wtk_()->enable(id, on); }
+WT_FN void wt_items(int id, const char *const *items, int n) { wtk_()->items(id, items, n); }
+WT_FN void wt_focus(int id) { wtk_()->focus(id); }
+WT_FN void wt_redraw(void) { wtk_()->redraw(); }
+WT_FN void wt_background(int color) { wtk_()->background(color); }
+WT_FN void wt_msg(const char *t) { wtk_()->msg(t); }
+WT_FN void wt_title(const char *t) { wtk_()->title(t); }
+WT_FN void wt_close(void) { wtk_()->close(); }
+WT_FN void wt_on_tick(void (*fn)(void)) { wtk_()->on_tick(fn); }
+WT_FN void wt_on_key(int (*fn)(int k)) { wtk_()->on_key(fn); }
+WT_FN int wt_keys(int on) { return wtk_()->keys(on); }
+WT_FN void wt_on_close(void (*fn)(void)) { wtk_()->on_close(fn); }
+WT_FN void wt_on_resize(void (*fn)(int w, int h)) { wtk_()->on_resize(fn); }
+WT_FN int wt_width(void) { return wtk_()->width(); }
+WT_FN int wt_height(void) { return wtk_()->height(); }
+WT_FN int wt_top(void) { return wtk_()->top(); }
+WT_FN int wt_window(const char *title, int w, int h, int resizable, void (*build)(void))
+{
+    if (K->ver < 19 || !K->wtk || K->wtk->inst_size > sizeof wt_me) {
+        K->print("\nEste programa usa WTK del kernel (kapi 19): actualiza BASIC-OS.\n");
+        return MOD_OK;
+    }
+    return wtk_()->window(title, w, h, resizable, build);
+}
+#endif /* WTK_GLOBAL */
 
 #endif

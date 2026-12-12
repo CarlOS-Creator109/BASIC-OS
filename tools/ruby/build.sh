@@ -20,7 +20,7 @@ MUSL=$(dirname "$(musl-gcc -v 2>&1 | grep -o '[^ "]*musl-gcc.specs' | head -1)")
 [ -f "$MUSL/libc.a" ] || { echo "no encuentro la libc.a de musl"; exit 1; }
 LIBGCC=$(gcc -print-libgcc-file-name)
 [ -x "$TOP/tools/mkreloc" ] || cc -O2 -Wall -o "$TOP/tools/mkreloc" "$TOP/tools/mkreloc.c"
-CF="-O2 -fno-pic -fno-pie -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables -I$TOP -Imruby/include"
+CF="-DMRB_UTF8_STRING -DMRB_USE_DEBUG_HOOK -O2 -fno-pic -fno-pie -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables -I$TOP -Imruby/include"
 musl-gcc $CF -mgeneral-regs-only -c "$MP/linux.c" -o linux.o
 musl-gcc -c "$MP/syscall.S" -o syscall.o
 mkdir -p "$TOP/store"

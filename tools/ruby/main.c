@@ -126,6 +126,31 @@ static int leer(const char *prompt, char *b, int max)
 }
 
 /* exit/quit de Ruby lanzan BOSExit (mruby-bos/mrblib/bos.rb): no es un error */
+/* ESC corta lo que este corriendo (un loop {} sin fin, por ejemplo): mruby llama a esto antes de cada instruccion
+ * (MRB_USE_DEBUG_HOOK) y cada 32768 se mira el teclado. Se lanza Interrupt, que es Exception y no StandardError:
+ * un "rescue => e" del programa no se lo traga. IRB lo muestra y sigue; MRUBY termina. */
+static void esc_hook(mrb_state *mrb, const struct mrb_irep *irep, const mrb_code *pc, mrb_value *regs)
+{
+    static unsigned n;
+    int e;
+    (void)irep; (void)pc; (void)regs;
+    if (++n & 0x7FFF) return;
+    e = K->esc();
+    bos_after_kernel();
+    if (!e) return;
+    while (K->poll()) bos_after_kernel();       /* que la tecla ESC no le llegue despues a IRB (que sale con ESC) */
+    bos_after_kernel();
+    mrb_raise(mrb, mrb_class_get(mrb, "Interrupt"), "ESC: programa cortado");
+}
+static void con_esc(mrb_state *mrb)
+{
+    if (!mrb_class_defined(mrb, "Interrupt"))
+        mrb_define_class(mrb, "Interrupt", mrb->eException_class);
+    mrb->code_fetch_hook = esc_hook;
+    K->esc();                                   /* un ESC viejo no cuenta */
+    bos_after_kernel();
+}
+
 static int es_salida(mrb_state *mrb, int *status)
 {
     struct RClass *c;
@@ -206,6 +231,7 @@ static int ruby_main(int argc, char **argv, char **envp)
 
     mrb = mrb_open();
     if (!mrb) { kp("IRB: no hay memoria para mruby\n"); return 1; }
+    con_esc(mrb);
     banner();
     kp("Escribe Ruby y Enter. Flechas = historial. exit o ESC = salir.\n");
     cx = mrb_ccontext_new(mrb);
@@ -256,6 +282,7 @@ static int ruby_main(int argc, char **argv, char **envp)
                         if (e && MRB_ENV_LEN(e) < pr->body.irep->nlocals)
                             MRB_ENV_SET_LEN(e, pr->body.irep->nlocals);
                     }
+                    K->esc(); bos_after_kernel();          /* un ESC de antes no corta esta linea */
                     r = mrb_vm_run(mrb, pr, mrb_top_self(mrb), keep);
                     keep = pr->body.irep->nlocals;
                     if (es_salida(mrb, 0)) {
@@ -351,6 +378,7 @@ static int ruby_main(int argc, char **argv, char **envp)
 
     mrb = mrb_open();
     if (!mrb) { kp("MRUBY: no hay memoria para mruby\n"); free(src); return 1; }
+    con_esc(mrb);
     av = mrb_ary_new(mrb);
     while (linea[i]) {                                  /* ARGV: lo que va despues del archivo */
         char w[LMAX];

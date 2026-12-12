@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# bos-gcc - compila C para BASIC-OS con el gcc de tu Linux, en un solo paso:
+#
+#     bos-gcc hola.c -o HOLA.BIN            programa con main() normal (printf, fopen, malloc... de libc/)
+#     bos-gcc a.c b.c -O2 -DX=1 -o JUEGO.BIN
+#     bos-gcc -c a.c -o a.o                 solo compilar (para Makefiles y ./configure)
+#     bos-gcc a.o b.o -o JUEGO.BIN          enlazar
+#     bos-gcc --sse -lm fisica.c -o F.BIN   con float/double y math.h (compila con SSE y enlaza libm)
+#
+# El .BIN sale REUBICABLE (tabla RLOC): va a sus propios bancos de RAM y puede estar abierto junto a PKG, MPLAY...
+# Lo que pone solo, si tu codigo no lo trae:
+#   - la cabecera PCBM (mod_head.h)
+#   - mod_main, que arranca la libc y llama a tu main() (BOS_MAIN de <bos.h>)
+# Si ya escribiste mod_main (un modulo de la kapi a mano), se respeta.
+#
+# Para portar con autotools:  CC=bos-gcc ./configure --host=x86_64-bos  (y luego make)
+# Instalarlo:  ln -s ~/BASIC-OS/pc-basic/tools/bos-gcc ~/.local/bin/bos-gcc
+# Necesita compilado en el arbol de BASIC-OS:  make libc tools/mkreloc  (lib.o sale con make)
+set -e
+TOP=${BOS_TOP:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}
+CC=${BOS_HOSTCC:-gcc}
+
+uso() {
+    sed -n '2,20p' "$(readlink -f "$0")" | sed 's/^# \{0,1\}//'
+    exit "${1:-0}"
+}
+
+OUT=""; SOLO_C=0; SSE=0; LIBM=0; VERBOSE=0
+SRCS=(); OBJS=(); CF=(); EXTRA_LD=()
+OPT="-Os"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) OUT="$2"; shift ;;
+        -o*) OUT="${1#-o}" ;;
+        -c) SOLO_C=1 ;;
+        --sse) SSE=1 ;;
+        -lm) LIBM=1; SSE=1 ;;
+        -l*|-L*|-pthread|-static|-shared|-rdynamic|-Wl,*) ;;   # no hay bibliotecas dinamicas: se ignoran
+        -O*) OPT="$1" ;;
+        -g*|-pipe|-fPIC|-fpic|-fPIE|-fpie|-pie|-no-pie|-m64|-march=*|-mtune=*) ;;  # no aplican
+        -I*|-D*|-U*|-W*|-std=*|-f*|-include) CF+=("$1"); [ "$1" = -include ] && { CF+=("$2"); shift; } ;;
+        -v) VERBOSE=1 ;;
+        -h|--help) uso 0 ;;
+        --version) echo "bos-gcc (BASIC-OS) sobre $($CC --version | head -1)"; exit 0 ;;
+        -E) shift; exec $CC -E -nostdinc -isystem "$($CC -print-file-name=include)" -I"$TOP/libc/include" -I"$TOP" "${CF[@]}" "$@" ;;
+        *.c|*.S|*.s) SRCS+=("$1") ;;
+        *.o|*.a) OBJS+=("$1") ;;
+        -*) echo "bos-gcc: no conozco $1 (lo ignoro)" >&2 ;;
+        *) echo "bos-gcc: que es $1?" >&2; exit 1 ;;
+    esac
+    shift
+done
+[ ${#SRCS[@]} -gt 0 ] || [ ${#OBJS[@]} -gt 0 ] || uso 1
+
+for f in "$TOP/lib.o" "$TOP/libc/libc.o" "$TOP/tools/mkreloc" "$TOP/mod.ld"; do
+    [ -e "$f" ] || { echo "bos-gcc: falta $f (en $TOP: make && make libc tools/mkreloc)" >&2; exit 1; }
+done
+if [ "$(od -An -tx1 -j4 -N1 "$TOP/lib.o" | tr -d ' ')" != 02 ]; then
+    echo "bos-gcc: $TOP/lib.o es de 32 bits; compila BASIC-OS de 64 bits (make)" >&2; exit 1
+fi
+
+FLAGS=(-std=gnu17 -m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin
+       -fno-asynchronous-unwind-tables -fcf-protection=none -mno-red-zone -mcmodel=small "$OPT" -w
+       -nostdinc -isystem "$($CC -print-file-name=include)" -I"$TOP/libc/include" -I"$TOP")
+[ $SSE = 1 ] || FLAGS+=(-mgeneral-regs-only)
+run() { [ $VERBOSE = 1 ] && echo "$*" >&2; "$@"; }
+
+TMP=$(mktemp -d /tmp/bos-gcc.XXXXXX)
+trap 'rm -rf "$TMP"' EXIT
+
+# 1) compilar
+for s in "${SRCS[@]}"; do
+    o="$TMP/$(basename "${s%.*}").o"
+    [ $SOLO_C = 1 ] && o="${OUT:-$(basename "${s%.*}").o}"
+    [ $SOLO_C = 1 ] && [ ${#SRCS[@]} -gt 1 ] && o="$(basename "${s%.*}").o"
+    run $CC "${FLAGS[@]}" "${CF[@]}" -c "$s" -o "$o"
+    OBJS+=("$o")
+done
+[ $SOLO_C = 1 ] && exit 0
+
+# 2) lo que falte: cabecera y mod_main
+DEF=$(nm "${OBJS[@]}" 2>/dev/null | awk '$2 ~ /[TtDdBbRr]/ {print $3}')
+HDR=0
+for o in "${OBJS[@]}"; do objdump -h "$o" 2>/dev/null | grep -q ' \.header ' && HDR=1; done
+if [ $HDR = 0 ]; then
+    printf '#include "mod_head.h"\n' > "$TMP/hdr.c"
+    run $CC "${FLAGS[@]}" -c "$TMP/hdr.c" -o "$TMP/hdr.o"; OBJS+=("$TMP/hdr.o")
+fi
+if ! echo "$DEF" | grep -qx mod_main; then
+    if echo "$DEF" | grep -qx main; then
+        printf '#include <bos.h>\nint main(int, char **);\nBOS_MAIN(main)\n' > "$TMP/arranque.c"
+        run $CC "${FLAGS[@]}" -c "$TMP/arranque.c" -o "$TMP/arranque.o"; OBJS+=("$TMP/arranque.o")
+    else
+        echo "bos-gcc: no hay main() ni mod_main()" >&2; exit 1
+    fi
+fi
+[ $LIBM = 1 ] && EXTRA_LD+=("$TOP/libc/libm.o")
+
+# 3) enlazar dos veces (0x9000000 y 0x19000000) y sacar la tabla de direcciones
+[ -n "$OUT" ] || OUT="$(basename "${SRCS[0]:-${OBJS[0]}}" | sed 's/\.[^.]*$//' | tr a-z A-Z).BIN"
+LD=(ld -m elf_x86_64 -T "$TOP/mod.ld" -nostdlib -z noexecstack --no-warn-rwx-segments)
+run "${LD[@]}" --defsym=MODBASE=0x9000000 "${OBJS[@]}" "${EXTRA_LD[@]}" "$TOP/libc/libc.o" "$TOP/lib.o" -o "$TMP/lo.elf"
+run "${LD[@]}" --defsym=MODBASE=0x19000000 "${OBJS[@]}" "${EXTRA_LD[@]}" "$TOP/libc/libc.o" "$TOP/lib.o" -o "$TMP/hi.elf"
+objcopy -O binary "$TMP/lo.elf" "$TMP/lo.bin"
+objcopy -O binary "$TMP/hi.elf" "$TMP/hi.bin"
+run "$TOP/tools/mkreloc" "$TMP/lo.bin" "$TMP/hi.bin" "$OUT" >/dev/null
+[ $VERBOSE = 1 ] && echo "bos-gcc: $OUT ($(stat -c %s "$OUT") bytes, reubicable)" >&2
+exit 0

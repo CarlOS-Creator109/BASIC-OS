@@ -18,7 +18,7 @@ El kernel carga el módulo (PCBM plano o ELF, ver `ELF-LOADER.md`), y llama a `m
 Dentro no hay libc: nada de `printf`, `malloc`, `memcpy`… solo `K`. Si necesitas memoria, pídela con
 `K->ram`. Si necesitas copiar bytes, escribe tu propio bucle.
 
-**Versión actual: `KAPI_VER 18`** (campo `K->ver`). Los campos se agregan al final entre versiones;
+**Versión actual: `KAPI_VER 19`** (campo `K->ver`). Los campos se agregan al final entre versiones;
 los viejos no se mueven, así que un módulo viejo sigue cargando. Comprueba `K->ver >= N` antes de usar
 algo de una versión nueva.
 
@@ -94,6 +94,15 @@ BCC compila, y los .BIN de bas2bin (empaquetados y nativos).
 `rsp` sin moverlo. Como corren en el anillo 0, el procesador dejaba ahí el marco de cada interrupción del reloj. Desde
 0654 las IRQ entran por una pila IST de paso que copia el marco 128 bytes más abajo antes de seguir: los programas
 compilados sin `-mno-red-zone` ya no se rompen al azar.
+
+## WTK en el kernel: `K->wtk` *(v19)*
+
+El kit de ventanas (`sys/wtk.h`: botones, cajas, listas, lienzos, menús) vive una sola vez en el kernel
+(`wtkcore.c`). Un programa que hace `#include "sys/wtk.h"` recibe solo envoltorios y su propio estado
+(`struct wt_inst`), y cada `wt_*` llama por `K->wtk`. DEMOWIN pasó de 19.9 KB a 4.2 KB, todos los programas se ven
+igual y un arreglo en WTK les llega sin recompilarlos. Para correr en kernels anteriores a la v19, pon
+`#define WTK_EMBED` antes del include y el código se compila dentro del programa, como antes. Con un kernel viejo y
+sin `WTK_EMBED`, `wt_window` avisa en vez de abrir la ventana.
 
 ## Códigos de retorno de `mod_main`
 

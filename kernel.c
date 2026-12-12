@@ -314,6 +314,7 @@ static void api_con_size(int *c, int *r)          /* kapi 12 */
     if (r) *r = vga_rows();
 }
 
+extern const struct wtk_api wtk_core;    /* wtkcore.c */
 const struct kapi kernel_api = {
     KAPI_VER, api_scr_w, api_scr_h, api_poll, api_mouse, api_ms, api_sleep, api_sound, blk_line,
     api_dir, api_read, api_exec, api_load_basic, kbd_esc, api_seed,
@@ -329,7 +330,7 @@ const struct kapi kernel_api = {
     basic_do, basic_eval, vga_col,
     fb_overlay, ram_api, task_api, api_fsop,
     fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again,
-    bin_api, fb_cursor_shape, api_wm_keys, api_handoff_prep
+    bin_api, fb_cursor_shape, api_wm_keys, api_handoff_prep, &wtk_core, vga_gui_active
 };
 
 static int is_gui(const char *n)
@@ -439,9 +440,8 @@ int plat_runbin(const char *spec)
     unsigned total = 0;
     int n, r;
     int (*entry)(const struct kapi *);
-    if (vga_gui_active())
-        return MODERR_BUSY;
-    {   /* .BIN reubicable: a sus propios bancos, con el nombre del archivo */
+    {   /* .BIN reubicable: a sus propios bancos, con el nombre del archivo. Tambien desde la terminal del escritorio:
+         * no toca la zona fija ni la pantalla, escribe en la terminal como PKG */
         unsigned long long o[3];
         char own[12];
         int i, k = 0;
@@ -451,6 +451,8 @@ int plat_runbin(const char *spec)
         r = (int)bin_api(0, spec, 0, 0, own, o);
         if (r < 0)
             return r;
+        if (r == 1 && vga_gui_active())         /* de los de antes (0x9000000, pantalla propia): solo en la consola */
+            return MODERR_BUSY;
         if (r == 0) {
             entry = (int (*)(const struct kapi *))(unsigned long)o[2];
             r = entry(&kernel_api);
