@@ -1,5 +1,42 @@
 # Memoria sin encimarse: todo reubicable y candado del kernel (0654, para la Pre-Release 2)
 
+* **Escritorio nuevo** (GUI.SYS):
+  - Botón **INICIO** con la B del sistema: abre un menú con todos los programas (los de la tienda con icono también),
+    **FONDO DE PANTALLA**, **ORDENAR ICONOS** y **SALIR DEL ESCRITORIO**. La franja del menú lleva BASIC-OS en
+    vertical, como el logo.
+  - En la barra: programas **anclados** (de fábrica TERMINAL, ARCHIVOS y COSMOS), las ventanas abiertas, el
+    **icono de red** (verde = con IP, amarillo = tarjeta sin IP, gris con X = sin tarjeta) y la hora.
+  - **Clic derecho**: en la barra, anclar o quitar programas; en un icono, abrirlo o anclarlo; en el escritorio,
+    fondo y ordenar iconos.
+  - Los **iconos se arrastran** a donde quieras (se abren con un clic sin moverlos).
+  - Todo se guarda en `DESK.CFG` (fondo, imagen, anclados y lugar de cada icono).
+  - **Fondos nuevos**: **B 3D** (el cubo con la B del sistema en las caras y las estrellas detrás, el de fábrica),
+    **MAR** (atardecer con un barquito que flota) y **COMPUTADORA** (una computadora de los 80 que gira, se prende,
+    teclea `LOAD`, muestra el escritorio, la B y a Tux, y se apaga).
+  - **Fondos con imagen**: PNG, JPG, BMP y **GIF animado** de la carpeta `FONDOS` de cualquier disco. Se escalan para
+    cubrir la pantalla y se pasan a 188 colores con tramado. La imagen trae dos: `BASICOS.PNG` y `LOGOGIRA.GIF`.
+  - La barra mide 28 pixeles (antes 24).
+* **kapi v20**: `K->pal_set` (colores 67-254 de la paleta) y `K->net_state` (ver KAPI.md). BN avisa su IP.
+* Créditos: Tux es de Larry Ewing, hecho con The GIMP (ver LICENSES.md).
+
+* **Salida corta al compilar**, como el kernel Linux: `  CC      kernel.o`, `  LD      kernel.elf`... (`tools/kq`).
+  `make V=1` la da completa, como antes. De paso ya no se imprime la clave del hub al armar las imagenes.
+
+* **ISO live** (`make live`, ver docs/LIVE.md): `basicos-live.iso` de ~160 MB con el sistema, DOOM, COSMOS, la red
+  e INSTALL. Arranca por emulacion de disco duro de El Torito y el kernel copia el disco entero a RAM: se puede
+  guardar mientras corre y nada se queda al apagar. INSTALL lo pasa a un disco (probado: ISO -> disco nuevo -> arranca).
+
+* **Sockets en ring 3** (ver docs/RING3.md, fase 7): AF_UNIX de verdad entre procesos, TCP por BN en modo
+  pregunta-respuesta y DNS por BN (`getaddrinfo`, `nslookup` de BusyBox). BN suma los metodos `TCP` y `DNS` al modo
+  raw. Programa de prueba: `/BIN/SOCKT.ELF`.
+  `BUSYBOX "wget http://..."` ya funciona escrito sin Shift: en una URL se bajan el esquema y el servidor.
+
+* **WTK 2 y las apps nativas con WTK**: CALC, MEZCLA, ARCHIVOS y PONG dejaron de dibujarse a mano. WTK suma
+  deslizador, opciones de radio, visor de texto con barra, mover controles, iconos y columna derecha en listas, y
+  lienzos que siguen al ratón. MEZCLA usa deslizadores (flechas, Tab, Espacio silencia), ARCHIVOS abre con doble clic
+  o Enter (Retroceso sube, ESC vuelve) y su visor de texto parte renglones y se desplaza con RePág/AvPág.
+  En 32 bits VGA va con `-Os` para que todo quepa en los 306 sectores.
+
 * **NetSurf ya no se congela con páginas llenas de imágenes** (la portada de Invidious, 40 miniaturas):
   - La caché de imágenes decodificadas era de 3 MB (1/4 de los 12 MB de serie de `memory_cache_size`): cabían unas
     4 miniaturas y las demás se volvían a decodificar en cada repintado. Ahora `memory_cache_size` es 1/8 de la RAM

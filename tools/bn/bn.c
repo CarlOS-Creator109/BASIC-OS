@@ -563,7 +563,9 @@ static int do_dhcp(void)
     for (try_ = 0; try_ < 4; try_++) {
         dhcp_send(3, yip, srv);
         if (dhcp_reap(1200, &yip, &srv, &mask, &gw, &dns) == 5) {
-            my_ip = yip; my_mask = mask ? mask : 0x00FFFFFF; my_gw = gw; my_dns = dns; return 0;
+            my_ip = yip; my_mask = mask ? mask : 0x00FFFFFF; my_gw = gw; my_dns = dns;
+            if (K->ver >= 20 && K->net_state) K->net_state(1, yip);      /* el icono de red del escritorio */
+            return 0;
         }
     }
     pr("BN: el servidor no confirmo la IP (sin ACK)\n"); return 1;
@@ -1355,6 +1357,50 @@ static int raw_ipxe(struct bnraw *r)
     return 0;
 }
 
+/* Sockets de ring 3 (user.c): method "TCP" con url "tcp://host:puerto" o "tls://host:puerto". Conecta, manda los
+ * bodylen bytes de body tal cual (cifrados si es tls://) y recibe hasta que el servidor cierra (o se llena buf, o
+ * 20 s sin nada). Es pregunta-respuesta: sirve para HTTP con "Connection: close", gopher, whois... no para un chat.
+ * Deja len = lo recibido, hdrlen = 0, status = 0. */
+static int raw_tcp(struct bnraw *r)
+{
+    const char *u = (const char *)(unsigned long)r->url;
+    char host[128];
+    int i = 0, tls = 0, got = 0, n;
+    u16 port = 0;
+    u32 ip;
+    u8 *out = (u8 *)(unsigned long)r->buf;
+    if (istarts(u, "tcp://")) u += 6;
+    else if (istarts(u, "tls://")) { u += 6; tls = 1; }
+    else return 1;
+    while (u[i] && u[i] != ':' && i < 127) { host[i] = u[i]; i++; }
+    host[i] = 0;
+    if (u[i] != ':') return 1;
+    for (i++; u[i] >= '0' && u[i] <= '9'; i++) port = (u16)(port * 10 + (u[i] - '0'));
+    if (!host[0] || !port || !(ip = host_ip(host))) return 1;
+    if (tcp_connect(ip, port)) return 1;
+    if (tls) {
+        tlsc.log = pr;
+        load_roots();
+        if (rootlen) tls_trust(&tlsc, rootp, rootlen);
+        tls_seed(K->seed() ^ (K->ms() << 11) ^ ((u32)mac[5] << 3) ^ (u32)mac[4]);
+        if (tls_connect(&tlsc, 0, io_send, io_recv, host)) { tcp_close(); return 1; }   /* -2 = certificado que no es de fiar */
+    }
+    if (r->body && r->bodylen) {
+        const u8 *b = (const u8 *)(unsigned long)r->body;
+        if (tls ? tls_write(&tlsc, b, (int)r->bodylen) : tcp_stream_write(b, (int)r->bodylen)) { tcp_close(); return 1; }
+    }
+    while ((u32)got < r->cap && !raw_stop) {
+        n = tls ? tls_read(&tlsc, out + got, (int)(r->cap - (u32)got)) : tcp_stream_read(out + got, (int)(r->cap - (u32)got));
+        if (n <= 0) break;
+        got += n;
+        bar("Bajando", (u32)got, 0, 0);
+    }
+    tcp_close();
+    r->len = (u32)got; r->hdrlen = 0; r->status = 0;
+    r->err = (u32)got >= r->cap ? BNRAW_SMALL : BNRAW_OK;
+    return 0;
+}
+
 static int bnm_raw(const char *a)
 {
     struct bnraw *r = (struct bnraw *)(unsigned long)hexval(a);
@@ -1390,6 +1436,24 @@ static int bnm_raw(const char *a)
         r->err = BNRAW_NODHCP; return 1;
     }
     r->ip = my_ip; r->mask = my_mask; r->gw = my_gw; r->dns = my_dns;
+    if (r->method && (ieq((const char *)(unsigned long)r->method, "TCP") || ieq((const char *)(unsigned long)r->method, "DNS"))) {
+        int dns = ieq((const char *)(unsigned long)r->method, "DNS");
+        t1 = K->ms();
+        if (dns) {                                   /* url = el nombre; la IP (orden de red) va en status */
+            u32 ip = host_ip((const char *)(unsigned long)r->url);
+            r->status = (int)ip; r->len = 0; r->hdrlen = 0;
+            rc = ip ? 0 : 1;
+            r->err = ip ? BNRAW_OK : BNRAW_FAIL;
+        } else {
+            rc = raw_tcp(r);
+            if (rc) r->err = BNRAW_FAIL;
+        }
+        if (gw_known) { memcpy(r->gwmac, gw_mac, 6); r->gwmac_ok = 1; }
+        r->ms_http = K->ms() - t1;
+        r->ms_total = K->ms() - t0;
+        nic_save();
+        return rc;
+    }
     req_ctype = r->ctype ? (const char *)(unsigned long)r->ctype : 0;
     t1 = K->ms();
     rc = http_req(r->method ? (const char *)(unsigned long)r->method : "GET", (const char *)(unsigned long)r->url,

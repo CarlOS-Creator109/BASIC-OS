@@ -138,7 +138,9 @@ int  vga_font_set(const u8 *d, int n);      /* carga /SYS/FONT.BIN; <0 si el arc
 int  vga_capa(int on);                                  /* encender/apagar; <0 si no hay sitio */
 int  vga_capa_put(int r, int c, unsigned g, int fg, int bg);  /* glifo 0 = borrar esa celda */
 void vga_capa_limpia(void);                    /* fuente del logo: 1 on, 0 off, -1 solo preguntar */
-void fb_repal(void);                        /* el tema cambio: recargar la paleta del compositor */
+void fb_repal(void);
+int  vga_pal_set(int first, int n, const unsigned *rgbv);   /* kapi v20 */
+int  net_state(int op, unsigned v);                         /* kapi v20 */                        /* el tema cambio: recargar la paleta del compositor */
 
 /* temas de color (vga.c) */
 int  vga_temas(void);                       /* cuantos hay */
@@ -191,12 +193,15 @@ struct blk {
     blk_read_fn rd;                     /* lectura propia (USB/ATAPI); NULL = BIOS */
     blk_scsi_fn scsi;                   /* comandos SCSI (lectoras de CD); NULL = no */
     void *priv;
+    u8  *ram;                           /* ISO live: el disco entero copiado a RAM (lee y escribe aqui) */
 };
 int  blk_count(void);
 struct blk *blk_get(int i);
 int  blk_find(const char *name, int len);
 int  blk_read(struct blk *b, u64 lba, int n, void *buf);   /* 0 = bien */
 int  blk_write(struct blk *b, u64 lba, int n, const void *buf);
+int  blk_live(void (*prog)(int pct));
+struct blk *blk_boot_ram(void);          /* la de arranque si esta en RAM (live), si no 0 */   /* arranque desde la ISO live: copia el disco a RAM. 1 = si */
 int  blk_api(const char *name, int op, u64 lba, unsigned n, void *buf);
 void blk_add(struct blk *b);            /* alta de un dispositivo (USB) */
 int  blk_line(int i, char *out);

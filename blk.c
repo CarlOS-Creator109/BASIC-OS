@@ -6,6 +6,7 @@
  * propia funcion de lectura.
  */
 #include "kernel.h"
+#include "kapi.h"                               /* RAM_ALLOC / RAM_FREE (ISO live) */
 
 #define MAXBLK 16
 #define EDD_BUF  0x8F60
@@ -223,6 +224,11 @@ int blk_read(struct blk *b, u64 lba, int n, void *buf)
 {
     if (!b || n <= 0)
         return 1;
+    if (b->ram) {
+        if (lba + (u64)n > b->sectors) return 1;
+        memcpy(buf, b->ram + lba * 512, (size_t)n * 512);
+        return 0;
+    }
     if (b->rd)
         return b->rd(b, lba, n, buf);
     return bios_xfer(b, lba, n, buf, 0);
@@ -231,6 +237,11 @@ int blk_read(struct blk *b, u64 lba, int n, void *buf)
 /* escritura por BIOS (solo discos que ve la BIOS: no USB nativo ni CD) */
 int blk_write(struct blk *b, u64 lba, int n, const void *buf)
 {
+    if (b && b->ram && n > 0) {
+        if (lba + (u64)n > b->sectors) return 1;
+        memcpy(b->ram + lba * 512, buf, (size_t)n * 512);
+        return 0;
+    }
     if (!b || n <= 0 || b->rd || b->scsi || b->bps != 512)
         return 1;
     return bios_xfer(b, lba, n, (void *)buf, 1);
@@ -250,7 +261,84 @@ int blk_api(const char *name, int op, u64 lba, unsigned n, void *buf)
     }
     if (op == 2)
         return b->sectors > 0x7FFFFFFFull ? 0x7FFFFFFF : (int)b->sectors;
-    return (b->boot ? 1 : 0) | (!b->rd && !b->scsi && b->bps == 512 ? 2 : 0);
+    return (b->boot ? 1 : 0) | ((b->ram || (!b->rd && !b->scsi && b->bps == 512)) ? 2 : 0) | (b->ram ? 4 : 0);
+}
+
+/* ---- ISO live ----
+ * La ISO arranca con emulacion de DISCO DURO de El Torito: la BIOS presenta la imagen del CD como la unidad 0x80,
+ * asi que el MBR, stage2 y el kernel arrancan igual que desde un USB. Pero eso es de solo lectura y lento (un CD),
+ * asi que aqui se copia el disco ENTERO a RAM y desde entonces HD0 se lee y escribe en memoria: SAVE, PKG y
+ * las carpetas funcionan, y nada se queda al apagar. INSTALL lo pasa a un disco de verdad.
+ * Se reconoce preguntandole a la BIOS (INT 13h AX=4B01h) si la unidad de arranque es emulada. */
+int blk_live(void (*prog)(int pct))
+{
+    struct bregs r;
+    struct blk *b = 0;
+    u8 *pk = (u8 *)EDD_BUF;
+    u64 bytes, done, bank;
+    unsigned banks;
+    int i, last = -1;
+    probe();
+    for (i = 0; i < ndev; i++)
+        if (devs[i].boot && devs[i].bios >= 0x80 && !devs[i].rd) { b = &devs[i]; break; }
+    if (!b || !b->sectors)
+        return 0;
+    memset(pk, 0, 0x14);
+    pk[0] = 0x13;
+    r.ax = 0x4B01; r.bx = 0; r.cx = 0; r.dx = (u16)b->bios; r.si = EDD_BUF;
+    if (bios_int13(&r) || (pk[1] & 15) != 4 || pk[2] != (u8)b->bios)
+        return 0;                                 /* no es un CD con emulacion de disco duro */
+    {   /* hasta donde termina la ultima particion: la BIOS redondea el tamano del disco emulado a su geometria y
+         * leer esa cola (que no esta en el CD) daria error */
+        u8 *mbr = (u8 *)BOUNCE_BUF + 0x8000;
+        u64 need = 0;
+        if (bios_xfer(b, 0, 1, mbr, 0) == 0 && mbr[510] == 0x55 && mbr[511] == 0xAA)
+            for (i = 0; i < 4; i++) {
+                const u8 *e = mbr + 446 + i * 16;
+                u64 st = (u64)e[8] | (u64)e[9] << 8 | (u64)e[10] << 16 | (u64)e[11] << 24;
+                u64 n = (u64)e[12] | (u64)e[13] << 8 | (u64)e[14] << 16 | (u64)e[15] << 24;
+                if (e[4] && st + n > need) need = st + n;
+            }
+        if (need && need < b->sectors) b->sectors = need;
+    }
+    bytes = b->sectors * 512;
+    banks = (unsigned)((bytes + 0x1FFFFFFull) / 0x2000000ull);
+    bank = ram_api(RAM_ALLOC, 0, banks, "LIVE");
+    if (!bank)
+        return 0;                                 /* sin RAM: sigue leyendo del CD (solo lectura) */
+    {   /* Mas rapido: leer la imagen directo del CD con el driver ATAPI del kernel (sin pasar por la BIOS en cada
+         * bloque). El paquete de El Torito dice en que sector de 2048 bytes del CD empieza (bytes 4-7). Solo si el
+         * primer sector coincide con lo que da la BIOS; si no (o no hay CD0: SATA en AHCI), por la BIOS. */
+        u32 ilba = (u32)pk[4] | (u32)pk[5] << 8 | (u32)pk[6] << 16 | (u32)pk[7] << 24;
+        u8 *dst = (u8 *)(unsigned long)bank;
+        struct blk *cd = 0;
+        for (i = 0; i < ndev; i++)
+            if (devs[i].rd && devs[i].bps == 2048 && devs[i].name[0] == 'C') { cd = &devs[i]; break; }
+        if (cd && ilba && cd->rd(cd, ilba, 1, dst) == 0 && bios_xfer(b, 0, 1, (u8 *)BOUNCE_BUF + 0x8000, 0) == 0 &&
+            memcmp(dst, (u8 *)BOUNCE_BUF + 0x8000, 512) == 0) {
+            u64 cdsec = (b->sectors + 3) / 4;           /* en sectores de 2048 */
+            for (done = 0; done < cdsec; ) {
+                int c = cdsec - done > 32 ? 32 : (int)(cdsec - done);
+                if (cd->rd(cd, ilba + done, c, dst + done * 2048)) break;
+                done += (u64)c;
+                if (prog && (int)(done * 100 / cdsec) != last) prog(last = (int)(done * 100 / cdsec));
+            }
+            if (done >= cdsec) goto copiado;
+            last = -1;                                  /* fallo a la mitad: se repite por la BIOS */
+        }
+    }
+    for (done = 0; done < b->sectors; ) {
+        int c = b->sectors - done > 128 ? 128 : (int)(b->sectors - done);
+        if (bios_xfer(b, done, c, (u8 *)(unsigned long)bank + done * 512, 0)) {
+            ram_api(RAM_FREE, bank, 0, 0);
+            return 0;
+        }
+        done += (u64)c;
+        if (prog && (int)(done * 100 / b->sectors) != last) prog(last = (int)(done * 100 / b->sectors));
+    }
+copiado:
+    b->ram = (u8 *)(unsigned long)bank;
+    return 1;
 }
 
 static char *putnum(char *o, u64 v)
@@ -301,4 +389,12 @@ int blk_line(int i, char *out)
     }
     *o = 0;
     return 1;
+}
+
+struct blk *blk_boot_ram(void)                   /* la unidad de arranque, si es la copia en RAM de la ISO live */
+{
+    int i;
+    for (i = 0; i < ndev; i++)
+        if (devs[i].boot && devs[i].ram) return &devs[i];
+    return 0;
 }

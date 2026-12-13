@@ -25,6 +25,17 @@
  * Todo cambio (wt_text, valores...) se pinta solo en el siguiente cuadro.
  * La consola entrega MAYUSCULAS sin Shift: en las cajas de texto se invierte (sin Shift = minusculas), como en NET y COSMOS.
  *
+ * WTK 2 (kernel de la Pre-Release 2) suma:
+ *   wt_slider(x, y, w, h, &v, max, cb)   barra que se arrastra (0..max); flechas, Inicio/Fin, RePag/AvPag
+ *   wt_radio(x, y, "texto", &grupo, valor, cb)   una opcion de un grupo: al elegirla, grupo = valor
+ *   wt_textview(x, y, w, h, texto)       texto largo de solo lectura, con renglones partidos y barra
+ *   wt_textsrc(id, texto)                cambia el texto de un textview (y vuelve arriba)
+ *   wt_move(id, x, y, w, h)              mueve y cambia de tamano un control (para repartir en on_resize)
+ *   wt_list_icons(id, fn)                fn(surf, x, y, item) dibuja un icono de 16x16 a la izquierda de cada renglon
+ *   wt_ctx()                             la wctx de la ventana (run_basic, launch...)
+ * En una lista, lo que va despues de un '\t' en el renglon se alinea a la derecha (tamanos, fechas...).
+ * Con colores: wt_color(id, texto, fondo) en textview; en slider y progress el fondo es el color de la barra.
+ *
  * Teclas crudas: wt_keys(1) pide los scancodes de pulsar Y soltar, que llegan por wt_on_key con WK_RAW.
  * Es lo que necesita un juego en ventana; sin eso solo hay caracteres y no se sabe cuando sueltas.
  */
@@ -37,13 +48,15 @@
 #define WT_MENUS  8
 #define WT_MENU_H 20
 
-enum { WT_LABEL = 1, WT_BUTTON, WT_CHECK, WT_INPUT, WT_LIST, WT_PROGRESS, WT_BOX, WT_CANVAS };
+enum { WT_LABEL = 1, WT_BUTTON, WT_CHECK, WT_INPUT, WT_LIST, WT_PROGRESS, WT_BOX, WT_CANVAS,
+       WT_SLIDER, WT_RADIO, WT_TEXTVIEW };       /* estos tres: WTK 2 (ver wtk_api) */
 #define WT_FILLW    1
 #define WT_FILLH    2
 #define WT_RIGHT    4
 #define WT_BOTTOM   8
 #define WT_HIDDEN   16
 #define WT_DISABLED 32
+#define WT_MOVES    64      /* WTK 2, con wt_anchor: el lienzo recibe tambien el raton sin botones (btn = 0) */
 
 #define WT_EV_CHANGE   1
 #define WT_EV_ACTIVATE 2
@@ -125,7 +138,16 @@ struct wtk_api {
     int  (*height)(void);
     int  (*top)(void);
     int  (*window)(const char *title, int w, int h, int resizable, void (*build)(void));
+    /* ver >= 2 */
+    int  (*slider)(int x, int y, int w, int h, int *v, int max, void (*cb)(int));
+    int  (*radio)(int x, int y, const char *t, int *group, int value, void (*cb)(int));
+    int  (*textview)(int x, int y, int w, int h, const char *text);
+    void (*textsrc)(int id, const char *text);
+    void (*move)(int id, int x, int y, int w, int h);
+    void (*list_icons)(int id, void (*fn)(struct surf *s, int x, int y, int item));
+    struct wctx *(*ctx)(void);
 };
+#define WTK_VER 2
 
 #if defined(WTK_CORE)
 static struct wt_inst *wt_cur;
@@ -198,6 +220,24 @@ WT_FN int wt_canvas(int x, int y, int w, int h, void (*draw)(struct surf *, int,
     if (id >= 0) { WT.w[id].draw = draw; WT.w[id].click = click; }
     return id;
 }
+WT_FN int wt_slider(int x, int y, int w, int h, int *v, int max, void (*cb)(int))
+{
+    int id = wt_add(WT_SLIDER, x, y, w, h > 0 ? h : 16, 0);
+    if (id >= 0) { WT.w[id].val = v; WT.w[id].vmax = max > 0 ? max : 1; WT.w[id].cb = cb; }
+    return id;
+}
+WT_FN int wt_radio(int x, int y, const char *t, int *group, int value, void (*cb)(int))
+{
+    int id = wt_add(WT_RADIO, x, y, 22 + slen(t) * 8, 16, t);
+    if (id >= 0) { WT.w[id].val = group; WT.w[id].vmax = value; WT.w[id].cb = cb; }
+    return id;
+}
+WT_FN int wt_textview(int x, int y, int w, int h, const char *text)
+{
+    int id = wt_add(WT_TEXTVIEW, x, y, w, h, 0);
+    if (id >= 0) WT.w[id].buf = (char *)text;
+    return id;
+}
 WT_FN void wt_menu(const char *title, const char *const *items, int n, void (*cb)(int item))
 {
     struct wt_menu *m;
@@ -211,13 +251,27 @@ WT_FN void wt_menu(const char *title, const char *const *items, int n, void (*cb
 
 /* ---------- cambiar controles ---------- */
 WT_FN int wt_ok(int id) { return id >= 0 && id < WT.n; }
-WT_FN void wt_anchor(int id, int flags) { if (wt_ok(id)) { WT.w[id].flags |= flags & 15; WT.dirty = 1; } }
+WT_FN void wt_anchor(int id, int flags) { if (wt_ok(id)) { WT.w[id].flags |= flags & (15 | WT_MOVES); WT.dirty = 1; } }
 WT_FN void wt_text(int id, const char *t) { if (wt_ok(id)) { scopy(WT.w[id].text, t, (int)sizeof WT.w[id].text); WT.dirty = 1; } }
 WT_FN void wt_color(int id, int fg, int bg) { if (wt_ok(id)) { WT.w[id].fg = fg; WT.w[id].bg = bg; WT.dirty = 1; } }
 WT_FN void wt_show(int id, int on) { if (wt_ok(id)) { if (on) WT.w[id].flags &= ~WT_HIDDEN; else WT.w[id].flags |= WT_HIDDEN; WT.dirty = 1; } }
 WT_FN void wt_enable(int id, int on) { if (wt_ok(id)) { if (on) WT.w[id].flags &= ~WT_DISABLED; else WT.w[id].flags |= WT_DISABLED; WT.dirty = 1; } }
 WT_FN void wt_items(int id, const char *const *items, int n) { if (wt_ok(id)) { WT.w[id].items = items; WT.w[id].nitems = n; WT.w[id].top = 0; WT.dirty = 1; } }
 WT_FN void wt_focus(int id) { WT.focus = id; WT.dirty = 1; }
+WT_FN void wt_move(int id, int x, int y, int w, int h)
+{
+    if (!wt_ok(id)) return;
+    WT.w[id].x = x; WT.w[id].y = y; WT.w[id].w = w; WT.w[id].h = h;
+    WT.dirty = 1;
+}
+/* el gancho de iconos de una lista va en 'click', que las listas no usan (wt_widget no puede crecer: ver wt_window) */
+typedef void (*wt_iconfn)(struct surf *s, int x, int y, int item);
+WT_FN void wt_list_icons(int id, wt_iconfn fn)
+{
+    if (wt_ok(id) && WT.w[id].type == WT_LIST) { WT.w[id].click = (void (*)(int, int, int, int))(void (*)(void))fn; WT.dirty = 1; }
+}
+WT_FN void wt_textsrc(int id, const char *text) { if (wt_ok(id)) { WT.w[id].buf = (char *)text; WT.w[id].top = 0; WT.dirty = 1; } }
+WT_FN struct wctx *wt_ctx(void) { return WT.c; }
 WT_FN void wt_redraw(void) { WT.dirty = 1; }
 WT_FN void wt_background(int color) { WT.bg = color; WT.bgset = 1; WT.dirty = 1; }
 WT_FN void wt_msg(const char *t) { scopy(WT.msg, t, (int)sizeof WT.msg); WT.dirty = 1; }
@@ -264,7 +318,8 @@ WT_FN void wt_layout(void)
 WT_FN int wt_focusable(int i)
 {
     const struct wt_widget *g = &WT.w[i];
-    return (g->type == WT_BUTTON || g->type == WT_CHECK || g->type == WT_INPUT || g->type == WT_LIST) &&
+    return (g->type == WT_BUTTON || g->type == WT_CHECK || g->type == WT_INPUT || g->type == WT_LIST ||
+            g->type == WT_SLIDER || g->type == WT_RADIO || g->type == WT_TEXTVIEW) &&
            !(g->flags & (WT_HIDDEN | WT_DISABLED));
 }
 
@@ -286,6 +341,49 @@ WT_FN void wt_sunken(const struct surf *S, int x, int y, int w, int h, int fill)
 }
 
 WT_FN int wt_list_rows(const struct wt_widget *g) { return (g->rh - 4) / 16 > 0 ? (g->rh - 4) / 16 : 1; }
+
+/* textview: renglones partidos a 'cols' columnas. Devuelve cuantos hay; si want >= 0, *at = donde empieza ese */
+WT_FN int wt_tv_lines(const char *t, int cols, int want, int *at)
+{
+    int i = 0, n = 0, col = 0;
+    if (at) *at = 0;
+    if (!t) return 0;
+    if (want == 0 && at) *at = 0;
+    while (t[i]) {
+        if (t[i] == '\n' || col >= cols) {
+            int nx = t[i] == '\n' ? i + 1 : i;
+            n++; col = 0;
+            if (n == want && at) *at = nx;
+            i = nx;
+            continue;
+        }
+        col++; i++;
+    }
+    return n + 1;
+}
+WT_FN int wt_tv_rows(const struct wt_widget *g) { return (g->rh - 4) / 16 > 0 ? (g->rh - 4) / 16 : 1; }
+WT_FN int wt_tv_cols(const struct wt_widget *g) { int c = (g->rw - 20) / 8; return c > 4 ? c : 4; }
+WT_FN void wt_tv_scroll(struct wt_widget *g, int d)
+{
+    int n = wt_tv_lines(g->buf, wt_tv_cols(g), -1, 0), rows = wt_tv_rows(g);
+    g->top += d;
+    if (g->top > n - rows) g->top = n - rows;
+    if (g->top < 0) g->top = 0;
+    WT.dirty = 1;
+}
+WT_FN void wt_vbar(const struct surf *S, int x, int y, int h, int top, int rows, int n)
+{
+    int th = (h - 4) * rows / n, ty;
+    if (th < 10) th = 10;
+    ty = y + 2 + (h - 4 - th) * top / (n - rows);
+    s_rect(S, x, y + 2, 10, h - 4, C_T_CARA);
+    s_button(S, x, ty, 10, th, "", C_T_CARA, C_T_TEXTO, 0);
+}
+WT_FN int wt_slider_val(const struct wt_widget *g, int mx)
+{
+    int v = (int)((long)(mx - g->rx - 6) * g->vmax / (g->rw - 12 > 1 ? g->rw - 12 : 1));
+    return v < 0 ? 0 : v > g->vmax ? g->vmax : v;
+}
 
 WT_FN void wt_draw_widget(const struct surf *S, int i)
 {
@@ -325,8 +423,17 @@ WT_FN void wt_draw_widget(const struct surf *S, int i)
         if (g->top < 0) g->top = 0;
         for (r = 0; r < rows && g->top + r < g->nitems; r++) {
             int it = g->top + r, yy = y + 2 + r * 16, on = it == sel;
+            const char *t = g->items[it] ? g->items[it] : "";
+            int tx = x + 4, k, fg = on ? C_WHITE : C_T_TEXTO;
             if (on) s_rect(S, x + 2, yy, tw - 4, 16, foc ? C_T_ACENTO : C_T_CARA);
-            wt_text_clip(S, x + 4, yy, g->items[it] ? g->items[it] : "", (tw - 8) / 8, on ? C_WHITE : C_T_TEXTO, -1);
+            if (g->click) { ((wt_iconfn)(void (*)(void))g->click)((struct surf *)S, x + 4, yy, it); tx += 20; }
+            for (k = 0; t[k] && t[k] != '\t'; k++) ;
+            if (t[k] == '\t') {                                /* columna derecha */
+                int rl = slen(t + k + 1), rx = x + tw - 6 - rl * 8;
+                s_text(S, rx, yy, t + k + 1, on ? C_WHITE : C_T_TEXTO_DIS, -1);
+                if (k > (rx - tx - 8) / 8) k = (rx - tx - 8) / 8;
+            } else if (k > (x + tw - 4 - tx) / 8) k = (x + tw - 4 - tx) / 8;
+            wt_text_clip(S, tx, yy, t, k, fg, -1);
         }
         if (sbar) {
             int bx = x + w - 12, th = (h - 4) * rows / g->nitems, ty;
@@ -355,6 +462,42 @@ WT_FN void wt_draw_widget(const struct surf *S, int i)
         s_frame(S, x + 1, y + 9, w - 2, h - 10, C_T_RESALTE2);
         if (g->text[0]) s_text(S, x + 8, y, g->text, g->fg, WT.bg);
         break;
+    case WT_SLIDER: {
+        int v = g->val ? *g->val : 0, kx, cy = y + h / 2;
+        if (v < 0) v = 0;
+        if (v > g->vmax) v = g->vmax;
+        kx = x + 6 + (int)((long)(w - 12) * v / g->vmax);
+        wt_sunken(S, x + 2, cy - 3, w - 4, 6, C_T_PAPEL);
+        if (kx > x + 4) s_rect(S, x + 3, cy - 2, kx - x - 3, 4, dis ? C_T_SOMBRA : g->bg >= 0 ? g->bg : C_T_ACENTO);
+        s_button(S, kx - 5, y + (h - 14) / 2, 10, 14, "", C_T_CARA, C_T_TEXTO, WT.pressed == i);
+        if (foc) s_frame(S, x, y, w, h, C_T_ACENTO);
+        break; }
+    case WT_RADIO: {
+        int on = g->val && *g->val == g->vmax;
+        wt_sunken(S, x, y + 1, 14, 14, dis ? C_T_CARA : C_T_PAPEL);
+        if (on) s_rect(S, x + 4, y + 5, 6, 6, dis ? C_T_TEXTO_DIS : C_T_TEXTO);
+        s_text(S, x + 20, y, g->text, dis ? C_T_TEXTO_DIS : g->fg, g->bg);
+        if (foc) s_frame(S, x + 18, y - 1, slen(g->text) * 8 + 4, 18, C_T_ACENTO);
+        break; }
+    case WT_TEXTVIEW: {
+        int cols = wt_tv_cols(g), rows = wt_tv_rows(g), n = wt_tv_lines(g->buf, cols, -1, 0), r, at, bg = g->bg >= 0 ? g->bg : C_T_PAPEL;
+        wt_sunken(S, x, y, w, h, bg);
+        if (foc) s_frame(S, x, y, w, h, C_T_ACENTO);
+        if (g->top > n - rows) g->top = n - rows;
+        if (g->top < 0) g->top = 0;
+        if (!g->buf) break;
+        wt_tv_lines(g->buf, cols, g->top, &at);
+        for (r = 0; r < rows && g->buf[at]; r++) {
+            int k = 0;
+            while (g->buf[at] && g->buf[at] != '\n' && k < cols) {
+                unsigned char ch = (unsigned char)g->buf[at++];
+                if (ch != '\r') s_glyph(S, x + 4 + k * 8, y + 2 + r * 16, ch < 32 ? '.' : ch, g->fg, bg);
+                k++;
+            }
+            if (g->buf[at] == '\n') at++;
+        }
+        if (n > rows) wt_vbar(S, x + w - 12, y, h, g->top, rows, n);
+        break; }
     case WT_CANVAS:
         if (g->draw) {
             struct surf sub;
@@ -525,6 +668,31 @@ WT_FN void wt_key_cb(struct wctx *c, int k)
         else if (k == KEY_UP) wt_list_move(WT.focus, -1);
         else if (k == '\n' || k == '\r') wt_fire(WT.focus, WT_EV_ACTIVATE);
         break;
+    case WT_SLIDER: {
+        int v = g->val ? *g->val : 0, st = g->vmax / 10 > 0 ? g->vmax / 10 : 1, nv = v;
+        if (!g->val) break;
+        if (k == KEY_LEFT || k == KEY_DOWN) nv = v - 1;
+        else if (k == KEY_RIGHT || k == KEY_UP) nv = v + 1;
+        else if (k == KEY_PGDN) nv = v - st;
+        else if (k == KEY_PGUP) nv = v + st;
+        else if (k == KEY_HOME) nv = 0;
+        else if (k == KEY_END) nv = g->vmax;
+        if (nv < 0) nv = 0;
+        if (nv > g->vmax) nv = g->vmax;
+        if (nv != v) { *g->val = nv; wt_fire(WT.focus, WT_EV_CHANGE); }
+        break; }
+    case WT_RADIO:
+        if ((k == '\n' || k == '\r' || k == ' ') && g->val && *g->val != g->vmax) { *g->val = g->vmax; wt_fire(WT.focus, WT_EV_CHANGE); }
+        break;
+    case WT_TEXTVIEW: {
+        int rows = wt_tv_rows(g);
+        if (k == KEY_DOWN) wt_tv_scroll(g, 1);
+        else if (k == KEY_UP) wt_tv_scroll(g, -1);
+        else if (k == KEY_PGDN || k == ' ') wt_tv_scroll(g, rows - 1);
+        else if (k == KEY_PGUP) wt_tv_scroll(g, -(rows - 1));
+        else if (k == KEY_HOME) wt_tv_scroll(g, -1000000);
+        else if (k == KEY_END) wt_tv_scroll(g, 1000000);
+        break; }
     case WT_INPUT: {
         int len = slen(g->buf);
         if (k == '\n' || k == '\r') { wt_fire(WT.focus, WT_EV_ACTIVATE); break; }
@@ -584,15 +752,33 @@ WT_FN void wt_mouse_cb(struct wctx *c, int x, int y, int btn, int prev)
         WT.dirty = 1;
         return;
     }
+    if (WT.pressed >= 0 && WT.w[WT.pressed].type == WT_SLIDER && (btn & 1)) {      /* arrastre del deslizador */
+        struct wt_widget *g = &WT.w[WT.pressed];
+        int v = wt_slider_val(g, x);
+        if (g->val && v != *g->val) { *g->val = v; wt_fire(WT.pressed, WT_EV_CHANGE); }
+        return;
+    }
     if (release) {
         if (wt_ok(WT.pressed)) {
             struct wt_widget *g = &WT.w[WT.pressed];
             int in = inside(x, y, g->rx, g->ry, g->rw, g->rh);
             if (g->type == WT_BUTTON && in) wt_fire(WT.pressed, WT_EV_ACTIVATE);
             else if (g->type == WT_CHECK && in && g->val) { *g->val = !*g->val; wt_fire(WT.pressed, WT_EV_CHANGE); }
+            else if (g->type == WT_RADIO && in && g->val && *g->val != g->vmax) { *g->val = g->vmax; wt_fire(WT.pressed, WT_EV_CHANGE); }
         }
         WT.pressed = -1;
         WT.dirty = 1;
+        return;
+    }
+    if (!btn && !prev) {                                    /* raton sin botones: solo a los lienzos que lo pidieron */
+        for (i = WT.n - 1; i >= 0; i--) {
+            struct wt_widget *g = &WT.w[i];
+            if (g->type == WT_CANVAS && (g->flags & WT_MOVES) && !(g->flags & WT_HIDDEN) && g->click &&
+                inside(x, y, g->rx, g->ry, g->rw, g->rh)) {
+                g->click(i, x - g->rx, y - g->ry, 0);
+                return;
+            }
+        }
         return;
     }
     if (!(press || ((btn & 2) && !(prev & 2))))
@@ -607,6 +793,13 @@ WT_FN void wt_mouse_cb(struct wctx *c, int x, int y, int btn, int prev)
         WT.pressed = i;
         if (g->type == WT_CANVAS && g->click)
             g->click(i, x - g->rx, y - g->ry, btn);
+        else if (g->type == WT_SLIDER && g->val && (btn & 1)) {
+            int v = wt_slider_val(g, x);
+            if (v != *g->val) { *g->val = v; wt_fire(i, WT_EV_CHANGE); }
+        } else if (g->type == WT_TEXTVIEW) {
+            int rows = wt_tv_rows(g);
+            if (x >= g->rx + g->rw - 12) wt_tv_scroll(g, y < g->ry + g->rh / 2 ? -(rows - 1) : rows - 1);
+        }
         else if (g->type == WT_LIST && g->val) {
             int rows = wt_list_rows(g);
             if (g->nitems > rows && x >= g->rx + g->rw - 12) {           /* barra: media pagina arriba o abajo */
@@ -749,6 +942,15 @@ WT_FN void wt_on_resize(void (*fn)(int w, int h)) { wtk_()->on_resize(fn); }
 WT_FN int wt_width(void) { return wtk_()->width(); }
 WT_FN int wt_height(void) { return wtk_()->height(); }
 WT_FN int wt_top(void) { return wtk_()->top(); }
+/* WTK 2: con un kernel de WTK 1 no hacen nada (devuelven -1 o 0) */
+#define WTK2 (K->wtk->ver >= 2)
+WT_FN int wt_slider(int x, int y, int w, int h, int *v, int max, void (*cb)(int)) { return WTK2 ? wtk_()->slider(x, y, w, h, v, max, cb) : -1; }
+WT_FN int wt_radio(int x, int y, const char *t, int *group, int value, void (*cb)(int)) { return WTK2 ? wtk_()->radio(x, y, t, group, value, cb) : -1; }
+WT_FN int wt_textview(int x, int y, int w, int h, const char *text) { return WTK2 ? wtk_()->textview(x, y, w, h, text) : -1; }
+WT_FN void wt_textsrc(int id, const char *text) { if (WTK2) wtk_()->textsrc(id, text); }
+WT_FN void wt_move(int id, int x, int y, int w, int h) { if (WTK2) wtk_()->move(id, x, y, w, h); }
+WT_FN void wt_list_icons(int id, void (*fn)(struct surf *s, int x, int y, int item)) { if (WTK2) wtk_()->list_icons(id, fn); }
+WT_FN struct wctx *wt_ctx(void) { return WTK2 ? wtk_()->ctx() : 0; }
 WT_FN int wt_window(const char *title, int w, int h, int resizable, void (*build)(void))
 {
     if (K->ver < 19 || !K->wtk || K->wtk->inst_size > sizeof wt_me) {

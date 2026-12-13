@@ -1,20 +1,20 @@
-/* mezcla.c - MEZCLA.APP: el gestor de audio de BASIC-OS, al estilo de pavucontrol.
+/* mezcla.c - MEZCLA.APP: el gestor de audio de BASIC-OS, al estilo de pavucontrol. Hecho con WTK.
  *
  * Una fila por proceso con sonido. Cada uno lleva su IPA (Identificacion de Proceso de Audio):
  *   00000  el sistema: lo que mezcla el propio kernel (BEEP, SOUND, las pistas del CD, los .BVC de PLAY)
  *   00001+ los programas que abren un flujo en vivo (MPLAY, DOOM, NETSURF, COSMOS...), por orden de llegada
  *
  * De cada fila se ve el nombre, el IPA, a que frecuencia va el flujo, un medidor con el pico de lo que esta
- * sonando ahora mismo y una barra de volumen de 0 a 16 que se puede arrastrar con el raton. El 0 es mudo.
+ * sonando ahora mismo y un deslizador de volumen de 0 a 16. El 0 es mudo.
  * Nada de esto para ni reinicia el flujo: solo cambia la ganancia con la que el kernel lo mezcla.
  *
  * Todo pasa por K->stream (ver kapi.h, version 15): op 7 lee la fila n, op 8 cambia la ganancia de un IPA.
  * El gestor NO abre flujo propio, asi que el no sale en su propia lista.
  *
- * Raton: arrastrar sobre la barra pone el volumen; el boton de la izquierda silencia y devuelve.
- * Teclado: arriba/abajo cambia de fila, izquierda/derecha el volumen, M silencia, 0-9 pone un volumen fijo.
+ * Raton: arrastrar el deslizador pone el volumen; el boton de la derecha silencia y devuelve.
+ * Teclado: Tab cambia de control, flechas mueven el volumen, Espacio pulsa el boton de silencio.
  */
-#include "ui.h"
+#include "sys/wtk.h"
 #include "mod_head.h"
 
 #define MAXF    8                       /* filas que caben de sobra (el kernel mezcla menos) */
@@ -24,14 +24,16 @@
 #define VOL_MAX 16
 
 static struct audio_ipa fil[MAXF];
-static int nf, sel, arrastra = -1;
-static int antes[MAXF];                 /* volumen de antes de silenciar, por fila */
+static int nf;
+static int antes[MAXF];                 /* volumen de antes de silenciar, por IPA */
 static unsigned ipa_antes[MAXF];
-static int W, H;
 static unsigned t_ultimo;
 
-static int bar_x(void) { return MARGEN + 150; }
-static int bar_w(void) { int w = W - bar_x() - MARGEN - 46; return w < 40 ? 40 : w; }
+/* los controles de cada fila */
+static int vol[MAXF], pico[MAXF];
+static char t_nom[MAXF][16], t_ipa[MAXF][8], t_hz[MAXF][16], t_vol[MAXF][4];
+static int c_nom[MAXF], c_ipa[MAXF], c_hz[MAXF], c_sl[MAXF], c_pk[MAXF], c_vol[MAXF], c_mute[MAXF];
+static int c_vacio, c_cab;
 
 /* el volumen de antes de silenciar, guardado por IPA (las filas se mueven cuando entra o sale un programa) */
 static int *antes_de(unsigned ipa)
@@ -43,14 +45,6 @@ static int *antes_de(unsigned ipa)
         if (!ipa_antes[i]) { ipa_antes[i] = ipa; antes[i] = VOL_MAX; return &antes[i]; }
     ipa_antes[0] = ipa; antes[0] = VOL_MAX;
     return &antes[0];
-}
-
-static void leer(void)
-{
-    nf = 0;
-    while (nf < MAXF && K->stream(7, &fil[nf], (unsigned)nf))
-        nf++;
-    if (sel >= nf) sel = nf ? nf - 1 : 0;
 }
 
 static void poner(unsigned ipa, int v)
@@ -71,139 +65,115 @@ static void ipa_txt(unsigned v, char *o)
     o[5] = 0;
 }
 
-/* Ojo con el fondo del texto: s_glyph pinta el fondo salvo si bg es NEGATIVO. Pasarle C_NONE (255) no es
- * "no pintes el fondo", es "pintalo con el indice transparente", y entonces cada letra agujerea la ventana
- * y se ve lo que haya debajo. Aqui siempre va -1. */
-static void draw(struct wctx *c)
+static int fila_de(int id, const int *ids)
 {
-    struct surf S = surf_of(c);
     int i;
-    W = c->w;
-    H = c->h;
-    s_rect(&S, 0, 0, W, H, C_T_CARA);
-    s_text(&S, MARGEN, 4, "PROCESO        IPA     VOLUMEN", C_T_TEXTO, -1);
-    s_rect(&S, MARGEN, TOP - 4, W - MARGEN * 2, 1, C_T_SOMBRA);
-
-    if (!nf) {
-        s_text(&S, MARGEN, TOP + 10, "No hay tarjeta de sonido.", C_T_TEXTO_DIS, -1);
-        c->damage(c, 0, 0, W, H);
-        return;
-    }
-    for (i = 0; i < nf; i++) {
-        int y = TOP + i * FILA_H;
-        int bx = bar_x(), bw = bar_w(), lleno, pk;
-        char t[16];
-        if (y + FILA_H > H)
-            break;
-        if (i == sel)
-            s_rect(&S, MARGEN - 3, y - 2, W - MARGEN * 2 + 6, FILA_H - 2, C_T_RESALTE);
-        s_text(&S, MARGEN, y + 2, fil[i].nom, C_T_TEXTO, -1);
-        ipa_txt(fil[i].ipa, t);
-        s_text(&S, MARGEN + 96, y + 2, t, fil[i].ipa ? C_T_TEXTO : C_T_ACENTO, -1);
-        {   /* la frecuencia del flujo, debajo del nombre */
-            char f[24];
-            int k = 0;
-            unsigned hz = fil[i].rate;
-            utoa(f, hz);
-            for (k = 0; f[k]; k++) ;
-            f[k++] = ' '; f[k++] = 'H'; f[k++] = 'z'; f[k] = 0;
-            s_text(&S, MARGEN, y + 18, f, C_T_TEXTO_DIS, -1);
-        }
-        /* barra de volumen */
-        s_rect(&S, bx, y + 2, bw, 12, C_T_SOMBRA);
-        s_frame(&S, bx, y + 2, bw, 12, C_T_SOMBRA2);
-        lleno = fil[i].gain * (bw - 2) / VOL_MAX;
-        if (lleno > 0)
-            s_rect(&S, bx + 1, y + 3, lleno, 10, fil[i].gain ? C_T_ACENTO : C_T_SOMBRA);
-        /* medidor: el pico de lo que suena ahora */
-        s_rect(&S, bx, y + 18, bw, 6, C_T_SOMBRA);
-        pk = (int)(fil[i].pico > 32767u ? 32767u : fil[i].pico) * (bw - 2) / 32767;
-        if (pk > 0)
-            s_rect(&S, bx + 1, y + 19, pk, 4, C_LGREEN);
-        /* el numero y el boton de silencio */
-        utoa(t, (unsigned)fil[i].gain);
-        s_text(&S, bx + bw + 6, y + 2, t, C_T_TEXTO, -1);
-        s_button(&S, W - MARGEN - 22, y + 2, 22, 20, fil[i].gain ? "\x0e" : "X",   /* nota musical / mudo */
-                 fil[i].gain ? C_T_CARA : C_LRED, C_T_TEXTO, 0);
-    }
-    s_text(&S, MARGEN, H - 14, "FLECHAS: VOLUMEN   M: SILENCIO   0-9: FIJO", C_T_TEXTO_DIS, -1);
-    c->damage(c, 0, 0, W, H);
+    for (i = 0; i < MAXF; i++) if (ids[i] == id) return i;
+    return -1;
 }
 
-static void frame(struct wctx *c)
+/* relee lo que mezcla el kernel y lo pasa a los controles */
+static void leer(void)
+{
+    int i;
+    nf = 0;
+    while (nf < MAXF && K->stream(7, &fil[nf], (unsigned)nf))
+        nf++;
+    for (i = 0; i < MAXF; i++) {
+        int on = i < nf;
+        wt_show(c_nom[i], on); wt_show(c_ipa[i], on); wt_show(c_hz[i], on); wt_show(c_sl[i], on);
+        wt_show(c_pk[i], on); wt_show(c_vol[i], on); wt_show(c_mute[i], on);
+        if (!on) continue;
+        scopy(t_nom[i], fil[i].nom, (int)sizeof t_nom[i]);
+        wt_text(c_nom[i], t_nom[i]);
+        ipa_txt(fil[i].ipa, t_ipa[i]);
+        wt_text(c_ipa[i], t_ipa[i]);
+        wt_color(c_ipa[i], fil[i].ipa ? C_T_TEXTO : C_T_ACENTO, -1);
+        { char *o = utoa(t_hz[i], fil[i].rate); scopy(o, " Hz", 4); }
+        wt_text(c_hz[i], t_hz[i]);
+        vol[i] = fil[i].gain;
+        pico[i] = (int)(fil[i].pico > 32767u ? 32767u : fil[i].pico);
+        utoa(t_vol[i], (unsigned)fil[i].gain);
+        wt_text(c_vol[i], t_vol[i]);
+        wt_text(c_mute[i], fil[i].gain ? "\x0e" : "X");          /* nota musical / mudo */
+        wt_color(c_mute[i], C_T_TEXTO, fil[i].gain ? -1 : C_LRED);
+    }
+    wt_show(c_vacio, nf == 0);
+    wt_redraw();
+}
+
+static void on_slider(int id)
+{
+    int i = fila_de(id, c_sl);
+    if (i < 0 || i >= nf) return;
+    poner(fil[i].ipa, vol[i]);
+    leer();
+}
+
+static void on_mute(int id)
+{
+    int i = fila_de(id, c_mute), *g;
+    if (i < 0 || i >= nf) return;
+    g = antes_de(fil[i].ipa);
+    if (fil[i].gain) { *g = fil[i].gain; poner(fil[i].ipa, 0); }
+    else             { poner(fil[i].ipa, *g > 0 ? *g : VOL_MAX); }
+    leer();
+}
+
+static void tick(void)
 {
     unsigned now = K->ms();
     if (now - t_ultimo < 150)                   /* seis veces por segundo basta y no roba tiempo */
         return;
     t_ultimo = now;
     leer();
-    draw(c);
 }
 
-static void start(struct wctx *c)
+/* el deslizador y el medidor se estiran con la ventana; el numero y el boton van pegados a la derecha */
+static void place(int W, int H)
+{
+    int i, bx = MARGEN + 150, bw = W - bx - MARGEN - 46;
+    (void)H;
+    if (bw < 40) bw = 40;
+    for (i = 0; i < MAXF; i++) {
+        int y = TOP + i * FILA_H;
+        wt_move(c_sl[i], bx, y, bw, 16);
+        wt_move(c_pk[i], bx + 6, y + 18, bw - 12, 6);
+        wt_move(c_vol[i], bx + bw + 4, y, 16, 16);
+        wt_move(c_mute[i], W - MARGEN - 22, y, 22, 20);
+    }
+}
+
+static void build(void)
 {
     int i;
     for (i = 0; i < MAXF; i++) { ipa_antes[i] = 0; antes[i] = VOL_MAX; }
-    leer();
-    draw(c);
-}
-static void resize(struct wctx *c) { draw(c); }
-
-static void silencio(int i)
-{
-    int *g = antes_de(fil[i].ipa);
-    if (fil[i].gain) { *g = fil[i].gain; poner(fil[i].ipa, 0); }
-    else             { poner(fil[i].ipa, *g > 0 ? *g : VOL_MAX); }
-}
-
-static void key(struct wctx *c, int k)
-{
-    if (!nf)
-        return;
-    if (k == 'A' - 64 || k == 0x48 || k == 'w' || k == 'W') { if (sel > 0) sel--; }          /* arriba */
-    else if (k == 0x50 || k == 's' || k == 'S') { if (sel < nf - 1) sel++; }                 /* abajo */
-    else if (k == 0x4B || k == 'a' || k == 'A') poner(fil[sel].ipa, fil[sel].gain - 1);      /* izquierda */
-    else if (k == 0x4D || k == 'd' || k == 'D') poner(fil[sel].ipa, fil[sel].gain + 1);      /* derecha */
-    else if (k == 'm' || k == 'M') silencio(sel);
-    else if (k >= '0' && k <= '9') poner(fil[sel].ipa, (k - '0') * VOL_MAX / 9);
-    else return;
-    leer();
-    draw(c);
-}
-
-static void mouse(struct wctx *c, int x, int y, int btn, int prev)
-{
-    int i = (y - TOP) / FILA_H;
-    int bx = bar_x(), bw = bar_w();
-    if ((btn & 1) && !(prev & 1)) {
-        if (i >= 0 && i < nf) {
-            sel = i;
-            if (x >= W - MARGEN - 22 && x < W - MARGEN) { silencio(i); leer(); draw(c); return; }
-            if (x >= bx && x < bx + bw) arrastra = i;
-        }
+    c_cab = wt_label(MARGEN, 4, "PROCESO        IPA     VOLUMEN");
+    for (i = 0; i < MAXF; i++) {
+        int y = TOP + i * FILA_H;
+        c_nom[i] = wt_label(MARGEN, y + 2, "");
+        c_ipa[i] = wt_label(MARGEN + 96, y + 2, "");
+        c_hz[i] = wt_label(MARGEN, y + 18, "");
+        wt_color(c_hz[i], C_T_TEXTO_DIS, -1);
+        c_sl[i] = wt_slider(0, 0, 10, 16, &vol[i], VOL_MAX, on_slider);
+        c_pk[i] = wt_progress(0, 0, 10, 6, &pico[i], 32767);
+        wt_color(c_pk[i], C_T_TEXTO, C_LGREEN);
+        c_vol[i] = wt_label(0, 0, "");
+        c_mute[i] = wt_button(0, 0, 22, 20, "X", on_mute);
     }
-    if (arrastra >= 0 && arrastra < nf && (btn & 1)) {
-        int v = (x - bx) * VOL_MAX / (bw > 1 ? bw - 1 : 1);
-        poner(fil[arrastra].ipa, v);
-        leer();
-        draw(c);
-        return;
-    }
-    if (!(btn & 1))
-        arrastra = -1;
-    if ((btn & 1) && !(prev & 1))
-        draw(c);
+    c_vacio = wt_label(MARGEN, TOP + 10, "No hay tarjeta de sonido.");
+    wt_color(c_vacio, C_T_TEXTO_DIS, -1);
+    wt_anchor(wt_label(MARGEN, 2, "TAB:CAMBIAR FLECHAS:VOL ESPACIO:MUDO"), WT_BOTTOM);
+    place(wt_width(), wt_height());
+    wt_on_resize(place);
+    wt_on_tick(tick);
+    leer();
 }
-
-static const struct wapp app = {
-    "MEZCLA DE AUDIO", 340, 200, 260, 120, 1, start, frame, key, mouse, resize, 0
-};
 
 int mod_main(const struct kapi *api)
 {
     K = api;
     if (api->ver < 15)                          /* sin IPA no hay nada que gestionar */
         return 1;
-    K->wm_publish(&app);
-    return MOD_WINAPP;
+    return wt_window("MEZCLA DE AUDIO", 340, 200, 1, build);
 }

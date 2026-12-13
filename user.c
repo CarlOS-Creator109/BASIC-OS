@@ -47,9 +47,33 @@ enum { P_FREE, P_RUN, P_DONE, P_ZOMBIE, P_WAIT, P_SLEEP, P_READ, P_PIPE };
 #define F_DIR   0x400                           /* | numero: carpeta abierta (getdents64) */
 #define NDIRH   8
 static struct dirh { int used, pos; char spec[96]; } dirs[NDIRH];
-#define NPIPE   8
+#define NPIPE   24                              /* 8 de antes + los dos de cada socket AF_UNIX conectado */
 #define PIPESZ  4096
 static struct pipe { int used, rd, wr; unsigned head, cnt; u8 buf[PIPESZ]; } pipes[NPIPE];
+
+/* ---- sockets (socket, bind, listen, accept, connect, socketpair...) ----
+ * AF_UNIX / SOCK_STREAM: de verdad, entre procesos de BASIC-OS. Uno conectado son DOS tubos, uno por direccion
+ * (pin para leer, pout para escribir), asi que bloquean y despiertan igual que pipe(). Los nombres de bind no crean
+ * archivo: viven en esta tabla (un nombre que empieza con 0, el "abstracto" de Linux, se guarda con '@' delante).
+ * AF_INET / SOCK_STREAM: por BN y en modo PREGUNTA-RESPUESTA. connect() guarda a donde, write() junta la
+ * peticion y el primer read() la manda entera, recibe hasta que el servidor cierra y la entrega por partes.
+ * Sirve para HTTP con "Connection: close" (wget), gopher, whois; no para un chat ni SSH.
+ * AF_INET / SOCK_DGRAM: solo DNS. Lo que se manda al puerto 53 se resuelve con BN y la respuesta queda lista
+ * para recvfrom: asi getaddrinfo de musl encuentra nombres. AF_INET6 no existe (los programas pasan a IPv4). */
+#define F_SOCK  0x500                           /* | numero de socket */
+#define NSOCK   16
+#define SK_REQ  0x1000000u                      /* peticion TCP: hasta 16 MB; la respuesta va detras (48 MB) */
+enum { SK_NEW, SK_LISTEN, SK_CONN, SK_INET, SK_DONE };
+static struct usock {
+    int used, refs, dom, type, st, nonblock;
+    int pin, pout;                              /* AF_UNIX conectado (-1 = ese lado cerrado) */
+    char name[64];                              /* AF_UNIX: el de bind (o el del que escucha, en uno aceptado) */
+    int q[4], nq;                               /* AF_UNIX escuchando: conexiones sin aceptar */
+    u32 ip; u16 port;                           /* AF_INET: destino (orden de red) */
+    u64 bank; u32 reqlen, resplen, resppos;     /* AF_INET TCP */
+    int err;                                    /* AF_INET TCP: el error de la ida y vuelta (se dice en read) */
+    int nd; struct { int len; u8 d[512]; } dq[2];   /* AF_INET UDP: respuestas DNS (musl pregunta A y AAAA juntas) */
+} socks[NSOCK];
 
 struct uregs { u64 r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax, rip, cs, rflags, rsp, ss; };
 
@@ -464,11 +488,14 @@ static void fd_ref(int v)
     if (v >= 1 && v <= KFD) kref[v - 1]++;
     else if ((v & ~0xFF) == F_PR) pipes[v & 0xFF].rd++;
     else if ((v & ~0xFF) == F_PW) pipes[v & 0xFF].wr++;
+    else if ((v & ~0xFF) == F_SOCK) socks[v & 0xFF].refs++;
 }
+static void sock_drop(int k);
 static int fd_drop(int v)                      /* <0 si al cerrar no se pudo escribir el archivo */
 {
     struct pipe *pp;
     if ((v & ~0xFF) == F_DIR) { dirs[v & 0xFF].used = 0; return 0; }
+    if ((v & ~0xFF) == F_SOCK) { sock_drop(v & 0xFF); return 0; }
     if (v >= 1 && v <= KFD) { if (kref[v - 1] && !--kref[v - 1]) return fd_close(v - 1); return 0; }
     if ((v & ~0xFF) != F_PR && (v & ~0xFF) != F_PW) return 0;
     pp = &pipes[v & 0xFF];
@@ -742,8 +769,31 @@ static int fd_ready(int fd, int w)
     if (v == F_CONS) return w || (cur->lbp < cur->lbn) || ((tio_lflag() & T_ICANON) ? line_ready == 1 : rqn > 0);
     if ((v & ~0xFF) == F_PR) return !w && (pipes[v & 0xFF].cnt || pipes[v & 0xFF].wr <= 0);
     if ((v & ~0xFF) == F_PW) return w && (pipes[v & 0xFF].cnt < PIPESZ || pipes[v & 0xFF].rd <= 0);
+    if ((v & ~0xFF) == F_SOCK) {
+        struct usock *k = &socks[v & 0xFF];
+        if (k->st == SK_LISTEN) return !w && k->nq > 0;
+        if (k->st == SK_CONN) {
+            if (w) return k->pout >= 0 && (pipes[k->pout].cnt < PIPESZ || pipes[k->pout].rd <= 0);
+            return k->pin < 0 || pipes[k->pin].cnt || pipes[k->pin].wr <= 0;
+        }
+        if (k->dom == 2 && k->type == 2) return w || k->nd > 0;
+        return k->st == SK_NEW ? w : 1;         /* TCP: el read hace la ida y vuelta (bloquea lo que tarde BN) */
+    }
     return 1;
 }
+
+static long pipe_write(struct pipe *pp, u64 buf, u64 n)
+{
+    u64 i;
+    if (pp->rd <= 0) return -E_PIPE;            /* nadie lee */
+    if (!n) return 0;
+    if (pp->cnt >= PIPESZ) return BLOCK;
+    for (i = 0; i < n && pp->cnt < PIPESZ; i++, pp->cnt++)
+        pp->buf[(pp->head + pp->cnt) % PIPESZ] = ((const u8 *)(unsigned long)buf)[i];
+    wake_pipes();
+    return (long)i;
+}
+static long sock_write(int k, u64 buf, u64 n, u64 to, u64 tolen);
 
 static long do_write(int fd, u64 buf, u64 n)
 {
@@ -756,16 +806,8 @@ static long do_write(int fd, u64 buf, u64 n)
         for (i = 0; i < n; i++) con_out(((const u8 *)(unsigned long)buf)[i]);
         return (long)n;
     }
-    if ((v & ~0xFF) == F_PW) {
-        struct pipe *pp = &pipes[v & 0xFF];
-        if (pp->rd <= 0) return -E_PIPE;        /* nadie lee */
-        if (!n) return 0;
-        if (pp->cnt >= PIPESZ) return BLOCK;
-        for (i = 0; i < n && pp->cnt < PIPESZ; i++, pp->cnt++)
-            pp->buf[(pp->head + pp->cnt) % PIPESZ] = ((const u8 *)(unsigned long)buf)[i];
-        wake_pipes();
-        return (long)i;
-    }
+    if ((v & ~0xFF) == F_PW) return pipe_write(&pipes[v & 0xFF], buf, n);
+    if ((v & ~0xFF) == F_SOCK) return sock_write(v & 0xFF, buf, n, 0, 0);
     if (v < 1 || v > KFD) return -E_BADF;
     return fd_write(v - 1, (const void *)(unsigned long)buf, (int)n);
 }
@@ -778,6 +820,272 @@ static long do_read_pipe(struct pipe *pp, u64 buf, u64 n)
         ((u8 *)(unsigned long)buf)[i] = pp->buf[pp->head];
     wake_pipes();
     return (long)i;
+}
+
+/* ---------------- sockets (ver la tabla socks arriba) ---------------- */
+static void scopy_(char *d, const char *s, int max) { int i = 0; while (s[i] && i < max - 1) { d[i] = s[i]; i++; } d[i] = 0; }
+static char *utoa_(char *o, unsigned v)          /* decimal, sin el 0 del final; devuelve el final */
+{
+    char t[12];
+    int n = 0;
+    do t[n++] = (char)('0' + v % 10); while (v /= 10);
+    while (n) *o++ = t[--n];
+    return o;
+}
+static int sock_new(int dom, int type)
+{
+    int k;
+    for (k = 0; k < NSOCK && socks[k].used; k++) ;
+    if (k >= NSOCK) return -1;
+    memset(&socks[k], 0, sizeof socks[k]);
+    socks[k].used = 1; socks[k].refs = 1; socks[k].dom = dom; socks[k].type = type;
+    socks[k].pin = socks[k].pout = -1;
+    return k;
+}
+static int pipe_new(void)
+{
+    int k;
+    for (k = 0; k < NPIPE && pipes[k].used; k++) ;
+    if (k >= NPIPE) return -1;
+    memset(&pipes[k], 0, sizeof pipes[k] - PIPESZ);
+    pipes[k].used = 1; pipes[k].rd = 1; pipes[k].wr = 1;
+    return k;
+}
+static void pipe_side(int k, int wr)              /* soltar el extremo de leer (0) o de escribir (1) de un tubo */
+{
+    if (k < 0) return;
+    if (wr) pipes[k].wr--; else pipes[k].rd--;
+    if (pipes[k].rd <= 0 && pipes[k].wr <= 0) pipes[k].used = 0;
+}
+static void bn_off(void);
+static void sock_drop(int k)
+{
+    struct usock *o = &socks[k];
+    int i;
+    if (!o->used || --o->refs > 0) return;
+    pipe_side(o->pin, 0);
+    pipe_side(o->pout, 1);
+    for (i = 0; i < o->nq; i++) sock_drop(o->q[i]);   /* conexiones que nadie acepto: el otro lado ve EOF */
+    if (o->bank) ram_api(RAM_FREE, o->bank, 0, 0);
+    o->used = 0;
+    if (o->dom == 2) {                              /* era el ultimo de red? entonces se apaga la tarjeta */
+        int i, quedan = 0;
+        for (i = 0; i < NSOCK; i++) quedan += socks[i].used && socks[i].dom == 2;
+        if (!quedan) bn_off();
+    }
+    wake_pipes();
+}
+/* un descriptor libre para el socket k (si no hay, se suelta el socket) */
+static long sock_fd(int k, int nonblock)
+{
+    int f;
+    for (f = 0; f < NFD && cur->fd[f]; f++) ;
+    if (f >= NFD) { sock_drop(k); return -E_MFILE; }
+    socks[k].nonblock = nonblock;
+    cur->fd[f] = F_SOCK | k;
+    return f;
+}
+static struct usock *sock_of(u64 fd)
+{
+    int v = fd < NFD ? cur->fd[fd] : 0;
+    return (v & ~0xFF) == F_SOCK ? &socks[v & 0xFF] : 0;
+}
+/* nombre de un sockaddr_un: "ruta" o "@abstracto". 0 bien */
+static int un_name(u64 va, u64 len, char *out)
+{
+    const u8 *a = (const u8 *)(unsigned long)va;
+    int i, n = 0;
+    if (len < 3 || len > 110 || !uok(va, len, 0) || a[0] != 1) return -1;
+    if (a[2] == 0) { out[n++] = '@'; for (i = 3; i < (int)len && n < 63; i++) out[n++] = (char)(a[i] ? a[i] : '_'); }
+    else for (i = 2; i < (int)len && a[i] && n < 63; i++) out[n++] = (char)a[i];
+    out[n] = 0;
+    return n > (out[0] == '@') ? 0 : -1;
+}
+static int un_find(const char *name)
+{
+    int k;
+    for (k = 0; k < NSOCK; k++)
+        if (socks[k].used && socks[k].dom == 1 && socks[k].st == SK_LISTEN && !strcmp_(socks[k].name, name)) return k;
+    return -1;
+}
+
+/* BN en modo raw, como el syscall 402. Entre llamadas se guardan el DHCP, la MAC del gateway y la tarjeta
+ * encendida (nicbank), como hace NetSurf: si no, cada pregunta DNS repetia el arranque de la tarjeta y el DHCP, y
+ * musl se cansaba de esperar ("Try again"). La tarjeta se apaga cuando se cierra el ultimo socket de red. */
+static struct { u32 ip, mask, gw, dns; u8 gwmac[6], gwmac_ok; u64 nicbank; } bnc;
+static void bn_net_args(const char *h, const void *p)
+{
+    extern char net_args[];
+    u64 v = (u64)(unsigned long)p;
+    int i, sh;
+    for (i = 0; h[i]; i++) net_args[i] = h[i];
+    for (sh = 60; sh >= 0; sh -= 4) net_args[i++] = "0123456789abcdef"[(v >> sh) & 15];
+    net_args[i] = 0;
+}
+static void bn_off(void)                          /* apagar la tarjeta que dejo encendida bn_call */
+{
+    extern char net_args[];
+    static struct bnraw br;
+    if (!bnc.nicbank) return;
+    memset(&br, 0, sizeof br);
+    br.magic = BNRAW_MAGIC; br.size = sizeof br; br.nicbank = bnc.nicbank;
+    bn_net_args("@bnm raw-close 0x", &br);
+    mod_exec("BN.APP", 0);
+    net_args[0] = 0;
+    memset(&bnc, 0, sizeof bnc);
+}
+static int bn_call(struct bnraw *br)
+{
+    extern char net_args[];
+    long n;
+    br->ip = bnc.ip; br->mask = bnc.mask; br->gw = bnc.gw; br->dns = bnc.dns;
+    memcpy(br->gwmac, bnc.gwmac, 6); br->gwmac_ok = bnc.gwmac_ok;
+    br->nicbank = bnc.nicbank;
+    bn_net_args("@bnm raw 0x", br);
+    n = mod_exec("BN.APP", 0);
+    net_args[0] = 0;
+    bnc.ip = br->ip; bnc.mask = br->mask; bnc.gw = br->gw; bnc.dns = br->dns;
+    memcpy(bnc.gwmac, br->gwmac, 6); bnc.gwmac_ok = br->gwmac_ok;
+    bnc.nicbank = br->nicbank;
+    if (n < 0) return -5;
+    if (br->err == BNRAW_NONIC) return -19;         /* ENODEV */
+    if (br->err == BNRAW_NODHCP) return -101;       /* ENETUNREACH */
+    if (br->err != BNRAW_OK && br->err != BNRAW_SMALL) return -111;   /* ECONNREFUSED */
+    return 0;
+}
+static char *ip_txt(char *o, u32 ip)              /* "a.b.c.d" (ip en orden de red) */
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        o = utoa_(o, (ip >> (i * 8)) & 255);
+        if (i < 3) *o++ = '.';
+    }
+    *o = 0;
+    return o;
+}
+/* la ida y vuelta de un socket TCP: manda lo juntado y recibe hasta que el servidor cierra */
+static void sock_tcp(struct usock *k)
+{
+    static struct bnraw br;
+    static char url[48];
+    char *o = url;
+    const char *t = "tcp://";
+    while (*t) *o++ = *t++;
+    o = ip_txt(o, k->ip);
+    *o++ = ':';
+    o = utoa_(o, ((k->port & 255) << 8) | (k->port >> 8));
+    *o = 0;
+    memset(&br, 0, sizeof br);
+    br.magic = BNRAW_MAGIC; br.size = sizeof br;
+    br.method = (u64)(unsigned long)"TCP";
+    br.url = (u64)(unsigned long)url;
+    br.body = k->bank; br.bodylen = k->reqlen;
+    br.buf = k->bank + SK_REQ; br.cap = 0x4000000u - SK_REQ - 1;
+    k->err = bn_call(&br);
+    k->resplen = k->err ? 0 : br.len;
+    k->resppos = 0;
+    k->st = SK_DONE;
+}
+/* DNS por BN: la pregunta (A o AAAA) llega por sendto al puerto 53 y la respuesta queda en dq para recvfrom */
+static void sock_dns(struct usock *k, const u8 *q, int n)
+{
+    static struct bnraw br;
+    char name[128];
+    int i = 12, o = 0, qt, end;
+    u8 *r;
+    u32 ip = 0;
+    if (n < 17 || k->nd >= 2) return;
+    while (i < n && q[i] && o < 120) {               /* etiquetas -> "www.ejemplo.com" */
+        int l = q[i++];
+        if (l > 63 || i + l > n) return;
+        if (o) name[o++] = '.';
+        while (l--) name[o++] = (char)q[i++];
+    }
+    name[o] = 0;
+    if (i + 5 > n || !o) return;
+    end = i + 5;                                    /* el 0 del nombre, tipo y clase */
+    qt = q[i + 1] << 8 | q[i + 2];
+    if (qt == 1) {
+        memset(&br, 0, sizeof br);
+        br.magic = BNRAW_MAGIC; br.size = sizeof br;
+        br.method = (u64)(unsigned long)"DNS";
+        br.url = (u64)(unsigned long)name;
+        br.buf = (u64)(unsigned long)name; br.cap = 1;     /* BN no escribe nada en buf con DNS */
+        if (bn_call(&br) == 0) ip = (u32)br.status;
+    }
+    r = k->dq[k->nd].d;
+    memcpy(r, q, (size_t)end);
+    r[2] = 0x81; r[3] = (qt == 1 && !ip) ? 0x83 : 0x80;   /* respuesta, recursion; 3 = no existe */
+    r[6] = 0; r[7] = ip ? 1 : 0;                    /* respuestas */
+    r[8] = r[9] = r[10] = r[11] = 0;
+    o = end;
+    if (ip) {
+        static const u8 ans[] = { 0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 1, 0x2C, 0, 4 };   /* puntero, A, IN, 300 s, 4 */
+        memcpy(r + o, ans, sizeof ans); o += sizeof ans;
+        memcpy(r + o, &ip, 4); o += 4;
+    }
+    k->dq[k->nd].len = o;
+    k->nd++;
+}
+
+static long sock_write(int ks, u64 buf, u64 n, u64 to, u64 tolen)
+{
+    struct usock *k = &socks[ks];
+    if (k->dom == 1) {
+        if (k->st != SK_CONN) return -107;          /* ENOTCONN */
+        if (k->pout < 0) return -E_PIPE;
+        return pipe_write(&pipes[k->pout], buf, n);
+    }
+    if (k->type == 2) {                             /* UDP: solo DNS */
+        u16 port = k->port;
+        if (to && tolen >= 8 && uok(to, 8, 0)) { port = *(const u16 *)(unsigned long)(to + 2); k->ip = *(const u32 *)(unsigned long)(to + 4); k->port = port; }
+        if (port != 0x3500) return -101;            /* 53 en orden de red; lo demas: ENETUNREACH */
+        if (n > 512) n = 512;
+        sock_dns(k, (const u8 *)(unsigned long)buf, (int)n);
+        return (long)n;
+    }
+    if (k->st == SK_DONE) return -E_PIPE;           /* ya se hizo la ida y vuelta */
+    if (k->st != SK_INET) return -107;
+    if (!k->bank && !(k->bank = ram_api(RAM_ALLOC, 0, 2, "SOCKET"))) return -E_NOMEM;
+    if (k->reqlen + n > SK_REQ) n = SK_REQ - k->reqlen;
+    if (!n) return -105;                            /* ENOBUFS */
+    memcpy((void *)(unsigned long)(k->bank + k->reqlen), (const void *)(unsigned long)buf, (size_t)n);
+    k->reqlen += (u32)n;
+    return (long)n;
+}
+static long sock_read(int ks, u64 buf, u64 n, u64 from, u64 fromlenp)
+{
+    struct usock *k = &socks[ks];
+    if (k->dom == 1) {
+        if (k->st != SK_CONN) return -107;
+        if (k->pin < 0) return 0;
+        {   long r = do_read_pipe(&pipes[k->pin], buf, n);
+            if (r == BLOCK && k->nonblock) return -E_AGAIN;
+            return r; }
+    }
+    if (k->type == 2) {
+        int l, i;
+        if (!k->nd) return -E_AGAIN;
+        l = k->dq[0].len;
+        if ((u64)l > n) l = (int)n;
+        memcpy((void *)(unsigned long)buf, k->dq[0].d, (size_t)l);
+        for (i = 1; i < k->nd; i++) k->dq[i - 1] = k->dq[i];
+        k->nd--;
+        if (from && fromlenp && uok(fromlenp, 4, 1) && *(u32 *)(unsigned long)fromlenp >= 16 && uok(from, 16, 1)) {
+            u8 *sa = (u8 *)(unsigned long)from;     /* del servidor al que se pregunto (musl lo compara) */
+            memset(sa, 0, 16); sa[0] = 2; memcpy(sa + 2, &k->port, 2); memcpy(sa + 4, &k->ip, 4);
+            *(u32 *)(unsigned long)fromlenp = 16;
+        }
+        return l;
+    }
+    if (k->st == SK_INET) sock_tcp(k);
+    if (k->st != SK_DONE) return -107;
+    if (k->err) { long e = k->err; k->err = 0; return e; }
+    if (k->resppos >= k->resplen) return 0;
+    if (n > k->resplen - k->resppos) n = k->resplen - k->resppos;
+    memcpy((void *)(unsigned long)buf, (const void *)(unsigned long)(k->bank + SK_REQ + k->resppos), (size_t)n);
+    k->resppos += (u32)n;
+    return (long)n;
 }
 
 static long take_line(struct proc *p, char *dst, u64 n)            /* lo que quede de la linea ya escrita */
@@ -966,6 +1274,7 @@ long sys_handler(struct sregs *r)
         if (!uok(b, c, 1)) { res = -E_FAULT; break; }
         if ((v & ~0xFF) == F_PR) { res = do_read_pipe(&pipes[v & 0xFF], b, c); break; }
         if ((v & ~0xFF) == F_PW) { res = -E_BADF; break; }
+        if ((v & ~0xFF) == F_SOCK) { res = sock_read(v & 0xFF, b, c, 0, 0); break; }
         if (v == F_CONS) {                      /* consola: por lineas; si no hay, el proceso espera y otro corre */
             if (cur->lbp < cur->lbn) { res = take_line(cur, (char *)(unsigned long)b, c); break; }
             cur->rbuf = b; cur->rlen = c;
@@ -1208,6 +1517,7 @@ long sys_handler(struct sregs *r)
         if (v == F_CONS) put_stat(b, 020620, 0, 3);
         else if ((v & ~0xFF) == F_PR || (v & ~0xFF) == F_PW) put_stat(b, 010600, 0, 4);
         else if ((v & ~0xFF) == F_DIR) put_stat(b, 040755, 4096, 5);
+        else if ((v & ~0xFF) == F_SOCK) put_stat(b, 0140777, 0, 6);
         else {
             int p0 = fd_seek(v - 1, 0, 1), e = fd_seek(v - 1, 0, 2);
             fd_seek(v - 1, p0, 0);
@@ -1248,7 +1558,10 @@ long sys_handler(struct sregs *r)
             if (f >= NFD) { res = -E_MFILE; break; }
             cur->fd[f] = cur->fd[a]; fd_ref(cur->fd[f]);
             res = f;
-        } else res = b == 3 ? 2 : 0;            /* F_GETFL: O_RDWR; lo demas no hace nada */
+        } else if (b == 4 && sock_of(a)) {       /* F_SETFL: O_NONBLOCK en un socket */
+            sock_of(a)->nonblock = (c & 04000) != 0;
+            res = 0;
+        } else res = b == 3 ? (2 | (sock_of(a) && sock_of(a)->nonblock ? 04000 : 0)) : 0;   /* F_GETFL: O_RDWR */
         break;
     case 16: {                                  /* ioctl: la consola se porta como una terminal */
         int v = a < NFD ? cur->fd[a] : 0;
@@ -1480,6 +1793,197 @@ long sys_handler(struct sregs *r)
         res = n;
         break;
     }
+    /* ---------- sockets (ver socks arriba) ---------- */
+    case 41: {                                  /* socket(dominio, tipo, protocolo) */
+        int ty = (int)(b & 15), k;
+        if (a == 10) { res = -97; break; }      /* AF_INET6: EAFNOSUPPORT (musl pasa a IPv4) */
+        if (a != 1 && a != 2) { res = -97; break; }
+        if (ty != 1 && !(a == 2 && ty == 2)) { res = -93; break; }   /* EPROTONOSUPPORT */
+        if ((k = sock_new((int)a, ty)) < 0) { res = -E_MFILE; break; }
+        if (a == 2 && ty == 2) socks[k].st = SK_INET;
+        res = sock_fd(k, (b & 04000) != 0);
+        break;
+    }
+    case 53: {                                  /* socketpair(AF_UNIX, SOCK_STREAM, 0, sv[2]) */
+        int k0, k1, p0, p1, f0, f1;
+        if (a != 1 || (b & 15) != 1) { res = -93; break; }
+        if (!uok(r->r10, 8, 1)) { res = -E_FAULT; break; }
+        for (f0 = 0; f0 < NFD && cur->fd[f0]; f0++) ;
+        for (f1 = f0 + 1; f1 < NFD && cur->fd[f1]; f1++) ;
+        if (f1 >= NFD) { res = -E_MFILE; break; }
+        k0 = sock_new(1, 1); k1 = sock_new(1, 1); p0 = pipe_new(); p1 = pipe_new();
+        if (k0 < 0 || k1 < 0 || p0 < 0 || p1 < 0) {
+            if (k0 >= 0) socks[k0].used = 0;
+            if (k1 >= 0) socks[k1].used = 0;
+            if (p0 >= 0) pipes[p0].used = 0;
+            if (p1 >= 0) pipes[p1].used = 0;
+            res = -E_MFILE; break;
+        }
+        socks[k0].st = socks[k1].st = SK_CONN;
+        socks[k0].pin = p0; socks[k0].pout = p1;
+        socks[k1].pin = p1; socks[k1].pout = p0;
+        socks[k0].nonblock = socks[k1].nonblock = (b & 04000) != 0;
+        cur->fd[f0] = F_SOCK | k0; cur->fd[f1] = F_SOCK | k1;
+        ((int *)(unsigned long)r->r10)[0] = f0;
+        ((int *)(unsigned long)r->r10)[1] = f1;
+        res = 0;
+        break;
+    }
+    case 49: {                                  /* bind(fd, direccion, largo) */
+        struct usock *k = sock_of(a);
+        char nm[64];
+        if (!k) { res = a < NFD && cur->fd[a] ? -88 : -E_BADF; break; }      /* ENOTSOCK */
+        if (k->dom == 2) { res = 0; break; }    /* IPv4: el puerto local no importa (DNS de musl hace bind a 0) */
+        if (un_name(b, c, nm)) { res = -E_INVAL; break; }
+        if (un_find(nm) >= 0) { res = -98; break; }           /* EADDRINUSE */
+        scopy_(k->name, nm, sizeof k->name);
+        res = 0;
+        break;
+    }
+    case 50: {                                  /* listen(fd, cola) */
+        struct usock *k = sock_of(a);
+        if (!k) { res = -88; break; }
+        if (k->dom != 1 || !k->name[0] || k->st != SK_NEW) { res = -E_INVAL; break; }
+        k->st = SK_LISTEN;
+        res = 0;
+        break;
+    }
+    case 43: case 288: {                        /* accept / accept4(fd, direccion, *largo, banderas) */
+        struct usock *k = sock_of(a);
+        int n, i;
+        if (!k) { res = -88; break; }
+        if (k->st != SK_LISTEN) { res = -E_INVAL; break; }
+        if (!k->nq) { res = k->nonblock ? -E_AGAIN : BLOCK; break; }
+        n = k->q[0];
+        for (i = 1; i < k->nq; i++) k->q[i - 1] = k->q[i];
+        k->nq--;
+        if (b && c && uok(c, 4, 1) && *(u32 *)(unsigned long)c >= 2 && uok(b, 2, 1)) {
+            *(u16 *)(unsigned long)b = 1;
+            *(u32 *)(unsigned long)c = 2;
+        }
+        res = sock_fd(n, r->rax == 288 && (r->r10 & 04000));
+        break;
+    }
+    case 42: {                                  /* connect(fd, direccion, largo) */
+        struct usock *k = sock_of(a);
+        if (!k) { res = -88; break; }
+        if (k->dom == 2) {                      /* IPv4: se guarda; la conexion de verdad la hace el primer read */
+            if (c < 8 || !uok(b, 8, 0) || *(const u16 *)(unsigned long)b != 2) { res = -E_INVAL; break; }
+            if (k->type == 1 && k->st != SK_NEW) { res = -106; break; }      /* EISCONN */
+            k->port = *(const u16 *)(unsigned long)(b + 2);
+            k->ip = *(const u32 *)(unsigned long)(b + 4);
+            if (k->type == 1) k->st = SK_INET;
+            res = 0;
+            break;
+        } else {
+            char nm[64];
+            int l, sv, p0, p1;
+            if (k->st != SK_NEW) { res = -106; break; }
+            if (un_name(b, c, nm)) { res = -E_INVAL; break; }
+            if ((l = un_find(nm)) < 0) { res = -111; break; }              /* ECONNREFUSED */
+            if (socks[l].nq >= 4) { res = k->nonblock ? -E_AGAIN : BLOCK; break; }
+            sv = sock_new(1, 1); p0 = pipe_new(); p1 = p0 >= 0 ? pipe_new() : -1;
+            if (sv < 0 || p0 < 0 || p1 < 0) {
+                if (sv >= 0) socks[sv].used = 0;
+                if (p0 >= 0) pipes[p0].used = 0;
+                res = -105; break;              /* ENOBUFS */
+            }
+            socks[sv].st = SK_CONN; socks[sv].pin = p0; socks[sv].pout = p1;
+            scopy_(socks[sv].name, nm, sizeof socks[sv].name);
+            k->st = SK_CONN; k->pin = p1; k->pout = p0;
+            socks[l].q[socks[l].nq++] = sv;
+            wake_pipes();                       /* el que espera en accept */
+            res = 0;
+        }
+        break;
+    }
+    case 44: {                                  /* sendto(fd, buf, n, banderas, a, largo) */
+        struct usock *k = sock_of(a);
+        if (!k) { res = a < NFD && cur->fd[a] ? do_write((int)a, b, c) : -E_BADF; break; }
+        if (c && !uok(b, c, 0)) { res = -E_FAULT; break; }
+        res = sock_write(cur->fd[a] & 0xFF, b, c, r->r8, r->r9);
+        break;
+    }
+    case 45: {                                  /* recvfrom(fd, buf, n, banderas, a, *largo) */
+        struct usock *k = sock_of(a);
+        if (!k) { res = -88; break; }
+        if (!uok(b, c, 1)) { res = -E_FAULT; break; }
+        res = sock_read(cur->fd[a] & 0xFF, b, c, r->r8, r->r9);
+        break;
+    }
+    case 46: case 47: {                         /* sendmsg / recvmsg(fd, msghdr, banderas): musl pide el DNS asi */
+        static u8 kb[65536];                    /* se junta (o se reparte) aqui: un socket ve un solo buffer */
+        struct usock *k = sock_of(a);
+        u64 *mh = (u64 *)(unsigned long)b, iov, niov, i, tot = 0;
+        if (!k) { res = -88; break; }
+        if (!uok(b, 56, 1)) { res = -E_FAULT; break; }
+        iov = mh[2]; niov = mh[3];              /* x86_64: name, namelen, iov, iovlen, control, controllen, flags */
+        if (niov > 64 || (niov && !uok(iov, niov * 16, 0))) { res = -E_INVAL; break; }
+        if (r->rax == 46) {
+            for (i = 0; i < niov; i++) {
+                u64 base = ((u64 *)(unsigned long)iov)[i * 2], len = ((u64 *)(unsigned long)iov)[i * 2 + 1];
+                if (!len) continue;
+                if (tot + len > sizeof kb || !uok(base, len, 0)) { res = -E_INVAL; goto msg_out; }
+                memcpy(kb + tot, (const void *)(unsigned long)base, (size_t)len);
+                tot += len;
+            }
+            res = sock_write(cur->fd[a] & 0xFF, (u64)(unsigned long)kb, tot, mh[0], mh[0] ? (u32)mh[1] : 0);
+        } else {
+            long n;
+            u64 want = 0;
+            for (i = 0; i < niov; i++) want += ((u64 *)(unsigned long)iov)[i * 2 + 1];
+            if (want > sizeof kb) want = sizeof kb;
+            n = sock_read(cur->fd[a] & 0xFF, (u64)(unsigned long)kb, want, mh[0], mh[0] ? b + 8 : 0);
+            if (n < 0) { res = n; break; }
+            for (i = 0; i < niov && tot < (u64)n; i++) {
+                u64 base = ((u64 *)(unsigned long)iov)[i * 2], len = ((u64 *)(unsigned long)iov)[i * 2 + 1];
+                if (len > (u64)n - tot) len = (u64)n - tot;
+                if (!len) continue;
+                if (!uok(base, len, 1)) { res = -E_FAULT; goto msg_out; }
+                memcpy((void *)(unsigned long)base, kb + tot, (size_t)len);
+                tot += len;
+            }
+            mh[5] = 0;                          /* sin datos de control */
+            ((u32 *)(unsigned long)(b + 48))[0] = 0;   /* msg_flags */
+            res = n;
+        }
+    msg_out:
+        break;
+    }
+    case 48: {                                  /* shutdown(fd, como): 0 leer, 1 escribir, 2 los dos */
+        struct usock *k = sock_of(a);
+        if (!k) { res = -88; break; }
+        if (k->dom == 1 && k->st == SK_CONN) {
+            if (b != 1 && k->pin >= 0) { pipe_side(k->pin, 0); k->pin = -1; }
+            if (b != 0 && k->pout >= 0) { pipe_side(k->pout, 1); k->pout = -1; }
+            wake_pipes();
+        }
+        res = 0;                                /* TCP: el read hace la ida y vuelta igual */
+        break;
+    }
+    case 51: case 52: {                         /* getsockname / getpeername */
+        struct usock *k = sock_of(a);
+        if (!k) { res = -88; break; }
+        if (!b || !uok(c, 4, 1) || *(u32 *)(unsigned long)c < 2 || !uok(b, 2, 1)) { res = -E_INVAL; break; }
+        if (k->dom == 2 && *(u32 *)(unsigned long)c >= 16 && uok(b, 16, 1)) {
+            u8 *sa = (u8 *)(unsigned long)b;
+            memset(sa, 0, 16); sa[0] = 2;
+            if (r->rax == 52) { memcpy(sa + 2, &k->port, 2); memcpy(sa + 4, &k->ip, 4); }
+            *(u32 *)(unsigned long)c = 16;
+        } else {
+            *(u16 *)(unsigned long)b = (u16)k->dom;
+            *(u32 *)(unsigned long)c = 2;
+        }
+        res = 0;
+        break;
+    }
+    case 54: res = sock_of(a) ? 0 : -88; break; /* setsockopt: se aceptan y no hacen nada */
+    case 55:                                    /* getsockopt: SO_ERROR (y lo demas) = 0 */
+        if (!sock_of(a)) { res = -88; break; }
+        if (r->r10 && uok(r->r10, 4, 1)) *(int *)(unsigned long)r->r10 = (b == 1 && c == 3) ? (int)sock_of(a)->type : 0;
+        if (r->r8 && uok(r->r8, 4, 1)) *(u32 *)(unsigned long)r->r8 = 4;
+        res = 0;
+        break;
     case 115: res = 0; break;                   /* getgroups: ningun grupo extra */
     /* ---------- servicios del kernel para el BASIC de anillo 3 (405-413) ----------
      * basic.c es EL MISMO archivo en los dos anillos: en anillo 0 llama a las funciones del kernel

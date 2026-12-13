@@ -330,7 +330,8 @@ const struct kapi kernel_api = {
     basic_do, basic_eval, vga_col,
     fb_overlay, ram_api, task_api, api_fsop,
     fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again,
-    bin_api, fb_cursor_shape, api_wm_keys, api_handoff_prep, &wtk_core, vga_gui_active
+    bin_api, fb_cursor_shape, api_wm_keys, api_handoff_prep, &wtk_core, vga_gui_active,
+    vga_pal_set, net_state
 };
 
 static int is_gui(const char *n)
@@ -995,9 +996,24 @@ static void pkgcache_clean(void)
     (void)borrados;
 }
 
+/* kapi v20: estado de la red para el icono de la barra. BN avisa la IP al terminar el DHCP. */
+static u32 net_ip;
+int net_state(int op, unsigned v)
+{
+    int b, d, f;
+    if (op == 1) { net_ip = v; return 0; }
+    return (pci_find(2, 0, -1, 0, &b, &d, &f) ? 1 : 0) | (net_ip ? 2 : 0);
+}
+
+static void live_prog(int pct)               /* la barra del arranque mientras se copia el CD a RAM */
+{
+    vga_splash(15 + pct * 25 / 100, "CARGANDO EL SISTEMA EN RAM (LIVE)");
+}
+
 void kmain(void)
 {
     char line[128];
+    int live;
 
 
     ram_init();
@@ -1017,12 +1033,15 @@ void kmain(void)
         /* si falta el archivo no se dice nada: la consola se queda con CP437 y funciona igual */
     }
     vga_splash(15, "DETECTANDO HARDWARE");
+    live = blk_live(live_prog);             /* ISO live: el disco del CD pasa entero a RAM */
     vga_puts("\n");
         vga_fuente(1);                      /* el nombre del sistema, con la fuente del logo */
         vga_puts(SYSNAME);
         vga_fuente(0);
         vga_puts(" " PCB_NOMBRE " (" BITS_STR ")\n\n");
     sysinfo_print();
+    if (live)
+        vga_puts("LIVE: EL SISTEMA CORRE EN RAM. LO QUE GUARDES SE PIERDE AL APAGAR (INSTALL LO PASA A UN DISCO).\n\n");
     vga_splash(45, "CARGANDO BASIC");
     g_vc_tick = vc_service;                 /* F1/F2 entre el BASIC de anillo 0 y el de anillo 3 */
     basic_init();

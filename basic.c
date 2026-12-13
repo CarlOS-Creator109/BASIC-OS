@@ -2322,7 +2322,8 @@ static void exec_statement(void)
          * opciones de busybox son minusculas ("ls -l"), pero los nombres de archivo de BFS son
          * mayusculas ("/BIN"). Asi que se baja cada palabra salvo las que parecen ruta: las que
          * empiezan por '/' o llevan ':' (unidad). Para forzar mayusculas en una palabra que no
-         * es ruta, metela entre comillas simples: 'HOLA'. */
+         * es ruta, metela entre comillas simples: 'HOLA'. En una URL se bajan el esquema y el servidor
+         * (wget http://...), y la ruta queda como se escribio. */
         {
             int j = 0;
             while (net_args[j]) {
@@ -2339,7 +2340,19 @@ static void exec_statement(void)
                     for (; k < j; k++) net_args[k] = ' ';
                     continue;
                 }
-                if (ruta) continue;
+                if (ruta) {
+                    /* una URL ("HTTP://EJEMPLO.COM/X") tambien lleva '/' y ':', pero no es ruta de BFS: el esquema y el
+                     * servidor no distinguen mayusculas y wget solo acepta "http://", asi que esos se bajan; la ruta
+                     * de despues se deja como se escribio (en otro servidor si importa: usa Shift para minusculas) */
+                    int k, url = 0;
+                    for (k = ini; k + 2 < j; k++)
+                        if (net_args[k] == ':' && net_args[k + 1] == '/' && net_args[k + 2] == '/') { url = k + 3; break; }
+                    if (url) {
+                        for (k = ini; k < j && (k < url || net_args[k] != '/'); k++)
+                            if (net_args[k] >= 'A' && net_args[k] <= 'Z') net_args[k] = (char)(net_args[k] + 32);
+                    }
+                    continue;
+                }
                 { int k; for (k = ini; k < j; k++)
                     if (net_args[k] >= 'A' && net_args[k] <= 'Z') net_args[k] = (char)(net_args[k] + 32); }
             }

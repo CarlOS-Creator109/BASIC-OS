@@ -1,31 +1,33 @@
-/* files.c - explorador de archivos en ventana (modulo /SYS/FILES.APP)
+/* files.c - explorador de archivos en ventana (modulo /SYS/FILES.APP). Hecho con WTK.
  *
- * Lista las unidades (DRIVES) y la carpeta SYS:, navega por FAT e ISO9660. Un clic abre:
- * .BAS se carga en BASIC y se ejecuta en una terminal, .ICB se ve como imagen, .APP de SYS: se abre
- * como ventana y el resto como texto.
+ * Lista las unidades (DRIVES) y la carpeta SYS:, navega por FAT, BFS, EXT4 e ISO9660. Doble clic o Enter abre:
+ * .BAS se carga en BASIC y se ejecuta en una terminal, .ELF corre en ring 3, .ICB se ve como imagen, .APP de SYS:
+ * se abre como ventana y el resto como texto. Retroceso sube de carpeta (o vuelve de un visor), ESC vuelve.
  */
-#include "ui.h"
+#include "sys/wtk.h"
 #include "mod_head.h"
 
 #define MAXE 200
 #define NAMEL 24
-#define ROW_H 20
-#define TOP_Y 22
 
 struct ent { char name[NAMEL]; unsigned size; u8 kind; };    /* kind: 0 archivo, 1 carpeta, 2 unidad */
-
 enum { V_LIST, V_TEXT, V_ICB };
 
 static struct ent ents[MAXE];
-static int nents, top, status_err;
+static int nents, status_err;
 static char path[100];                      /* "" = raiz */
 static struct icon ic_dir, ic_file, ic_bas, ic_drive, ic_cd, ic_view;
-static int W, H, rows, view = V_LIST;
+static int view = V_LIST;
 static char fbuf[40961];
 static char vtitle[NAMEL];
-static int lines[1500], nl, vt, vcols, vrows, vlen;
 static const char *msg;
-static struct wctx *cx;
+
+/* los renglones de la lista: "NOMBRE\tTAMANO" (WTK pone lo de despues del tabulador a la derecha) */
+static char itxt[MAXE][NAMEL + 16];
+static const char *items[MAXE];
+static int sel = -1;
+static char estado[48];
+static int c_path, c_list, c_text, c_icb, c_up, c_back, c_est;
 
 static void add(const char *name, unsigned size, int kind)
 {
@@ -55,7 +57,6 @@ static void sort_dirs_first(void)
 static void list(void)
 {
     nents = 0;
-    top = 0;
     status_err = 0;
     msg = 0;
     if (!path[0]) {
@@ -100,6 +101,7 @@ static void full_path(char *out, const char *name)
     scopy(out + n, name, 100 - n);
 }
 
+
 static const struct icon *icon_for(const struct ent *e)
 {
     if (e->kind == 2)
@@ -109,109 +111,72 @@ static const struct icon *icon_for(const struct ent *e)
     return ends_with(e->name, ".BAS") ? &ic_bas : &ic_file;
 }
 
-static void layout(struct wctx *c)
+static void icono(struct surf *S, int x, int y, int item)
 {
-    W = c->w;
-    H = c->h;
-    rows = (H - TOP_Y - 34) / ROW_H;
-    if (rows < 1) rows = 1;
+    if (item >= 0 && item < nents)
+        icon_draw(S, icon_for(&ents[item]), x, y, 1);
 }
 
-/* botones de la fila de abajo: SUBIR, ^, v (en la lista) o VOLVER (en los visores) */
-static void bar_rects(int *by)
+static void draw_path(struct surf *S, int w, int h)
 {
-    *by = H - 28;
+    s_rect(S, 0, 0, w, h, C_BLACK);
+    s_text(S, 4, (h - 16) / 2, view == V_LIST ? (path[0] ? path : "UNIDADES") : vtitle, C_LGREEN, C_BLACK);
 }
 
-static void draw(struct wctx *c)
+static void draw_icb(struct surf *S, int w, int h)
 {
-    struct surf S = surf_of(c);
-    int i, y, by;
-    char t[40];
-    layout(c);
-    bar_rects(&by);
-    s_rect(&S, 0, 0, W, H, C_LGREY);
-    s_rect(&S, 4, 2, W - 8, 18, C_BLACK);
-    s_text(&S, 8, 3, view == V_LIST ? (path[0] ? path : "UNIDADES") : vtitle, C_LGREEN, C_BLACK);
+    int blk = 12;
+    s_rect(S, 0, 0, w, h, C_BLACK);
+    while (blk > 1 && (ic_view.w * blk > w - 8 || ic_view.h * blk > h - 8))
+        blk--;
+    icon_draw(S, &ic_view, (w - ic_view.w * blk) / 2, (h - ic_view.h * blk) / 2, blk);
+}
 
-    if (view == V_LIST) {
-        s_rect(&S, 4, TOP_Y, W - 8, rows * ROW_H, C_WHITE);
-        for (i = 0; i < rows && top + i < nents; i++) {
-            const struct ent *e = &ents[top + i];
-            y = TOP_Y + i * ROW_H;
-            icon_draw(&S, icon_for(e), 8, y + 2, 1);
-            s_text(&S, 32, y + 2, e->name, C_BLACK, C_WHITE);
-            if (e->kind == 0) {
-                utoa(t, e->size);
-                s_text(&S, W - 16 - slen(t) * 8, y + 2, t, C_DGREY, C_WHITE);
-            } else if (e->kind == 1) {
-                s_text(&S, W - 16 - 72, y + 2, "<CARPETA>", C_BLUE, C_WHITE);
-            }
-        }
-        if (status_err)
-            s_text(&S, 10, TOP_Y + 4, "NO SE PUDO LEER (SIN DISCO / FORMATO)", C_RED, C_WHITE);
-        else if (!nents)
-            s_text(&S, 10, TOP_Y + 4, "(VACIO)", C_DGREY, C_WHITE);
-        s_button(&S, 4, by, 72, 24, "SUBIR", C_LGREY, C_BLACK, 0);
-        s_button(&S, 82, by, 24, 24, "^", C_LGREY, C_BLACK, 0);
-        s_button(&S, 110, by, 24, 24, "v", C_LGREY, C_BLACK, 0);
-        {
-            char *o = t;
-            o = utoa(o, (unsigned)nents);
-            scopy(o, " ELEMENTOS", 12);
-        }
-        s_text(&S, 144, by + 4, msg ? msg : t, msg ? C_RED : C_DGREY, C_LGREY);
-    } else if (view == V_TEXT) {
-        int r, j;
-        s_rect(&S, 4, TOP_Y, W - 8, H - TOP_Y - 34, C_BLACK);
-        for (r = 0; r < vrows && vt + r < nl; r++) {
-            int a = lines[vt + r], e = lines[vt + r + 1];
-            for (j = 0; a + j < e && j < vcols; j++) {
-                unsigned char ch = (unsigned char)fbuf[a + j];
-                if (ch == '\n' || ch == '\r') continue;
-                if (ch < 32) ch = '.';
-                s_glyph(&S, 8 + j * 8, TOP_Y + 2 + r * 16, ch, C_LGREEN, C_BLACK);
-            }
-        }
-        s_button(&S, 4, by, 80, 24, "VOLVER", C_LGREY, C_BLACK, 0);
-    } else {
-        int blk = 12, avw = W - 16, avh = H - TOP_Y - 40;
-        s_rect(&S, 4, TOP_Y, W - 8, H - TOP_Y - 34, C_BLACK);
-        while (blk > 1 && (ic_view.w * blk > avw || ic_view.h * blk > avh))
-            blk--;
-        icon_draw(&S, &ic_view, (W - ic_view.w * blk) / 2, TOP_Y + (H - TOP_Y - 34 - ic_view.h * blk) / 2, blk);
-        s_button(&S, 4, by, 80, 24, "VOLVER", C_LGREY, C_BLACK, 0);
+/* pasa ents[] a los renglones de la lista y pone el estado de abajo */
+static void refrescar(void)
+{
+    int i;
+    for (i = 0; i < nents; i++) {
+        char *o = itxt[i];
+        const struct ent *e = &ents[i];
+        scopy(o, e->name, NAMEL);
+        o += slen(o);
+        if (e->kind == 0) { *o++ = '\t'; utoa(o, e->size); }
+        else if (e->kind == 1) scopy(o, "\t<CARPETA>", 12);
+        items[i] = itxt[i];
     }
-    c->damage(c, 0, 0, W, H);
+    if (status_err) { items[0] = "NO SE PUDO LEER (SIN DISCO / FORMATO)"; nents = 0; }
+    sel = -1;
+    wt_items(c_list, items, status_err ? 1 : nents);
+    if (msg) scopy(estado, msg, (int)sizeof estado);
+    else { char *o = utoa(estado, (unsigned)nents); scopy(o, nents == 1 ? " ELEMENTO" : " ELEMENTOS", 12); }
+    wt_text(c_est, estado);
+    wt_color(c_est, msg ? C_RED : C_T_TEXTO_DIS, -1);
 }
 
-static void text_layout(void)
+/* que se ve: la lista o uno de los visores */
+static void ver(int v)
 {
-    int i, col = 0;
-    vcols = (W - 16) / 8;
-    vrows = (H - TOP_Y - 38) / 16;
-    if (vcols < 8) vcols = 8;
-    if (vrows < 1) vrows = 1;
-    nl = 0;
-    lines[nl++] = 0;
-    for (i = 0; i < vlen && nl < 1499; i++) {
-        if (fbuf[i] == '\n' || ++col >= vcols) {
-            col = fbuf[i] == '\n' ? 0 : 1;
-            lines[nl++] = i + (fbuf[i] == '\n' ? 1 : 0);
-        }
-    }
-    lines[nl] = vlen;
-    if (vt + vrows > nl)
-        vt = nl > vrows ? nl - vrows : 0;
+    view = v;
+    wt_show(c_list, v == V_LIST);
+    wt_show(c_up, v == V_LIST);
+    wt_show(c_est, v == V_LIST);
+    wt_show(c_text, v == V_TEXT);
+    wt_show(c_icb, v == V_ICB);
+    wt_show(c_back, v != V_LIST);
+    wt_focus(v == V_LIST ? c_list : v == V_TEXT ? c_text : c_back);
+    wt_redraw();
 }
 
-static void open_entry(struct wctx *c, int i)
+static void open_entry(int i)
 {
     const struct ent *e = &ents[i];
+    struct wctx *c = wt_ctx();
     char full[100];
     unsigned total = 0;
     int n;
 
+    msg = 0;
     if (e->kind == 2) {
         scopy(path, e->name, 90);
         n = slen(path);
@@ -228,17 +193,11 @@ static void open_entry(struct wctx *c, int i)
     }
     full_path(full, e->name);
     if (ends_with(e->name, ".BAS")) {
-        if (K->basic_busy()) {
-            msg = "BASIC OCUPADO";
-            return;
-        }
+        if (K->basic_busy()) { msg = "BASIC OCUPADO"; return; }
         n = K->read(full, fbuf, 40960, &total);
-        if (n < 0 || total > 40960) {
-            msg = "NO SE PUDO CARGAR";
-            return;
-        }
+        if (n < 0 || total > 40960) { msg = "NO SE PUDO CARGAR"; return; }
         K->load_basic(fbuf, n);
-        c->run_basic("RUN");
+        if (c) c->run_basic("RUN");
         msg = "CARGADO Y EJECUTANDO EN LA TERMINAL";
         return;
     }
@@ -250,117 +209,83 @@ static void open_entry(struct wctx *c, int i)
         for (p = full; *p && k < 136; p++) ln[k++] = *p;
         ln[k++] = '"';
         ln[k] = 0;
-        c->run_basic(ln);
+        if (c) c->run_basic(ln);
         msg = "EJECUTANDO EN LA TERMINAL (RING 3)";
         return;
     }
     if (ends_with(e->name, ".APP") && full[0] == 'S' && full[1] == 'Y' && full[2] == 'S') {
-        c->launch(e->name);
+        if (c) c->launch(e->name);
         return;
     }
     scopy(vtitle, e->name, NAMEL);
     if (ends_with(e->name, ".ICB")) {
         n = K->read(full, fbuf, 1200, 0);
-        if (n <= 0 || !icb_parse(&ic_view, fbuf, n)) {
-            msg = "ICONO NO VALIDO";
-            return;
-        }
-        view = V_ICB;
+        if (n <= 0 || !icb_parse(&ic_view, fbuf, n)) { msg = "ICONO NO VALIDO"; return; }
+        ver(V_ICB);
         return;
     }
-    n = K->read(full, fbuf, 16384, &total);
-    if (n < 0) {
-        msg = "NO SE PUDO LEER";
-        return;
-    }
-    vlen = n;
-    vt = 0;
-    view = V_TEXT;
-    text_layout();
+    n = K->read(full, fbuf, 40960, &total);
+    if (n < 0) { msg = "NO SE PUDO LEER"; return; }
+    fbuf[n] = 0;
+    wt_textsrc(c_text, fbuf);
+    ver(V_TEXT);
 }
 
-static void start(struct wctx *c)
+static void on_list(int id)
 {
-    cx = c;
+    (void)id;
+    if (wt_ev != WT_EV_ACTIVATE || sel < 0 || sel >= nents) return;
+    open_entry(sel);
+    if (view == V_LIST) refrescar();
+}
+
+static void on_up(int id) { (void)id; msg = 0; go_up(); refrescar(); }
+static void on_back(int id) { (void)id; ver(V_LIST); }
+
+static int on_key(int k)
+{
+    if (k == 8 || k == 27) {
+        if (view != V_LIST) ver(V_LIST);
+        else if (k == 8) on_up(0);
+        else return 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void build(void)
+{
     icon_load(&ic_dir, "DIR.ICB");
     icon_load(&ic_file, "FILE.ICB");
     icon_load(&ic_bas, "BAS.ICB");
     icon_load(&ic_drive, "DRIVE.ICB");
     icon_load(&ic_cd, "CD.ICB");
+    wt_background(C_LGREY);
+    c_path = wt_canvas(4, 2, 4, 18, draw_path, 0);
+    wt_anchor(c_path, WT_FILLW);
+    c_list = wt_list(4, 22, 4, 34, items, 0, &sel, on_list);
+    wt_anchor(c_list, WT_FILLW | WT_FILLH);
+    wt_list_icons(c_list, icono);
+    c_text = wt_textview(4, 22, 4, 34, "");
+    wt_anchor(c_text, WT_FILLW | WT_FILLH);
+    wt_color(c_text, C_LGREEN, C_BLACK);
+    c_icb = wt_canvas(4, 22, 4, 34, draw_icb, 0);
+    wt_anchor(c_icb, WT_FILLW | WT_FILLH);
+    c_up = wt_button(4, 4, 72, 24, "SUBIR", on_up);
+    wt_anchor(c_up, WT_BOTTOM);
+    c_back = wt_button(4, 4, 80, 24, "VOLVER", on_back);
+    wt_anchor(c_back, WT_BOTTOM);
+    c_est = wt_label(84, 8, "");
+    wt_anchor(c_est, WT_BOTTOM);
+    wt_on_key(on_key);
     path[0] = 0;
-    view = V_LIST;
     list();
-    layout(c);
-    draw(c);
+    refrescar();
+    ver(V_LIST);
 }
-
-static void resize(struct wctx *c)
-{
-    layout(c);
-    if (view == V_TEXT)
-        text_layout();
-    if (top + rows > nents)
-        top = nents > rows ? nents - rows : 0;
-    draw(c);
-}
-
-static void key(struct wctx *c, int k)
-{
-    if (view == V_LIST) {
-        if (k == KEY_UP || k == 'w' || k == 'W') { if (top > 0) top--; }
-        else if (k == KEY_DOWN || k == 's' || k == 'S') { if (top + rows < nents) top++; }
-        else if (k == 8) go_up();
-        else return;
-    } else if (view == V_TEXT) {
-        if (k == KEY_UP || k == 'w' || k == 'W') { if (vt > 0) vt--; }
-        else if (k == KEY_DOWN || k == 's' || k == 'S') { if (vt + vrows < nl) vt++; }
-        else if (k == 8) view = V_LIST;
-        else return;
-    } else {
-        if (k == 8) view = V_LIST;
-        else return;
-    }
-    draw(c);
-}
-
-static void mouse(struct wctx *c, int x, int y, int btn, int prev)
-{
-    int by;
-    if (!((prev & 1) && !(btn & 1)))        /* actuar al soltar el boton */
-        return;
-    bar_rects(&by);
-    if (view != V_LIST) {
-        if (inside(x, y, 4, by, 80, 24)) {
-            view = V_LIST;
-            draw(c);
-        }
-        return;
-    }
-    if (inside(x, y, 4, by, 72, 24)) {
-        go_up();
-    } else if (inside(x, y, 82, by, 24, 24)) {
-        top -= rows / 2;
-        if (top < 0) top = 0;
-    } else if (inside(x, y, 110, by, 24, 24)) {
-        top += rows / 2;
-        if (top + rows > nents) top = nents > rows ? nents - rows : 0;
-    } else if (inside(x, y, 4, TOP_Y, W - 8, rows * ROW_H)) {
-        int i = top + (y - TOP_Y) / ROW_H;
-        if (i < nents)
-            open_entry(c, i);
-    } else {
-        return;
-    }
-    draw(c);
-}
-
-static const struct wapp app = {
-    "ARCHIVOS", 520, 380, 260, 150, 1, start, 0, key, mouse, resize, 0
-};
 
 int mod_main(const struct kapi *api)
 {
     K = api;
-    K->wm_publish(&app);
-    return MOD_WINAPP;
+    return wt_window("ARCHIVOS", 520, 380, 1, build);
 }

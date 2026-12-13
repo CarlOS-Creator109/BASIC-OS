@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 19
+#define KAPI_VER 20
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -200,7 +200,7 @@ struct kapi {
      *   op 9 = mi IPA (0 si no tengo flujo abierto) */
     int  (*stream)(int op, const void *data, unsigned n);
     /* discos por nombre ("HD0", "USB0"...):  op 0 = leer n sectores desde lba, 1 = escribir (solo discos de la BIOS),
-     *   op 2 = tamano en sectores, op 3 = banderas (1 = unidad de arranque, 2 = se puede escribir). 0 = bien; -1 = no existe */
+     *   op 2 = tamano en sectores, op 3 = banderas (1 = unidad de arranque, 2 = se puede escribir, 4 = copia en RAM de la ISO live). 0 = bien; -1 = no existe */
     int  (*blk)(const char *name, int op, unsigned long long lba, unsigned n, void *buf);
     /* (ver 4) programa BASIC guardado con SAVE (el almacen del disco de arranque): copia su texto a buf.
      *   Devuelve los bytes (<= max) o < 0 si no existe. Lo usa PKG para subir programas al hub. */
@@ -263,6 +263,12 @@ struct kapi {
     /* v19: WTK, el kit de ventanas, vive en el kernel: sys/wtk.h trae solo envoltorios que llaman aqui (ver wtk.h) */
     const struct wtk_api *wtk;
     int (*gui_active)(void);                /* v19: 1 si el escritorio esta abierto (DOOM se abre en ventana) */
+    /* v20: colores 67-254 de la paleta (los del tema son 0-66). rgb = 0xRRGGBB. Se quedan aunque cambie el tema.
+     * El escritorio pone ahi un cubo de color de 6x6x5 para fondos con foto y degradados. Devuelve cuantos puso. */
+    int (*pal_set)(int first, int n, const unsigned *rgb);
+    /* v20: estado de la red para el escritorio. op 0 -> bit 1 = hay tarjeta, bit 2 = ya hay IP (DHCP);
+     * op 1 = BN avisa su IP (v = IP en orden de red, 0 = sin red). */
+    int (*net_state)(int op, unsigned v);
 };
 
 /* teclas crudas de una ventana (ver wm_keys) */

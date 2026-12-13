@@ -86,5 +86,14 @@ static int disk_sector(int write, unsigned int lba, void *buf)
     return r;
 }
 
-int plat_disk_read(unsigned int lba, void *buf)        { return disk_sector(0, lba, buf); }
-int plat_disk_write(unsigned int lba, const void *buf) { return disk_sector(1, lba, (void *)buf); }
+/* en la ISO live la unidad de arranque es un CD de solo lectura: SAVE/LOAD y KEYB van a la copia en RAM */
+int plat_disk_read(unsigned int lba, void *buf)
+{
+    struct blk *b = blk_boot_ram();
+    return b ? blk_read(b, lba, 1, buf) : disk_sector(0, lba, buf);
+}
+int plat_disk_write(unsigned int lba, const void *buf)
+{
+    struct blk *b = blk_boot_ram();
+    return b ? blk_write(b, lba, 1, buf) : disk_sector(1, lba, (void *)buf);
+}

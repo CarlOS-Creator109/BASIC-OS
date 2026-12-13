@@ -21,10 +21,11 @@
 #define MAXW   10
 #define BD     3                        /* borde de la ventana */
 #define TH     20                       /* barra de titulo */
-#define TBAR   24                       /* barra de tareas */
+#define TBAR   28                       /* barra de tareas */
 #define ICON_W 96
 #define ICON_H 84
-#define NBG    7
+#define NBG    11
+enum { BG_CUBO = 6, BG_B3D, BG_MAR, BG_COMP, BG_IMG };
 
 /* ---- estado ---- */
 static int SW, SH;
@@ -60,10 +61,10 @@ static int dm_x0, dm_y0, dm_x1, dm_y1;
 
 static int mx, my, mb, pmb;
 static int mode, mwin, gx, gy, gw0, gh0, rs_part;
-enum { M_NONE, M_MOVE, M_RESIZE, M_CAPTURE };
+enum { M_NONE, M_MOVE, M_RESIZE, M_CAPTURE, M_ICON };
 enum { P_NONE, P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_RR, P_RB, P_RC };
 
-static int bgmode = 6;                  /* 0 = liso, 1 = azul... 6 = cubo (siempre opacos) */
+static int bgmode = BG_B3D;             /* 0 = liso, 1 = azul... 6 = cubo, 7 = B 3D... 10 = imagen (siempre opacos) */
 static unsigned bg_t, bg_last;
 static unsigned bg_cost;                  /* ms que costo (suavizado) el ultimo cuadro animado completo: fija el ritmo del fondo */
 static int bg_ticked;
@@ -80,7 +81,8 @@ static int in_service;
 static int cb_win = -1, nested;
 static int last_sec = -1;
 
-static const char *const bgname[NBG] = { "LISO", "AZUL", "PLASMA", "ESTRELLAS", "BARRAS", "FUEGO", "CUBO" };
+static const char *const bgname[NBG] = { "LISO", "AZUL", "PLASMA", "ESTRELLAS", "BARRAS", "FUEGO", "CUBO",
+                                         "B 3D", "MAR", "COMPUTADORA", "IMAGEN" };
 
 struct item { const char *label, *icon, *app; char key; };
 static const struct item items[] = {
@@ -221,6 +223,9 @@ static unsigned rnd(void)
     return (rng >> 16) & 0x7FFF;
 }
 
+#include "gui_fx.h"
+#include "gui_wall.h"
+
 static const u8 ramp[16] = { 6, 14, 3, 13, 7, 1, 7, 8, 10, 2, 4, 6, 14, 3, 13, 5 };
 
 #define NSTAR 260
@@ -255,7 +260,7 @@ static void bg_init(void)
 static void bg_step(void)                /* avanza la animacion un cuadro */
 {
     int i, x, y;
-    if (bgmode == 3) {
+    if (bgmode == 3 || bgmode == BG_B3D) {
         for (i = 0; i < NSTAR; i++) {
             stars[i].z -= 14;
             if (stars[i].z < 4)
@@ -296,7 +301,8 @@ static void bg_draw(void)
                 d_rect(x, y, 4, 4, ramp[((v + 508) * 16 / 1017) & 15]);
             }
         break;
-    case 3: {
+    case 3:
+    case BG_B3D: {
         int i;
         d_rect(cl_x0, cl_y0, cl_x1 - cl_x0, cl_y1 - cl_y0, C_BLACK);
         for (i = 0; i < NSTAR; i++) {
@@ -305,8 +311,19 @@ static void bg_draw(void)
             int c = stars[i].z < 250 ? C_WHITE : (stars[i].z < 600 ? C_LGREY : C_GREY);
             d_rect(sx, sy, sz, sz, c);
         }
+        if (bgmode == BG_B3D)
+            fx_bcube_draw(t, (my - SH / 2) * 260 / SH);
         break;
     }
+    case BG_MAR:
+        fx_sea_draw(t);
+        break;
+    case BG_COMP:
+        fx_comp_draw(t, K->ms());
+        break;
+    case BG_IMG:
+        wall_draw();
+        break;
     case 4:
         for (y = cl_y0; y < cl_y1; y++) {
             int p = (y + (isin(y * 2 + t * 3) >> 2) + isin(t) / 2) & 63;
@@ -489,9 +506,134 @@ static void cube_draw(void)
                 cb_line(cb_x[cb_face[i][e]], cb_y[cb_face[i][e]], cb_x[cb_face[i][(e + 1) & 3]], cb_y[cb_face[i][(e + 1) & 3]], C_WHITE);
 }
 
-/* ---- iconos y barra de tareas ---- */
+/* ---- configuracion del escritorio (DESK.CFG): fondo, imagen, programas anclados y donde quedo cada icono ----
+ *   FONDO=7                  IMAGEN=HD0.1:/FONDOS/PLAYA.JPG
+ *   ANCLA=TERMINAL           ICONO=PONG,120,64
+ * Se guarda en el primer disco que lo tenga (o en HD0.1:) cada vez que cambia algo. */
+static const char *const cfg_paths[] = { "HD0.1:/DESK.CFG", "HD1.1:/DESK.CFG", "HD2.1:/DESK.CFG", "HD3.1:/DESK.CFG",
+                                         "HD0:/DESK.CFG", "USB0.1:/DESK.CFG", 0 };
+static const char *cfg_path = "HD0.1:/DESK.CFG";
+#define MAXPIN 10
+static char pinlab[MAXPIN][16];
+static int npin;
+#define MAXIPOS 24
+struct ipos { char label[16]; short x, y; };
+static struct ipos ipos[MAXIPOS];
+static int nipos;
 
-static void icon_pos(int i, int *x, int *y)
+static void launch(const char *name);
+static void compose(int rx, int ry, int rw, int rh);
+static void launch_bin(const char *spec);
+
+static int seq(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static void cfg_save(void)
+{
+    static char buf[2048];
+    int n = 0, i;
+#define PUT(str) do { const char *q_ = (str); while (*q_ && n < (int)sizeof buf - 2) buf[n++] = *q_++; } while (0)
+#define PUTN(v) do { char t_[12]; int k_ = 0, v_ = (v); if (v_ < 0) { buf[n++] = '-'; v_ = -v_; } \
+                     do { t_[k_++] = (char)('0' + v_ % 10); v_ /= 10; } while (v_); while (k_) buf[n++] = t_[--k_]; } while (0)
+    PUT("FONDO="); PUTN(bgmode); PUT("\n");
+    if (wall_spec[0]) { PUT("IMAGEN="); PUT(wall_spec); PUT("\n"); }
+    for (i = 0; i < npin; i++) { PUT("ANCLA="); PUT(pinlab[i]); PUT("\n"); }
+    for (i = 0; i < nipos && n < (int)sizeof buf - 40; i++) {
+        PUT("ICONO="); PUT(ipos[i].label); PUT(","); PUTN(ipos[i].x); PUT(","); PUTN(ipos[i].y); PUT("\n");
+    }
+#undef PUT
+#undef PUTN
+    if (K->ver >= 9 && K->fsop)
+        K->fsop(FSOP_WRITE, cfg_path, buf, (unsigned long long)n, 0);
+}
+
+static int pnum(const char **p)
+{
+    int v = 0, neg = 0;
+    if (**p == '-') { neg = 1; (*p)++; }
+    while (**p >= '0' && **p <= '9') v = v * 10 + *(*p)++ - '0';
+    return neg ? -v : v;
+}
+
+static int wall_load(const char *spec);
+static void cfg_load(void)
+{
+    static char buf[2048];
+    unsigned total = 0;
+    int i, n = -1, k;
+    for (i = 0; cfg_paths[i]; i++) {
+        n = K->read(cfg_paths[i], buf, (int)sizeof buf - 1, &total);
+        if (n > 0) { cfg_path = cfg_paths[i]; break; }
+    }
+    if (n <= 0) {                                    /* primera vez: unos anclados de fabrica */
+        static const char *const def[] = { "TERMINAL", "ARCHIVOS", "COSMOS" };
+        for (npin = 0; npin < 3; npin++) scopy(pinlab[npin], def[npin], 16);
+        return;
+    }
+    buf[n] = 0;
+    for (i = 0; i < n; ) {
+        char *l = buf + i;
+        const char *p;
+        while (i < n && buf[i] != '\n') i++;
+        if (i > 0 && buf[i - 1] == '\r') buf[i - 1] = 0;
+        buf[i++] = 0;
+        if (l[0] == 'F' && l[1] == 'O' && l[2] == 'N' && l[3] == 'D' && l[4] == 'O' && l[5] == '=') {
+            p = l + 6; k = pnum(&p);
+            if (k >= 0 && k < NBG) bgmode = k;
+        } else if (l[0] == 'I' && l[1] == 'M' && l[2] == 'A' && l[3] == 'G' && l[4] == 'E' && l[5] == 'N' && l[6] == '=') {
+            scopy(wall_spec, l + 7, (int)sizeof wall_spec);
+        } else if (l[0] == 'A' && l[1] == 'N' && l[2] == 'C' && l[3] == 'L' && l[4] == 'A' && l[5] == '=' && npin < MAXPIN) {
+            scopy(pinlab[npin++], l + 6, 16);
+        } else if (l[0] == 'I' && l[1] == 'C' && l[2] == 'O' && l[3] == 'N' && l[4] == 'O' && l[5] == '=' && nipos < MAXIPOS) {
+            struct ipos *q = &ipos[nipos];
+            int j = 0;
+            p = l + 6;
+            while (*p && *p != ',' && j < 15) q->label[j++] = *p++;
+            q->label[j] = 0;
+            if (*p == ',') { p++; q->x = (short)pnum(&p); }
+            if (*p == ',') { p++; q->y = (short)pnum(&p); nipos++; }
+        }
+    }
+    if (wall_spec[0]) {
+        char sp[64];
+        scopy(sp, wall_spec, (int)sizeof sp);
+        if (wall_load(sp) < 0) wall_spec[0] = 0;
+    }
+    if (bgmode == BG_IMG && !wall_n) bgmode = BG_B3D;
+}
+
+/* ---- iconos (se pueden mover: su lugar va en DESK.CFG) ---- */
+
+static int prog_find(const char *label)
+{
+    int i;
+    for (i = 0; i < NALL; i++)
+        if (seq(label_of(i), label))
+            return i;
+    return -1;
+}
+
+static void prog_open(int i)
+{
+    if (i >= NITEMS && i < NALL)
+        launch_bin(xitems[i - NITEMS].spec);
+    else if (i >= 0 && i < NITEMS)
+        launch(items[i].app ? items[i].app : "TERMINAL");
+}
+
+static struct ipos *ipos_of(const char *label)
+{
+    int i;
+    for (i = 0; i < nipos; i++)
+        if (seq(ipos[i].label, label))
+            return &ipos[i];
+    return 0;
+}
+
+static void icon_grid(int i, int *x, int *y)
 {
     int rows = (SH - TBAR - 10) / (ICON_H + 6);      /* si no caben en una columna, pasan a la siguiente */
     if (rows < 1)
@@ -500,34 +642,86 @@ static void icon_pos(int i, int *x, int *y)
     *y = 10 + (i % rows) * (ICON_H + 6);
 }
 
+static void icon_pos(int i, int *x, int *y)
+{
+    const struct ipos *q = ipos_of(label_of(i));
+    if (q) { *x = q->x; *y = q->y; return; }
+    icon_grid(i, x, y);
+}
+
+static void icon_set(int i, int x, int y)
+{
+    struct ipos *q = ipos_of(label_of(i));
+    if (!q) {
+        if (nipos >= MAXIPOS) return;
+        q = &ipos[nipos++];
+        scopy(q->label, label_of(i), 16);
+    }
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x > SW - ICON_W) x = SW - ICON_W;
+    if (y > SH - TBAR - ICON_H) y = SH - TBAR - ICON_H;
+    q->x = (short)x; q->y = (short)y;
+}
+
+static int icon_at(int px, int py)                   /* el de mas arriba (el ultimo que se dibuja) */
+{
+    int k, x, y;
+    for (k = NALL - 1; k >= 0; k--) {
+        icon_pos(k, &x, &y);
+        if (inside(px, py, x, y, ICON_W, ICON_H))
+            return k;
+    }
+    return -1;
+}
+
+static void d_icon(const struct icon *ic, int x, int y, int sc)
+{
+    int a, b;
+    if (!ic->ok) {
+        d_rect(x, y, 16 * sc, 16 * sc, C_T_CARA);
+        return;
+    }
+    for (b = 0; b < ic->h; b++)
+        for (a = 0; a < ic->w; a++) {
+            u8 v = ic->px[b * ICB_MAX + a];
+            if (v != C_NONE)
+                d_rect(x + a * sc, y + b * sc, sc, sc, v);
+        }
+}
+
+static void d_art(const u8 *px, int w, int h, int x, int y)
+{
+    int a, b;
+    for (b = 0; b < h; b++)
+        for (a = 0; a < w; a++)
+            if (px[b * w + a] != 255)
+                d_rect(x + a, y + b, 1, 1, px[b * w + a]);
+}
+
+static int drag_icon = -1, drag_moved, drag_sx, drag_sy;
+
 static void icons_draw(void)
 {
     int i, x, y;
     for (i = 0; i < NALL; i++) {
+        int hot = i == hover_icon || i == drag_icon, len = 0;
         icon_pos(i, &x, &y);
         if (x >= cl_x1 || x + ICON_W <= cl_x0 || y >= cl_y1 || y + ICON_H <= cl_y0)
             continue;
-        d_rect(x, y, ICON_W, ICON_H, i == hover_icon ? C_T_ACENTO_CL : C_T_ACENTO_OS);
-        d_rect(x, y, ICON_W, 1, C_T_RESALTE);
-        d_rect(x, y, 1, ICON_H, C_T_RESALTE);
-        {   /* el icono se dibuja con bloques de 3x3, recortado */
-            const struct icon *ic = icon_of(i);
-            int bx = x + (ICON_W - 16 * 3) / 2, by = y + 6, a, b;
-            if (!ic->ok)
-                d_rect(bx, by, 48, 48, C_T_CARA);
-            else
-                for (b = 0; b < ic->h; b++)
-                    for (a = 0; a < ic->w; a++) {
-                        u8 v = ic->px[b * ICB_MAX + a];
-                        if (v != C_NONE)
-                            d_rect(bx + a * 3, by + b * 3, 3, 3, v);
-                    }
+        if (hot) {                                   /* solo el que esta bajo el raton lleva caja: los demas flotan */
+            d_rect(x, y, ICON_W, ICON_H, C_T_ACENTO_OS);
+            d_rect(x, y, ICON_W, 1, C_T_RESALTE);
+            d_rect(x, y, 1, ICON_H, C_T_RESALTE);
         }
-        {
-            int len = 0;
-            while (label_of(i)[len])
-                len++;
-            d_text(x + ICON_W / 2 - len * 4, y + 6 + 48 + 6, label_of(i), C_WHITE, hover_icon == i ? C_T_ACENTO_CL : C_T_ACENTO_OS);
+        d_icon(icon_of(i), x + (ICON_W - 16 * 3) / 2, y + 6, 3);
+        while (label_of(i)[len])
+            len++;
+        {   /* etiqueta con sombra para que se lea sobre cualquier fondo */
+            int tx = x + ICON_W / 2 - len * 4, ty = y + 6 + 48 + 6;
+            if (!hot)
+                d_rect(tx - 3, ty - 1, len * 8 + 6, 18, C_T_ACENTO_OS);
+            d_text(tx, ty, label_of(i), C_WHITE, -1);
         }
     }
 }
@@ -555,44 +749,406 @@ static void clock_text(char *t)
     t[5] = 0;
 }
 
-/* geometria de la barra de tareas */
-#define TB_BTN_W 112
-static int tb_bg_x(void)   { return SW - 64 - 6 - 70 - 6 - 160; }
-static int tb_clock_x(void) { return SW - 64 - 6 - 70; }
-static int tb_exit_x(void) { return SW - 64 - 4; }
+static char toast[48];                  /* aviso corto en la barra (p. ej. por que no se pudo poner una imagen) */
+static unsigned toast_t;
+static void toast_set(const char *a, const char *b)
+{
+    int n = 0;
+    while (*a && n < 46) toast[n++] = *a++;
+    while (b && *b && n < 46) toast[n++] = *b++;
+    toast[n] = 0;
+    toast_t = K->ms();
+    desk_dirty(0, SH - TBAR, SW, TBAR);
+}
+
+/* ---- menus emergentes: inicio, clic derecho en la barra, en un icono o en el escritorio ---- */
+#define MI_H   22
+#define MAXMI  40
+#define MSTRIP 22                       /* franja del menu de inicio con "BASIC-OS" de arriba abajo */
+enum { MA_NONE, MA_APP, MA_SUB_FONDO, MA_FONDO, MA_IMAGEN, MA_SALIR, MA_PIN, MA_ORDENAR, MA_TITLE };
+struct mitem { char label[32]; short act, arg, icon, check; };
+struct menu { int open, x, y, w, h, n, hover, strip, from; struct mitem it[MAXMI]; };
+static struct menu menus[2];            /* 0 = el menu, 1 = su submenu */
+static char imgs[20][48];
+static unsigned sub_close_t;            /* el submenu espera un poco antes de cerrarse: se puede llegar en diagonal */
+static int nimgs;
+
+static void menu_dirty(const struct menu *m)
+{
+    if (m->open)
+        desk_dirty(m->x, m->y, m->w, m->h);
+}
+
+static void menu_close(int lvl)
+{
+    int i;
+    for (i = 1; i >= lvl; i--) {
+        menu_dirty(&menus[i]);
+        menus[i].open = 0;
+    }
+    if (lvl == 0)
+        desk_dirty(0, SH - TBAR, 100, TBAR);     /* el boton de inicio vuelve a salir */
+}
+
+static struct mitem *menu_add(struct menu *m, const char *label, int act, int arg, int icon, int check)
+{
+    struct mitem *it;
+    if (m->n >= MAXMI) return 0;
+    it = &m->it[m->n++];
+    scopy(it->label, label, (int)sizeof it->label);
+    it->act = (short)act; it->arg = (short)arg; it->icon = (short)icon; it->check = (short)check;
+    return it;
+}
+
+static void menu_begin(struct menu *m, int strip)
+{
+    menu_close(m == &menus[0] ? 0 : 1);
+    m->n = 0; m->hover = -1; m->strip = strip; m->from = -1;
+}
+
+static int mi_height(const struct mitem *it) { return it->act == MA_NONE && !it->label[0] ? 7 : MI_H; }
+
+static void menu_place(struct menu *m, int x, int y, int up)
+{
+    int i, w = 0, h = 4;
+    for (i = 0; i < m->n; i++) {
+        int l = 0;
+        while (m->it[i].label[l]) l++;
+        if (l > w) w = l;
+        h += mi_height(&m->it[i]);
+    }
+    m->w = w * 8 + 32 + 26 + m->strip;
+    if (m->w < 150) m->w = 150;
+    m->h = h;
+    m->x = x;
+    m->y = up ? y - h : y;
+    if (m->x + m->w > SW) m->x = SW - m->w;
+    if (m->x < 0) m->x = 0;
+    if (m->y + m->h > SH - TBAR) m->y = SH - TBAR - m->h;
+    if (m->y < 0) m->y = 0;
+    m->open = 1;
+    menu_dirty(m);
+}
+
+static int menu_item_at(const struct menu *m, int px, int py)
+{
+    int i, y = m->y + 2;
+    if (!m->open || !inside(px, py, m->x, m->y, m->w, m->h))
+        return -1;
+    for (i = 0; i < m->n; i++) {
+        int h = mi_height(&m->it[i]);
+        if (py >= y && py < y + h)
+            return (m->it[i].act == MA_NONE || m->it[i].act == MA_TITLE) ? -1 : i;
+        y += h;
+    }
+    return -1;
+}
+
+static void menu_draw(const struct menu *m)
+{
+    int i, y = m->y + 2, x0 = m->x + m->strip;
+    if (!m->open || m->x >= cl_x1 || m->x + m->w <= cl_x0 || m->y >= cl_y1 || m->y + m->h <= cl_y0)
+        return;
+    d_bevel(m->x, m->y, m->w, m->h, C_T_CARA, 0);
+    if (m->strip) {                                  /* franja con BASIC-OS en vertical, como en el logo */
+        static const char t[] = "BASIC-OS";
+        int k, ty = m->y + m->h - 4 - 8 * 14;
+        d_rect(m->x + 2, m->y + 2, m->strip, m->h - 4, SP_DARK);
+        for (k = 0; k < 8; k++)
+            d_glyph(m->x + 2 + (m->strip - 8) / 2, ty + k * 14 - 2, t[k], SP_B, -1);
+    }
+    for (i = 0; i < m->n; i++) {
+        const struct mitem *it = &m->it[i];
+        int h = mi_height(it), hot = i == m->hover;
+        if (it->act == MA_NONE && !it->label[0]) {
+            d_rect(x0 + 6, y + 3, m->w - m->strip - 12, 1, C_T_SOMBRA);
+            d_rect(x0 + 6, y + 4, m->w - m->strip - 12, 1, C_T_RESALTE2);
+        } else {
+            int fg = it->act == MA_TITLE ? C_T_TEXTO_DIS : (hot ? C_WHITE : C_T_TEXTO);
+            if (hot)
+                d_rect(x0 + 2, y, m->w - m->strip - 6, h, C_T_ACENTO);
+            if (it->icon >= 0 && it->icon < NALL) {
+                const struct icon *ic = icon_of(it->icon);
+                d_icon(ic, x0 + 6 + (16 - (ic->w < 16 ? ic->w : 16)) / 2, y + 3, 1);
+            } else if (it->icon == -2) {
+                d_art(art_bstart, ART_BSTART_W, ART_BSTART_H, x0 + 5, y + 2);
+            }
+            if (it->check >= 0) {                    /* casilla */
+                d_rect(x0 + 6, y + 5, 12, 12, C_T_SOMBRA);
+                d_rect(x0 + 7, y + 6, 10, 10, C_T_PAPEL);
+                if (it->check) d_rect(x0 + 9, y + 8, 6, 6, C_T_ACENTO_OS);
+            }
+            d_text(x0 + 26, y + 3, it->label, fg, -1);
+            if (it->act == MA_SUB_FONDO)
+                d_glyph(m->x + m->w - 16, y + 3, 16, fg, -1);   /* flechita (CP437 16) */
+        }
+        y += h;
+    }
+}
+
+static void menus_draw(void)
+{
+    menu_draw(&menus[0]);
+    menu_draw(&menus[1]);
+}
+
+static const char *base_name(const char *s);
+static int wall_dirs_cb_n;
+static char wall_dir_now[24];
+static void wall_dir_cb(const char *name, unsigned size, int isdir)
+{
+    int n = 0, k = 0;
+    const char *e;
+    (void)size;
+    if (isdir || nimgs >= 20) return;
+    while (name[n]) n++;
+    if (n < 5) return;
+    e = name + n - 4;
+    if (!((e[0] == '.') && (((e[1] | 32) == 'p' && (e[2] | 32) == 'n' && (e[3] | 32) == 'g') ||
+                            ((e[1] | 32) == 'j' && (e[2] | 32) == 'p' && (e[3] | 32) == 'g') ||
+                            ((e[1] | 32) == 'g' && (e[2] | 32) == 'i' && (e[3] | 32) == 'f') ||
+                            ((e[1] | 32) == 'b' && (e[2] | 32) == 'm' && (e[3] | 32) == 'p') ||
+                            ((e[0] | 32) == 'j' && (e[1] | 32) == 'p' && (e[2] | 32) == 'e' && (e[3] | 32) == 'g'))) &&
+        !(n > 5 && name[n - 5] == '.' && (name[n - 4] | 32) == 'j' && (name[n - 3] | 32) == 'p' && (name[n - 2] | 32) == 'e' && (name[n - 1] | 32) == 'g'))
+        return;
+    for (k = 0; k < nimgs; k++)                     /* el mismo disco puede verse por dos nombres (HD0: y HD0.1:) */
+        if (seq(base_name(imgs[k]), name))
+            return;
+    k = 0;
+    while (wall_dir_now[k] && k < 40) { imgs[nimgs][k] = wall_dir_now[k]; k++; }
+    imgs[nimgs][k++] = '/';
+    for (n = 0; name[n] && k < 47; n++) imgs[nimgs][k++] = name[n];
+    imgs[nimgs][k] = 0;
+    nimgs++;
+    wall_dirs_cb_n++;
+}
+
+static void wall_scan(void)
+{
+    static const char *const dirs[] = { "HD0.1:/FONDOS", "HD1.1:/FONDOS", "HD2.1:/FONDOS", "HD3.1:/FONDOS",
+                                        "HD0:/FONDOS", "USB0.1:/FONDOS", 0 };
+    int d;
+    nimgs = 0;
+    for (d = 0; dirs[d]; d++) {
+        scopy(wall_dir_now, dirs[d], (int)sizeof wall_dir_now);
+        K->dir(wall_dir_now, wall_dir_cb);
+    }
+}
+
+static const char *base_name(const char *s)
+{
+    const char *b = s;
+    for (; *s; s++)
+        if (*s == '/' || *s == ':')
+            b = s + 1;
+    return b;
+}
+
+static void submenu_fondo(int from)
+{
+    struct menu *m = &menus[1], *p = &menus[0];
+    int i, y = p->y + 2;
+    menu_begin(m, 0);
+    m->from = from;
+    menu_add(m, "ANIMADOS Y LISOS", MA_TITLE, 0, -1, -1);
+    for (i = 0; i < BG_IMG; i++)
+        menu_add(m, bgname[i], MA_FONDO, i, -1, bgmode == i);
+    wall_scan();
+    menu_add(m, "", MA_NONE, 0, -1, -1);
+    menu_add(m, nimgs ? "IMAGENES (CARPETA FONDOS)" : "SIN IMAGENES EN /FONDOS", MA_TITLE, 0, -1, -1);
+    for (i = 0; i < nimgs && m->n < MAXMI; i++)
+        menu_add(m, base_name(imgs[i]), MA_IMAGEN, i, -1, bgmode == BG_IMG && seq(wall_spec, imgs[i]));
+    for (i = 0; i < from; i++)
+        y += mi_height(&p->it[i]);
+    menu_place(m, p->x + p->w - 4, y - 2, 0);
+}
+
+static void menu_inicio(void)
+{
+    struct menu *m = &menus[0];
+    int i;
+    menu_begin(m, MSTRIP);
+    for (i = 0; i < NALL; i++)
+        menu_add(m, label_of(i), MA_APP, i, i, -1);
+    menu_add(m, "", MA_NONE, 0, -1, -1);
+    menu_add(m, "FONDO DE PANTALLA", MA_SUB_FONDO, 0, -1, -1);
+    menu_add(m, "ORDENAR ICONOS", MA_ORDENAR, 0, -1, -1);
+    menu_add(m, "", MA_NONE, 0, -1, -1);
+    menu_add(m, "SALIR DEL ESCRITORIO", MA_SALIR, 0, -2, -1);
+    menu_place(m, 0, SH - TBAR, 1);
+    desk_dirty(0, SH - TBAR, 100, TBAR);
+}
+
+static int pin_index(const char *label)
+{
+    int i;
+    for (i = 0; i < npin; i++)
+        if (seq(pinlab[i], label))
+            return i;
+    return -1;
+}
+
+static void pin_toggle(int prog)
+{
+    int k = pin_index(label_of(prog));
+    if (k >= 0) {
+        for (; k < npin - 1; k++) scopy(pinlab[k], pinlab[k + 1], 16);
+        npin--;
+    } else if (npin < MAXPIN) {
+        scopy(pinlab[npin++], label_of(prog), 16);
+    }
+    desk_dirty(0, SH - TBAR, SW, TBAR);
+    cfg_save();
+}
+
+static void menu_barra(int px)                       /* clic derecho en la barra: anclar o quitar programas */
+{
+    struct menu *m = &menus[0];
+    int i;
+    menu_begin(m, 0);
+    menu_add(m, "ANCLAR A LA BARRA:", MA_TITLE, 0, -1, -1);
+    for (i = 0; i < NALL; i++)
+        menu_add(m, label_of(i), MA_PIN, i, -1, pin_index(label_of(i)) >= 0);
+    menu_place(m, px - 20, SH - TBAR, 1);
+}
+
+static void menu_icono(int prog, int px, int py)
+{
+    struct menu *m = &menus[0];
+    menu_begin(m, 0);
+    menu_add(m, "ABRIR", MA_APP, prog, prog, -1);
+    menu_add(m, pin_index(label_of(prog)) >= 0 ? "QUITAR DE LA BARRA" : "ANCLAR A LA BARRA", MA_PIN, prog, -1, -1);
+    menu_place(m, px, py, 0);
+}
+
+static void menu_escritorio(int px, int py)
+{
+    struct menu *m = &menus[0];
+    menu_begin(m, 0);
+    menu_add(m, "FONDO DE PANTALLA", MA_SUB_FONDO, 0, -1, -1);
+    menu_add(m, "ORDENAR ICONOS", MA_ORDENAR, 0, -1, -1);
+    menu_add(m, "TERMINAL", MA_APP, 0, 0, -1);
+    menu_place(m, px, py, 0);
+}
+
+static void bg_set(int mode)
+{
+    bgmode = mode;
+    cb_ready = 0;
+    desk_dirty(0, 0, SW, SH);
+}
+
+static void menu_do(struct menu *m, int i)
+{
+    struct mitem it = m->it[i];
+    if (it.act == MA_SUB_FONDO) {
+        if (!(menus[1].open && menus[1].from == i))
+            submenu_fondo(i);
+        return;
+    }
+    menu_close(0);
+    switch (it.act) {
+    case MA_APP:     prog_open(it.arg); break;
+    case MA_PIN:     pin_toggle(it.arg); break;
+    case MA_FONDO:   bg_set(it.arg); cfg_save(); break;
+    case MA_IMAGEN:
+        if (it.arg < nimgs) {
+            toast_set("CARGANDO ", base_name(imgs[it.arg]));
+            compose(0, SH - TBAR, SW, TBAR);
+            K->flush();
+            if (wall_load(imgs[it.arg]) == 0) {
+                toast[0] = 0;
+                bg_set(BG_IMG);
+                cfg_save();
+            } else
+                toast_set("NO SE PUDO: ", wall_err);
+        }
+        break;
+    case MA_ORDENAR: nipos = 0; desk_dirty(0, 0, SW, SH); cfg_save(); break;
+    case MA_SALIR:   quit = 1; break;
+    }
+}
+
+/* ---- barra de tareas: [B INICIO] [anclados] [ventanas ...]        [red  12:34] ---- */
+#define TB_BTN_W   120
+#define TB_START_W 92
+#define TB_PIN_W   28
+static int tb_tray_x(void) { return SW - 92; }
+static int tb_pins_x(void) { return 4 + TB_START_W + 6; }
+static int tb_wins_x(void) { return tb_pins_x() + npin * TB_PIN_W + (npin ? 8 : 0); }
+static int net_now = -1;
+
+static void net_icon(int x, int y, int st)
+{
+    /* dos pantallitas unidas: verde = con IP, amarillo = tarjeta sin IP, gris con X roja = sin tarjeta */
+    int c = (st & 2) ? C_LGREEN : (st & 1) ? C_YELLOW : C_GREY;
+    d_rect(x + 6, y, 10, 8, C_T_SOMBRA2);
+    d_rect(x + 7, y + 1, 8, 6, c);
+    d_rect(x, y + 7, 10, 8, C_T_SOMBRA2);
+    d_rect(x + 1, y + 8, 8, 6, c);
+    d_rect(x + 3, y + 15, 4, 1, C_T_SOMBRA2);
+    d_rect(x + 9, y + 8, 3, 1, C_T_SOMBRA2);
+    d_rect(x + 11, y + 8, 1, 3, C_T_SOMBRA2);
+    if (!(st & 1)) {
+        int k;
+        for (k = 0; k < 7; k++) {
+            d_rect(x + 9 + k, y + 9 + k, 2, 1, C_LRED);
+            d_rect(x + 15 - k, y + 9 + k, 2, 1, C_LRED);
+        }
+    }
+}
 
 static void taskbar_draw(void)
 {
-    int y = SH - TBAR, i, x = 6;
+    int y = SH - TBAR, i, x;
     char t[8], lab[32];
     if (y >= cl_y1)
         return;
     d_rect(0, y, SW, TBAR, C_T_CARA);
     d_rect(0, y, SW, 1, C_T_RESALTE2);
+    d_rect(0, y + 1, SW, 1, C_T_RESALTE);
+    /* inicio */
+    d_bevel(4, y + 3, TB_START_W, TBAR - 5, menus[0].open && menus[0].strip ? C_T_SOMBRA : C_T_CARA,
+            menus[0].open && menus[0].strip);
+    d_rect(8, y + 5, 20, 20, SP_DARK);
+    d_art(art_bstart, ART_BSTART_W, ART_BSTART_H, 9, y + 6);
+    d_text(34, y + 6, "INICIO", C_T_TEXTO, -1);
+    /* anclados */
+    for (i = 0; i < npin; i++) {
+        int p = prog_find(pinlab[i]), px = tb_pins_x() + i * TB_PIN_W;
+        d_bevel(px, y + 3, TB_PIN_W - 2, TBAR - 5, C_T_CARA, 0);
+        if (p >= 0) {
+            const struct icon *ic = icon_of(p);
+            int w = ic->w > 0 && ic->w <= 22 ? ic->w : 16, h = ic->h > 0 && ic->h <= 20 ? ic->h : 16;
+            d_icon(ic, px + (TB_PIN_W - 2 - w) / 2, y + 3 + (TBAR - 5 - h) / 2, 1);
+        } else
+            d_text(px + 9, y + 6, "?", C_T_TEXTO_DIS, -1);
+    }
+    if (npin)
+        d_rect(tb_wins_x() - 5, y + 4, 1, TBAR - 7, C_T_SOMBRA);
+    /* ventanas */
+    x = tb_wins_x();
     for (i = 0; i < nz; i++) {
         struct win *w = &wins[zord[i]];
         int n = 0;
-        while (w->title[n] && n < 12) { lab[n] = w->title[n]; n++; }
+        while (w->title[n] && n < 13) { lab[n] = w->title[n]; n++; }
         lab[n] = 0;
-        if (x + TB_BTN_W > tb_bg_x() - 4)
+        if (x + TB_BTN_W > tb_tray_x() - 4)
             break;
-        d_bevel(x, y + 2, TB_BTN_W, TBAR - 4, zord[i] == focus_w ? C_T_SOMBRA : C_T_CARA, zord[i] == focus_w);
-        d_text(x + 6, y + 4, lab, C_T_TEXTO, -1);
+        d_bevel(x, y + 3, TB_BTN_W, TBAR - 5, zord[i] == focus_w ? C_T_SOMBRA : C_T_CARA, zord[i] == focus_w);
+        d_text(x + 6, y + 6, lab, C_T_TEXTO, -1);
         x += TB_BTN_W + 4;
     }
-    {
-        char s[32] = "FONDO:";
-        int n = 6, k = 0;
-        while (bgname[bgmode][k] && n < 30)
-            s[n++] = bgname[bgmode][k++];
-        s[n] = 0;
-        d_bevel(tb_bg_x(), y + 2, 160, TBAR - 4, C_T_CARA, 0);
-        d_text(tb_bg_x() + 8, y + 4, s, C_T_TEXTO, -1);
+    if (toast[0]) {
+        int l = 0;
+        while (toast[l]) l++;
+        d_text(tb_tray_x() - 8 - l * 8, y + 6, toast, C_RED, -1);
     }
+    /* bandeja: red y hora */
+    d_bevel(tb_tray_x(), y + 3, SW - tb_tray_x() - 4, TBAR - 5, C_T_CARA, 1);
+    net_icon(tb_tray_x() + 6, y + 6, net_now < 0 ? 0 : net_now);
     clock_text(t);
-    d_text(tb_clock_x() + 14, y + 4, t, C_T_TEXTO, -1);
-    d_bevel(tb_exit_x(), y + 2, 60, TBAR - 4, C_LRED, 0);
-    d_text(tb_exit_x() + 6, y + 4, "SALIR", C_T_TEXTO, -1);
+    d_text(tb_tray_x() + 32, y + 6, t, C_T_TEXTO, -1);
 }
 
 /* ---- ventanas ---- */
@@ -691,6 +1247,7 @@ static void compose(int rx, int ry, int rw, int rh)
     for (i = 0; i < nz; i++)
         win_draw(&wins[zord[i]], zord[i] == focus_w);
     taskbar_draw();
+    menus_draw();
     K->dirty(cl_x0, cl_y0, cl_x1 - cl_x0, cl_y1 - cl_y0);
 }
 
@@ -719,8 +1276,6 @@ static void c_title(struct wctx *c, const char *t)
     desk_dirty(w->x, w->y, w->w, BD + TH);
 }
 
-static void launch(const char *name);
-static void launch_bin(const char *spec);
 static struct win *term_win(void);
 static void term_hide_cursor(struct win *w);
 static void c_launch(const char *app) { launch(app); }
@@ -1346,18 +1901,21 @@ static void term_key(struct win *w, int k)
 
 static void taskbar_click(int px)
 {
-    int i, x = 6;
-    if (px >= tb_exit_x()) {
-        quit = 1;
+    int i, x;
+    if (px < 4 + TB_START_W) {
+        menu_inicio();
         return;
     }
-    if (px >= tb_bg_x() && px < tb_bg_x() + 160) {
-        bgmode = (bgmode + 1) % NBG;
-        desk_dirty(0, 0, SW, SH);
-        return;
+    for (i = 0; i < npin; i++) {
+        int bx = tb_pins_x() + i * TB_PIN_W;
+        if (px >= bx && px < bx + TB_PIN_W - 2) {
+            prog_open(prog_find(pinlab[i]));
+            return;
+        }
     }
+    x = tb_wins_x();
     for (i = 0; i < nz; i++) {
-        if (x + TB_BTN_W > tb_bg_x() - 4)
+        if (x + TB_BTN_W > tb_tray_x() - 4)
             break;
         if (px >= x && px < x + TB_BTN_W) {
             focus_raise(zord[i]);
@@ -1365,6 +1923,50 @@ static void taskbar_click(int px)
         }
         x += TB_BTN_W + 4;
     }
+}
+
+/* El raton cuando hay un menu abierto: el menu se lo queda todo. Devuelve 1 si lo uso. */
+static int menu_mouse(int pressed, int moved)
+{
+    int k, lv = -1, hit = -1;
+    if (!menus[0].open)
+        return 0;
+    for (k = 1; k >= 0; k--) {
+        int h = menu_item_at(&menus[k], mx, my);
+        if (menus[k].open && inside(mx, my, menus[k].x, menus[k].y, menus[k].w, menus[k].h)) {
+            lv = k; hit = h;
+            break;
+        }
+    }
+    if (moved) {
+        if (lv >= 0 && menus[lv].hover != hit) {
+            menus[lv].hover = hit;
+            menu_dirty(&menus[lv]);
+        }
+        if (lv == 0) {
+            const struct mitem *it = hit >= 0 ? &menus[0].it[hit] : 0;
+            if (it && it->act == MA_SUB_FONDO) {
+                if (!(menus[1].open && menus[1].from == hit))
+                    submenu_fondo(hit);
+                sub_close_t = 0;
+            } else if (it && menus[1].open && !sub_close_t)
+                sub_close_t = K->ms() | 1;           /* se cierra si te quedas en otra opcion (ver service) */
+        } else if (lv == 1) {
+            sub_close_t = 0;                         /* llegaste al submenu: ya no se cierra */
+            if (menus[0].hover != menus[1].from) {
+                menus[0].hover = menus[1].from;
+                menu_dirty(&menus[0]);
+            }
+        }
+    }
+    if (pressed) {
+        if (lv >= 0) {
+            if (hit >= 0)
+                menu_do(&menus[lv], hit);
+        } else
+            menu_close(0);                       /* clic fuera: se cierra (y ese clic no hace nada mas) */
+    }
+    return 1;
 }
 
 static int hit_part(const struct win *w, int px, int py)
@@ -1417,13 +2019,30 @@ static void client_event(int i, int px, int py, int b, int pb)
 
 static void wm_mouse(void)
 {
-    int nx, ny, nb, pressed, released, moved, prevb;
+    int nx, ny, nb, pressed, released, rpressed, moved, prevb;
     K->mouse(&nx, &ny, &nb);
     pressed = (nb & 1) && !(mb & 1);
     released = !(nb & 1) && (mb & 1);
+    rpressed = (nb & 2) && !(mb & 2);
     moved = nx != mx || ny != my;
     prevb = mb;
     mx = nx; my = ny; mb = nb;
+
+    if (!nested && menu_mouse(pressed || rpressed, moved)) {
+        pmb = nb;
+        return;
+    }
+    if (rpressed && !nested && win_at(mx, my) < 0 && mode == M_NONE) {   /* clic derecho fuera de las ventanas */
+        int ic = my < SH - TBAR ? icon_at(mx, my) : -1;
+        if (my >= SH - TBAR)
+            menu_barra(mx);
+        else if (ic >= 0)
+            menu_icono(ic, mx, my);
+        else
+            menu_escritorio(mx, my);
+        pmb = nb;
+        return;
+    }
 
     if (pressed) {
         int i = win_at(mx, my);
@@ -1467,17 +2086,15 @@ static void wm_mouse(void)
         } else if (my >= SH - TBAR) {
             taskbar_click(mx);
         } else {
-            int k, hit = -1, x, y;
-            for (k = 0; k < NALL; k++) {
-                icon_pos(k, &x, &y);
-                if (inside(mx, my, x, y, ICON_W, ICON_H))
-                    hit = k;
-            }
-            if (hit >= NITEMS)
-                launch_bin(xitems[hit - NITEMS].spec);
-            else if (hit >= 0)
-                launch(items[hit].app ? items[hit].app : "TERMINAL");
-            else
+            int hit = icon_at(mx, my), x, y;
+            if (hit >= 0) {                          /* se abre al soltar; si se arrastra, se mueve */
+                mode = M_ICON;
+                drag_icon = hit;
+                drag_moved = 0;
+                drag_sx = mx; drag_sy = my;
+                icon_pos(hit, &x, &y);
+                gx = mx - x; gy = my - y;
+            } else
                 set_focus(-1);
         }
     }
@@ -1492,6 +2109,18 @@ static void wm_mouse(void)
             set_focus(h);
     }
 
+    if (mode == M_ICON && (nb & 1) && moved) {
+        int x, y, d = (mx > drag_sx ? mx - drag_sx : drag_sx - mx) + (my > drag_sy ? my - drag_sy : drag_sy - my);
+        if (d > 4)
+            drag_moved = 1;
+        if (drag_moved) {
+            icon_pos(drag_icon, &x, &y);
+            desk_dirty(x, y, ICON_W, ICON_H);
+            icon_set(drag_icon, mx - gx, my - gy);
+            icon_pos(drag_icon, &x, &y);
+            desk_dirty(x, y, ICON_W, ICON_H);
+        }
+    }
     if (mode == M_MOVE && (nb & 1) && moved) {
         struct win *w = &wins[mwin];
         int nx2 = mx - gx, ny2 = my - gy;
@@ -1544,17 +2173,28 @@ static void wm_mouse(void)
             client_event(target, mx, my, nb, prevb);
     }
     if (released) {
+        if (mode == M_ICON) {
+            int x, y, k = drag_icon;
+            icon_pos(k, &x, &y);
+            desk_dirty(x, y, ICON_W, ICON_H);
+            drag_icon = -1;
+            if (!drag_moved) {
+                mode = M_NONE;
+                prog_open(k);
+            } else {
+                icon_set(k, (x + 4) / 8 * 8, (y + 4) / 8 * 8);    /* a una rejilla de 8 */
+                icon_pos(k, &x, &y);
+                desk_dirty(x, y, ICON_W, ICON_H);
+                cfg_save();
+            }
+        }
         mode = M_NONE;
     }
 
     {   /* resaltar el icono bajo el puntero */
-        int k, hit = -1, x, y;
-        if (win_at(mx, my) < 0 && my < SH - TBAR)
-            for (k = 0; k < NALL; k++) {
-                icon_pos(k, &x, &y);
-                if (inside(mx, my, x, y, ICON_W, ICON_H))
-                    hit = k;
-            }
+        int hit = -1, x, y;
+        if (win_at(mx, my) < 0 && my < SH - TBAR && mode != M_ICON)
+            hit = icon_at(mx, my);
         if (hit != hover_icon) {
             int old = hover_icon;
             hover_icon = hit;
@@ -1633,16 +2273,33 @@ static void service(void)
                        (oy1 > cb_y1 ? oy1 : cb_y1) - (oy0 < cb_y0 ? oy0 : cb_y0));
         } else
             desk_dirty(0, 0, SW, SH);
-    } else if (bgmode >= 2 && bgmode != 6 && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {   /* ~25 cuadros/s si hay tiempo */
+    } else if (bgmode == BG_IMG) {
+        if (wall_tick(now))                          /* GIF animado */
+            desk_dirty(0, 0, SW, SH);
+    } else if (bgmode >= 2 && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {   /* ~25 cuadros/s si hay tiempo */
         bg_last = now;
         bg_ticked = 1;
         bg_t += 3;
         bg_step();
         desk_dirty(0, 0, SW, SH);
     }
+    if (sub_close_t && now - sub_close_t > 400u) {
+        sub_close_t = 0;
+        if (menus[0].open && menus[1].open && menus[0].hover != menus[1].from)
+            menu_close(1);
+    }
+    if (toast[0] && now - toast_t > 6000u) {
+        toast[0] = 0;
+        desk_dirty(0, SH - TBAR, SW, TBAR);
+    }
     if ((int)(now / 1000) != last_sec) {          /* reloj de la barra */
         last_sec = (int)(now / 1000);
-        desk_dirty(tb_clock_x(), SH - TBAR, 70, TBAR);
+        desk_dirty(tb_tray_x(), SH - TBAR, SW - tb_tray_x(), TBAR);
+        if (K->ver >= 20 && K->net_state) {
+            int st = K->net_state(0, 0);
+            if (st != net_now)
+                net_now = st;
+        }
     }
     if (dm_x1 > dm_x0) {
         int x = dm_x0, y = dm_y0, w = dm_x1 - dm_x0, h = dm_y1 - dm_y0;
@@ -1738,8 +2395,11 @@ static void dispatch_key(int k)
         int i;
         char u = (char)((k >= 'a' && k <= 'z') ? k - 32 : k);
         if (u == 'B') {
-            bgmode = (bgmode + 1) % NBG;
-            desk_dirty(0, 0, SW, SH);
+            int n = (bgmode + 1) % NBG;
+            if (n == BG_IMG && !wall_n)
+                n = 0;
+            bg_set(n);
+            cfg_save();
             return;
         }
         for (i = 0; i < NITEMS; i++)
@@ -1770,6 +2430,10 @@ int mod_main(const struct kapi *api)
     for (i = 0; i < NITEMS; i++)
         icon_load(&icons[i], items[i].icon);
     scan_apps();
+    pal_init();
+    wall_luts();
+    fx_init();
+    cfg_load();
     bg_init();
     K->mouse(&mx, &my, &mb);
     pmb = mb;
@@ -1817,5 +2481,6 @@ int mod_main(const struct kapi *api)
         wins[i].busy = 0;
         win_close(i);
     }
+    wall_free();
     return MOD_OK;
 }

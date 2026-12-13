@@ -64,6 +64,8 @@ Este repo incluye o usa:
 | mruby 3.3.0 dentro de `store/MRUBY.BIN` e `store/IRB.BIN` (el IRB de `tools/ruby/main.c` sigue la forma de mirb) | se baja con `tools/ruby/build.sh` | MIT |
 | Linux (BZIMAGE) y Tiny Core (INITRD) para BASHTERM/TINYCORE | `tools/linux/` | GPL-2.0 y las de cada paquete |
 | FTTS (motor de voz de `sys/say.c`) y los formantes de espeak-ng (es-419) incrustados en su tabla `OV[]` | `sys/say.c` | codigo de FTTS: del autor; los valores de formantes vienen de espeak-ng (GPL-3.0-or-later), asi que `SAY.APP` se distribuye bajo GPL-3.0-or-later |
+| Tux, el pingüino de Linux (en el fondo COMPUTADORA del escritorio, ya pasado a la paleta en `sys/deskart.h`) | `tools/deskart/Tux.svg` | Larry Ewing (lewing@isc.tamu.edu) lo dibujó con The GIMP; versión SVG de Simon Budig y Garrett LeSage. Se permite usarlo y modificarlo siempre que se dé crédito a Larry Ewing y a The GIMP. |
+| stb_image (Sean Barrett) para los fondos con imagen del escritorio (`sys/guiimg.c`) | `tools/netsurf/stb_image.h` | dominio público / MIT (a elegir) |
 
 BCC (`tools/bcc/`, `store/BCC.BIN`) es codigo propio del proyecto (GPL-2.0-or-later). Su analizador sigue la forma de
 chibicc de Rui Ueyama (MIT), pero no copia su codigo; la biblioteca de C (`tools/bcc/lib/`) tambien es propia.

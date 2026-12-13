@@ -101,7 +101,7 @@ static int same(const u8 *a, const u8 *b, u32 n)
 }
 
 /* ---- unidades ---- */
-struct drv { char name[8]; u32 sectors; int boot, wr; };
+struct drv { char name[8]; u32 sectors; int boot, wr, ram; };
 static struct drv drv[16];
 static int ndrv;
 
@@ -121,6 +121,7 @@ static void list_drives(void)
         f = K->blk(d->name, 3, 0, 0, 0);
         d->boot = f & 1;
         d->wr = (f & 2) != 0;
+        d->ram = (f & 4) != 0;                    /* ISO live: el de arranque es una copia en RAM */
         ndrv++;
     }
 }
@@ -605,10 +606,13 @@ int mod_main(const struct kapi *k)
         if (drv[i].boot)
             sname = drv[i].name;
     if (!sname) { fail("no encuentro el disco de arranque (arranca desde disco o USB visto por la BIOS)"); return 1; }
-    pr("Origen (disco de arranque): "); pr(sname); pr("\n\nDiscos donde se puede instalar:\n");
+    pr("Origen (disco de arranque): "); pr(sname);
+    for (i = 0; i < ndrv; i++)
+        if (drv[i].boot && drv[i].ram) pr("  (ISO live: el sistema que corre en RAM)");
+    pr("\n\nDiscos donde se puede instalar:\n");
     for (i = 0; i < ndrv; i++) {
-        if (!drv[i].wr || drv[i].sectors < PSTART + 16384)
-            continue;
+        if (!drv[i].wr || drv[i].ram || drv[i].sectors < PSTART + 16384)
+            continue;                               /* la copia en RAM de la ISO live se perderia al apagar */
         dst[ndst++] = i;
         prnum((u32)ndst); pr(") "); pr(drv[i].name); pr("  "); prmb(drv[i].sectors);
         if (drv[i].boot) pr("   <- este mismo disco (se vuelve a escribir desde la RAM)");

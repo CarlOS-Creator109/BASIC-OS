@@ -130,6 +130,23 @@ el comando anterior; SH.ELF y sus tubos siguen igual.
 Probado en QEMU: SUDO en BASIC (clave mala y buena, BASIC de root), `whoami`/`id`, `touch /BIN/X` denegado,
 `sudo -s` y escribir en /BIN, `/ETC`, `/TMP`, `pkg list` y `sudo pkg install saludo` contra un hub local, y `saludo b`.
 
+## Fase 7: sockets
+
+`socket`, `bind`, `listen`, `accept`/`accept4`, `connect`, `socketpair`, `send`/`recv` (`sendto`, `recvfrom`,
+`sendmsg`, `recvmsg`), `shutdown`, `getsockname`/`getpeername`, `setsockopt`/`getsockopt`; `read`, `write`, `close`,
+`poll`/`select`, `fcntl(O_NONBLOCK)` y `fstat` los conocen. Prueba: `RUN3 "HD0.1:/BIN/SOCKT.ELF","10.0.2.2 8080 /"`.
+
+* **AF_UNIX / SOCK_STREAM**: de verdad, entre procesos. Uno conectado son dos tubos (uno por direccion), asi que
+  bloquean y despiertan como `pipe()`. Los nombres de `bind` no crean archivo: viven en una tabla del kernel; los
+  "abstractos" de Linux (el primer byte en 0) tambien sirven. Hasta 16 sockets y 4 conexiones en cola por servidor.
+* **AF_INET / SOCK_STREAM**: por BN, en modo **pregunta-respuesta**. `connect` guarda a donde, `write` junta la
+  peticion y el primer `read` la manda entera, recibe hasta que el servidor cierra y la va entregando. Sirve para HTTP
+  con `Connection: close` (wget), gopher, whois; no para un chat ni SSH (eso pide una BN residente).
+* **AF_INET / SOCK_DGRAM**: solo DNS. Lo que va al puerto 53 lo resuelve el kernel con BN (metodo `DNS` del modo
+  raw) y la respuesta queda lista para `recvfrom`/`recvmsg`: `getaddrinfo` de musl y `nslookup` de BusyBox funcionan.
+* **AF_INET6**: no hay (`EAFNOSUPPORT`); los programas pasan solos a IPv4.
+* Mientras haya sockets de red abiertos, la tarjeta queda encendida y el DHCP guardado; con el ultimo se apaga.
+
 ## Limites que quedan
 
 * `vi` y la edicion de ash usan la consola de texto; en ventanas del escritorio funcionan igual (es la misma consola).
@@ -139,3 +156,7 @@ Probado en QEMU: SUDO en BASIC (clave mala y buena, BASIC de root), `whoami`/`id
 * Los descriptores de archivo de `fd.c` son 8 para todo el sistema (compartidos entre padre e hijo como en Unix).
 * Mientras hay procesos de ring 3, la terminal que los lanzo espera (RUN3 vuelve cuando terminan todos).
 * NetSurf, COSMOS, MPLAY y los .BIN de la tienda siguen en ring 0.
+* La consola de BASIC escribe MAYUSCULAS sin Shift (con Shift o Bloq Mayus, minusculas). `BUSYBOX` baja cada palabra
+  salvo las rutas (llevan `/` o `:`); en una URL baja el esquema y el servidor y deja la ruta como se escribio, asi
+  que `BUSYBOX "wget http://ejemplo.com/"` funciona sin Shift. Una opcion en mayuscula va con Shift o entre comillas
+  simples: `'-O'`.

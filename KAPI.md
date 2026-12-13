@@ -104,6 +104,13 @@ igual y un arreglo en WTK les llega sin recompilarlos. Para correr en kernels an
 `#define WTK_EMBED` antes del include y el código se compila dentro del programa, como antes. Con un kernel viejo y
 sin `WTK_EMBED`, `wt_window` avisa en vez de abrir la ventana.
 
+**WTK 2** (`K->wtk->ver >= 2`, misma kapi 19): `wt_slider` (deslizador), `wt_radio` (opción de un grupo),
+`wt_textview` / `wt_textsrc` (texto largo de solo lectura con barra), `wt_move` (mover un control, para repartir en
+`on_resize`), `wt_list_icons` (icono por renglón; lo que va tras un `\t` en un renglón sale a la derecha), `wt_ctx`
+(la `wctx` de la ventana) y la bandera `WT_MOVES` (con `wt_anchor`: el lienzo recibe el ratón sin botones). Con un
+kernel de WTK 1 estas llamadas no hacen nada. `struct wt_inst` no cambia de tamaño: los programas de WTK 1 siguen
+abriendo igual. CALC, MEZCLA, ARCHIVOS y PONG ya están hechos con WTK.
+
 ## Códigos de retorno de `mod_main`
 
 | Valor | Significado |
@@ -339,6 +346,22 @@ vacíos. **printf** formatea `%f`, `%e` y `%g` si el programa enlaza `libc/libm.
 (los argumentos llegan a `argv`). Solo desde la consola: usa el mismo banco de RAM que el escritorio.
 
 ---
+
+## Paleta y estado de la red *(v20)*
+
+```c
+int (*pal_set)(int first, int n, const unsigned *rgb);   /* colores 67-254, rgb = 0xRRGGBB -> cuantos puso */
+int (*net_state)(int op, unsigned v);                    /* op 0 -> bit 1 tarjeta, bit 2 IP; op 1 = avisar IP */
+```
+
+Los colores 0-15 son los de la C64 y 16-66 los del tema. `pal_set` llena 67-254, que antes eran una copia de la cara
+del tema; lo que se pone ahí sobrevive a los cambios de tema. El escritorio pone un cubo de color de 6x6x5
+(67-246: `67 + r*30 + g*5 + b`, con r y g de 0 a 5 y b de 0 a 4) y 8 colores fijos (247-254: el logo y la
+computadora del fondo). Así cualquier ventana puede pintar con esos colores mientras el escritorio está abierto
+(`crgb()` en `sys/gui_fx.h` da el más cercano).
+
+`net_state(0, 0)` dice si hay tarjeta de red y si alguien ya consiguió IP por DHCP (BN lo avisa con
+`net_state(1, ip)`). Lo usa el icono de red de la barra.
 
 ## La mini-libc (`sys/libc.h`)
 

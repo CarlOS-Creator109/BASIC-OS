@@ -1,8 +1,8 @@
-/* pong.c - Pong en ventana (modulo /SYS/PONG.APP)
+/* pong.c - Pong en ventana (modulo /SYS/PONG.APP). Hecho con WTK: un lienzo que llena la ventana.
  * Tu paleta: raton (arriba/abajo dentro de la ventana), W/S o flechas. ESPACIO pausa. Gana el primero en 7.
  * La cancha se ajusta al tamano de la ventana.
  */
-#include "ui.h"
+#include "sys/wtk.h"
 #include "mod_head.h"
 
 #define PW 8
@@ -16,10 +16,10 @@ static int bx, by, vx, vy;                  /* pelota y velocidad por tick */
 static int ls, rs, serve_dir = 1, paused, over;
 static int last, wait_until, mouse_y = -1, dirty;
 
-static void layout(struct wctx *c)
+static void layout(int w, int h)
 {
-    W = c->w;
-    H = c->h;
+    W = w;
+    H = h;
     fx = 6;
     fy = 22;
     fw = W - 12;
@@ -57,10 +57,11 @@ static void hit_paddle(int py)
     K->sound(SND_SQUARE, 880, 0, 50);
 }
 
-static void draw(struct wctx *c)
+static void draw(struct surf *Sp, int w, int h)
 {
-    struct surf S = surf_of(c);
+    struct surf S = *Sp;
     char t[8];
+    (void)w; (void)h;
     int y;
     s_rect(&S, 0, 0, W, H, C_BLUE);
     s_rect(&S, fx - 2, fy - 2, fw + 4, fh + 4, C_WHITE);
@@ -80,12 +81,11 @@ static void draw(struct wctx *c)
     if (over)
         s_text_center(&S, fx + fw / 2, fy + fh / 2 - 8,
                       ls >= WIN ? " GANASTE! (ESPACIO=OTRA) " : " PERDISTE (ESPACIO=OTRA) ", C_YELLOW, C_BLACK);
-    c->damage(c, 0, 0, W, H);
 }
 
-static void start(struct wctx *c)
+static void start(void)
 {
-    layout(c);
+    layout(wt_width(), wt_height());
     ls = rs = 0;
     paused = over = 0;
     lp = rp = fy + fh / 2 - PH / 2;
@@ -95,18 +95,18 @@ static void start(struct wctx *c)
     dirty = 1;
 }
 
-static void resize(struct wctx *c)
+static void resize(int w, int h)
 {
-    layout(c);
+    layout(w, h);
     clamp_paddle(&lp);
     clamp_paddle(&rp);
     serve();
     dirty = 1;
 }
 
-static void key(struct wctx *c, int k)
+static int key(int k)
 {
-    (void)c;
+    if (k & WK_RAW) return 0;
     if (k >= 'a' && k <= 'z')
         k -= 32;
     if (k == ' ') {
@@ -122,15 +122,16 @@ static void key(struct wctx *c, int k)
     }
     if (k == 'W' || k == KEY_UP)   { lp -= 14; dirty = 1; }
     if (k == 'S' || k == KEY_DOWN) { lp += 14; dirty = 1; }
+    return 1;                                   /* todas son del juego */
 }
 
-static void mouse(struct wctx *c, int x, int y, int btn, int prev)
+static void mouse(int id, int x, int y, int btn)
 {
-    (void)c; (void)x; (void)btn; (void)prev;
+    (void)id; (void)x; (void)btn;
     mouse_y = y;
 }
 
-static void frame(struct wctx *c)
+static void frame(void)
 {
     int now = (int)K->ms(), ticked = 0;
 
@@ -189,18 +190,23 @@ static void frame(struct wctx *c)
         }
     }
     if (ticked || dirty) {
-        draw(c);
+        wt_redraw();
         dirty = 0;
     }
 }
 
-static const struct wapp app = {
-    "PONG", 480, 320, 220, 160, 1, start, frame, key, mouse, resize, 0
-};
+static void build(void)
+{
+    int c = wt_canvas(0, 0, 0, 0, draw, mouse);
+    wt_anchor(c, WT_FILLW | WT_FILLH | WT_MOVES);
+    wt_on_key(key);
+    wt_on_tick(frame);
+    wt_on_resize(resize);
+    start();
+}
 
 int mod_main(const struct kapi *api)
 {
     K = api;
-    K->wm_publish(&app);
-    return MOD_WINAPP;
+    return wt_window("PONG", 480, 320, 1, build);
 }

@@ -16,8 +16,21 @@
 # ARCH=64 (por defecto): PC BASIC de 64 bits.  ARCH=32: variante de 32 bits (modo protegido, sin paginacion);
 # corre en cualquier CPU i686 y en emuladores x86 de 32 bits (v86, en el navegador). 'make 32' la arma en build32/
 # con el mismo codigo, sin tocar los .o de 64 bits.
+# Salida corta al estilo del kernel Linux ("  CC      kernel.o"); make V=1 la da completa, como antes.
+V ?= 0
+ifeq ($(V),1)
+KQ =
+else
+KQ = $(CURDIR)/tools/kq
+.SILENT:
+MAKEFLAGS += --no-print-directory
+endif
+LD      := $(if $(KQ),$(KQ) LD ld,ld)
+OBJCOPY := $(if $(KQ),$(KQ) OBJCOPY objcopy,objcopy)
+NASM    := $(if $(KQ),$(KQ) AS nasm,nasm)
+HOSTCC  := $(if $(KQ),$(KQ) HOSTCC cc,cc)
 ARCH    ?= 64
-CC      := gcc
+CC      := $(if $(KQ),$(KQ) CC gcc,gcc)
 ifeq ($(ARCH),32)
 KSECT   := 306
 MKSYSL  :=
@@ -59,23 +72,23 @@ doom: pc-basic-doom.img
 video: pc-basic-video.img
 
 boot.bin: boot.asm Makefile
-	nasm -f bin -DKERNEL_SECTORS=$(KSECT) $< -o $@
+	$(NASM) -f bin -DKERNEL_SECTORS=$(KSECT) $< -o $@
 
 stage2.bin: stage2.asm
-	nasm -f bin $< -o $@
+	$(NASM) -f bin $< -o $@
 	@[ $$(stat -c %s $@) -eq 2048 ] || { echo "stage2 debe medir 2048 bytes"; exit 1; }
 
 thunk.bin: thunk.asm
-	nasm -f bin $< -o $@
+	$(NASM) -f bin $< -o $@
 
 thunk32.bin: thunk32.asm
-	nasm -f bin $< -o $@
+	$(NASM) -f bin $< -o $@
 
 entry32.o: entry32.asm thunk32.bin
-	nasm -f elf32 $< -o $@
+	$(NASM) -f elf32 $< -o $@
 
 entry.o: entry.asm thunk.bin
-	nasm -f elf64 $< -o $@
+	$(NASM) -f elf64 $< -o $@
 
 %.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h
 	$(CC) $(CFLAGS) $(if $(filter $@,$(KOS)),$(KOSFLAGS)) -c $< -o $@
@@ -86,6 +99,7 @@ KOS      := fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o
 KOSFLAGS := -Os
 ifeq ($(ARCH),32)
 KOS      += audio.o      # el de 32 bits (v86 en la web) tiene solo 306 sectores: con WTK en el kernel no cabia
+KOS      += vga.o        # con WTK 2 (slider, textview...) tampoco: en 32 bits VGA va con -Os (~6 KB menos, dibuja algo mas lento)
 endif
 # WTK del kernel (kapi 19): sys/wtk.h compilado una vez, con -Os para que quepa en KSECT
 wtkcore.o: wtkcore.c sys/wtk.h sys/ui.h kapi.h
@@ -166,10 +180,10 @@ user: user/bin/BASIC3.ELF $(foreach p,$(UPROGS),user/bin/$(shell echo $(p) | tr 
 basic.o store.o sys.o: Makefile
 
 kernel.elf: $(OBJS) linker.ld
-	ld $(LDFLAGS) $(OBJS) -o $@
+	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
 kernel.bin: kernel.elf
-	objcopy -O binary $< $@
+	$(OBJCOPY) -O binary $< $@
 	@size=$$(stat -c %s $@); max=$$(( $(KSECT) * 512 )); \
 	 echo "kernel.bin: $$size bytes (maximo $$max)"; \
 	 [ $$size -le $$max ] || { echo "El kernel no cabe: pasa mas archivos a KOS (-Os); en 64 bits el maximo es 760 sectores"; exit 1; }
@@ -191,8 +205,8 @@ MODFMT ?= $(if $(filter 32,$(ARCH)),pcbm,elf)
 MODPCBM := BASHTERM TINYCORE SAY
 es_elf = $(if $(filter elf,$(MODFMT)),$(if $(filter $(1),$(MODPCBM)),,si),)
 
-MODLD := ld -m $(LDEMU) -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments
-MODLDPIE := ld -m $(LDEMU) -pie --no-dynamic-linker -T modpie.ld -nostdlib -z noexecstack --no-warn-rwx-segments
+MODLD := $(LD) -m $(LDEMU) -T mod.ld -nostdlib -z noexecstack --no-warn-rwx-segments
+MODLDPIE := $(LD) -m $(LDEMU) -pie --no-dynamic-linker -T modpie.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 MODCFLAGS_PIE := $(filter-out -fno-pic -fno-pie -O2,$(CFLAGS)) -fPIE -DMOD_ELF -Os
 SYSDIR := sys
 SYSFILES := GUI.SYS=$(SYSDIR)/GUI.SYS PONG.APP=$(SYSDIR)/PONG.APP CALC.APP=$(SYSDIR)/CALC.APP \
@@ -224,13 +238,22 @@ lib.pie.o: lib.c
 	$(CC) $(MODCFLAGS_PIE) -I. -c $< -o $@
 LIBO_PIE := lib.pie.o
 
+# el escritorio: gui.c (con gui_fx.h, gui_wall.h y el arte de deskart.h) + guiimg.c (stb_image para los fondos con foto)
+GUIDEPS := $(SYSDIR)/gui_fx.h $(SYSDIR)/gui_wall.h $(SYSDIR)/deskart.h
+$(SYSDIR)/gui.o $(SYSDIR)/gui.pie.o: $(GUIDEPS)
+GUIIMG_FLAGS = $(LIBC_INC) -Wno-unused-function -Wno-sign-compare -Wno-unused-parameter -Wno-implicit-fallthrough
+$(SYSDIR)/guiimg.o: $(SYSDIR)/guiimg.c tools/netsurf/stb_image.h
+	$(CC) $(filter-out -O2,$(CFLAGS)) -Os $(GUIIMG_FLAGS) -c $< -o $@
+$(SYSDIR)/guiimg.pie.o: $(SYSDIR)/guiimg.c tools/netsurf/stb_image.h
+	$(CC) $(MODCFLAGS_PIE) $(GUIIMG_FLAGS) -c $< -o $@
+
 ifeq ($(MODFMT),elf)
-$(SYSDIR)/GUI.SYS: $(SYSDIR)/gui.pie.o $(LIBO_PIE) modpie.ld
-	$(MODLDPIE) $(SYSDIR)/gui.pie.o $(LIBO_PIE) -o $@
+$(SYSDIR)/GUI.SYS: $(SYSDIR)/gui.pie.o $(SYSDIR)/guiimg.pie.o $(LIBO_PIE) modpie.ld
+	$(MODLDPIE) $(SYSDIR)/gui.pie.o $(SYSDIR)/guiimg.pie.o $(LIBO_PIE) -o $@
 else
-$(SYSDIR)/GUI.SYS: $(SYSDIR)/gui.o $(LIBO) mod.ld
-	$(MODLD) --defsym=MODBASE=0x300000 $(SYSDIR)/gui.o $(LIBO) -o $(SYSDIR)/gui.elf
-	objcopy -O binary $(SYSDIR)/gui.elf $@
+$(SYSDIR)/GUI.SYS: $(SYSDIR)/gui.o $(SYSDIR)/guiimg.o $(LIBO) mod.ld
+	$(MODLD) --defsym=MODBASE=0x300000 $(SYSDIR)/gui.o $(SYSDIR)/guiimg.o $(LIBO) -o $(SYSDIR)/gui.elf
+	$(OBJCOPY) -O binary $(SYSDIR)/gui.elf $@
 endif
 
 # Cada app de ventana se enlaza a su propia direccion para poder estar abierta a la vez.
@@ -245,7 +268,7 @@ endef
 define APP_PCBM
 $(SYSDIR)/$(1).APP: $(SYSDIR)/$(2).o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=$(3) $(SYSDIR)/$(2).o $(LIBO) -o $(SYSDIR)/$(2).elf
-	objcopy -O binary $(SYSDIR)/$(2).elf $$@
+	$(OBJCOPY) -O binary $(SYSDIR)/$(2).elf $$@
 endef
 define APP
 $(if $(call es_elf,$(1)),$(call APP_ELF,$(1),$(2),$(3)),$(call APP_PCBM,$(1),$(2),$(3)))
@@ -306,7 +329,7 @@ DOOM.ELF: $(SYSDIR)/doom.pie.o $(LIBO_PIE) modpie.ld
 
 DOOM.BIN: $(SYSDIR)/doom.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x4000000 $(SYSDIR)/doom.o $(LIBO) -o $(SYSDIR)/doom.elf
-	objcopy -O binary $(SYSDIR)/doom.elf $@
+	$(OBJCOPY) -O binary $(SYSDIR)/doom.elf $@
 	@ls -l $@ | awk '{print "DOOM.BIN: " $$5 " bytes"}'
 
 # ---- BN.BIN (BOS NET): la pila de red propia (e1000 + ARP/IP/UDP/ICMP/DHCP/DNS/TCP/HTTP, en C puro), modulo PCBM
@@ -321,7 +344,7 @@ tools/bn/x509.o: tools/bn/x509.c tools/bn/x509.h tools/bn/crypto.h
 	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -I tools/bn -c $< -o $@
 BN.BIN: tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x4000000 tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o $(LIBO) -o tools/bn/bn.elf
-	objcopy -O binary tools/bn/bn.elf $@
+	$(OBJCOPY) -O binary tools/bn/bn.elf $@
 	@ls -l $@ | awk '{print "BN.BIN: " $$5 " bytes"}'
 
 # ---- COSMOS: navegador con el Minimal Motor (MM) de Cosmos Browser (tools/cosmos/). Como DOOM, no cabe en /SYS:
@@ -350,7 +373,7 @@ COSMOS.ELF: $(CMOBJS_PIE) modpie.ld
 
 COSMOS.BIN: $(CMOBJS) mod.ld
 	$(MODLD) --defsym=MODBASE=0x7000000 $(CMOBJS) -o $(CMDIR)/cosmos.elf
-	objcopy -O binary $(CMDIR)/cosmos.elf $@
+	$(OBJCOPY) -O binary $(CMDIR)/cosmos.elf $@
 	@ls -l $@ | awk '{print "COSMOS.BIN: " $$5 " bytes"}'
 
 # pc-basic-doom.img = PC BASIC + particion FAT16 con DOOM.BIN y el WAD (DOOM1.WAD shareware por defecto; si hay DOOM.WAD se usa)
@@ -365,19 +388,19 @@ pc-basic-doom.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbashimg $(WAD
 	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@,if=ide -m 128)"
 
 tools/mkbashimg: tools/mkbashimg.c
-	cc -O2 -o $@ $<
+	$(HOSTCC) -O2 -o $@ $<
 
 # ---- la tienda: programas para el hub (PKG.APP los baja por HTTPS). Un programa = apps/NOMBRE.c -> store/NOMBRE.BIN,
 #      enlazado a 0x9000000. Sube store/ a tu repo de GitHub; hub/server.py lo sirve (ver hub/README.md) ----
 tools/mkreloc: tools/mkreloc.c
-	cc -O2 -Wall -o $@ $<
+	$(HOSTCC) -O2 -Wall -o $@ $<
 
 # RELOCAR: enlaza el mismo programa otra vez a 0x19000000 y deja en el .BIN la tabla de direcciones a corregir
 # (tools/mkreloc). El .BIN sigue valiendo en 0x9000000 en un sistema viejo; en el nuevo va a RAM dinamica (binload.c).
 # uso: $(call RELOC,salida.BIN,"comando ld sin -o y sin MODBASE")
 define RELOC
 	$(2) --defsym=MODBASE=0x19000000 -o $(1).hi.elf
-	objcopy -O binary $(1).hi.elf $(1).hi
+	$(OBJCOPY) -O binary $(1).hi.elf $(1).hi
 	tools/mkreloc $(1) $(1).hi $(1).tmp && mv $(1).tmp $(1)
 	rm -f $(1).hi $(1).hi.elf
 endef
@@ -387,7 +410,7 @@ define STOREAPP
 store/$(shell echo $(1) | tr a-z A-Z).BIN: apps/$(1).c kapi.h mod_head.h sys/ui.h sys/wtk.h $(LIBO) mod.ld tools/mkreloc
 	$(CC) $(CFLAGS) -w -I. -c apps/$(1).c -o apps/$(1).o
 	$(MODLD) --defsym=MODBASE=0x9000000 apps/$(1).o $(LIBO) -o apps/$(1).elf
-	objcopy -O binary apps/$(1).elf $$@
+	$(OBJCOPY) -O binary apps/$(1).elf $$@
 	$$(call RELOC,$$@,$(MODLD) apps/$(1).o $(LIBO))
 endef
 $(foreach a,$(STOREAPPS),$(eval $(call STOREAPP,$(a))))
@@ -411,7 +434,7 @@ define STORECAPP
 store/$(shell echo $(1) | tr a-z A-Z).BIN: apps/$(1).c libc/libc.o kapi.h mod_head.h $(LIBO) mod.ld tools/mkreloc
 	$(CC) $(filter-out -O2,$(CFLAGS)) -Os -w -I. $(LIBC_INC) -c apps/$(1).c -o apps/$(1).o
 	$(MODLD) --defsym=MODBASE=0x9000000 apps/$(1).o libc/libc.o $(LIBO) -o apps/$(1).elf
-	objcopy -O binary apps/$(1).elf $$@
+	$(OBJCOPY) -O binary apps/$(1).elf $$@
 	$$(call RELOC,$$@,$(MODLD) apps/$(1).o libc/libc.o $(LIBO))
 endef
 $(foreach a,$(STORECAPPS),$(eval $(call STORECAPP,$(a))))
@@ -452,12 +475,12 @@ $(BCCDIR)/bcclib.h: $(BCCDIR)/lib/bcc.h $(BCCDIR)/lib/bcclib.c $(BCCDIR)/mklib.p
 store/BCC.BIN: $(BCCDIR)/bccos.c $(BCCSRC) sys/fatw.h mod_head.h $(LIBO) mod.ld tools/mkreloc
 	$(CC) $(CFLAGS) -w -I. -I$(BCCDIR) -c $(BCCDIR)/bccos.c -o $(BCCDIR)/bccos.o
 	$(MODLD) --defsym=MODBASE=0x9000000 $(BCCDIR)/bccos.o $(LIBO) -o $(BCCDIR)/bccos.elf
-	objcopy -O binary $(BCCDIR)/bccos.elf $@
+	$(OBJCOPY) -O binary $(BCCDIR)/bccos.elf $@
 	$(call RELOC,$@,$(MODLD) $(BCCDIR)/bccos.o $(LIBO))
 $(BCCDIR)/bcc: $(BCCDIR)/bcc_host.c $(BCCSRC)
-	cc -O2 -Wall -Wno-unused-function -I. -o $@ $<
+	$(HOSTCC) -O2 -Wall -Wno-unused-function -I. -o $@ $<
 $(BCCDIR)/bccrun: $(BCCDIR)/bccrun.c kapi.h
-	cc -O2 -Wall -I. -o $@ $<
+	$(HOSTCC) -O2 -Wall -I. -o $@ $<
 bcc: store/BCC.BIN $(BCCDIR)/bcc $(BCCDIR)/bccrun
 bcc-test: $(BCCDIR)/bcc $(BCCDIR)/bccrun
 	$(BCCDIR)/tests/run.sh
@@ -488,27 +511,27 @@ mplayav1:
 # pc-basic-video.img = PC BASIC + FAT16 con un video .BVC:  make pc-basic-video.img VIDEO=salida.bvc   (ver tools/mkbvc.c)
 # cliente del foro para Linux (SDL2 + SDL2_ttf; la red la hace el programa curl): tools/forosdl [https://hub] [clave]
 tools/forosdl: tools/forosdl.c
-	cc -O2 -Wall -Wno-format-truncation -o $@ $< $$(pkg-config --cflags --libs sdl2 SDL2_ttf)
+	$(HOSTCC) -O2 -Wall -Wno-format-truncation -o $@ $< $$(pkg-config --cflags --libs sdl2 SDL2_ttf)
 
 # administrar la tienda de PKG (ver, borrar y subir programas; SDL2 + SDL2_ttf + curl): tools/hubadmin [https://hub] [tienda]
 tools/hubadmin: tools/hubadmin.c
-	cc -O2 -Wall -Wno-format-truncation -o $@ $< $$(pkg-config --cflags --libs sdl2 SDL2_ttf)
+	$(HOSTCC) -O2 -Wall -Wno-format-truncation -o $@ $< $$(pkg-config --cflags --libs sdl2 SDL2_ttf)
 
 tools/mkbvc: tools/mkbvc.c
-	cc -O2 -o $@ $<
+	$(HOSTCC) -O2 -o $@ $<
 tools/bvcplay: tools/bvcplay.c
-	cc -O2 -o $@ $< $$(pkg-config --cflags --libs sdl2)
+	$(HOSTCC) -O2 -o $@ $< $$(pkg-config --cflags --libs sdl2)
 # ---- BFS (el sistema de archivos de BASIC-OS): herramienta de Linux, prueba y disco de arranque con BFS ----
 #   tools/mkbfs nuevo/meter/sacar/ls/mkdir/rm/mv/info/revisar (ver tools/mkbfs.c)
 #   make bfs-test       operaciones al azar + apagones simulados a media escritura, con fsck
 #   make bfs            basic-os-bfs.img: disco que arranca con todo en una particion BFS (BFS_MB, por defecto 1024)
 tools/mkbfs: tools/mkbfs.c bfs.c bfs.h
-	cc -O2 -Wall -I. -DBFS_HOST -o $@ tools/mkbfs.c bfs.c
+	$(HOSTCC) -O2 -Wall -I. -DBFS_HOST -o $@ tools/mkbfs.c bfs.c
 tools/bfstest: tools/bfstest.c bfs.c bfs.h
-	cc -O2 -Wall -I. -DBFS_HOST -o $@ tools/bfstest.c bfs.c
+	$(HOSTCC) -O2 -Wall -I. -DBFS_HOST -o $@ tools/bfstest.c bfs.c
 # prueba de la clave de sudo en Linux, con el mismo pw.h que usa el kernel
 tools/pwtest: tools/pwtest.c pw.h sha256.h
-	cc -O2 -Wall -Wextra -I. -o $@ $<
+	$(HOSTCC) -O2 -Wall -Wextra -I. -o $@ $<
 pw-test: tools/pwtest
 	./tools/pwtest
 .PHONY: pw-test
@@ -519,13 +542,13 @@ bfs-test: tools/bfstest
 # ---- criptografia de BN (para el TLS propio, parte 3): SHA-256, HMAC, HKDF, AES-128, AES-GCM, X25519.
 #      make bn-crypto-test las prueba contra sus vectores oficiales (FIPS, RFC 4231/5869/7748, NIST GCM). ----
 tools/bn/crypttest: tools/bn/crypttest.c tools/bn/crypto.c tools/bn/crypto.h
-	cc -O2 -I tools/bn -o $@ tools/bn/crypttest.c tools/bn/crypto.c
+	$(HOSTCC) -O2 -I tools/bn -o $@ tools/bn/crypttest.c tools/bn/crypto.c
 bn-crypto-test: tools/bn/crypttest
 	tools/bn/crypttest
 tools/bn/tlstest: tools/bn/tlstest.c tools/bn/tls.c tools/bn/crypto.c tools/bn/x509.c tools/bn/tls.h tools/bn/crypto.h tools/bn/x509.h
-	cc -O2 -I tools/bn -o $@ tools/bn/tlstest.c tools/bn/tls.c tools/bn/crypto.c tools/bn/x509.c
+	$(HOSTCC) -O2 -I tools/bn -o $@ tools/bn/tlstest.c tools/bn/tls.c tools/bn/crypto.c tools/bn/x509.c
 tools/bn/x509test: tools/bn/x509test.c tools/bn/x509.c tools/bn/crypto.c tools/bn/x509.h tools/bn/crypto.h
-	cc -O2 -I tools/bn -o $@ tools/bn/x509test.c tools/bn/x509.c tools/bn/crypto.c
+	$(HOSTCC) -O2 -I tools/bn -o $@ tools/bn/x509test.c tools/bn/x509.c tools/bn/crypto.c
 bn-x509-test: tools/bn/x509test
 	@echo "uso: tools/bn/x509test hoja.der [intermedio.der raiz.der] [host]"
 bn-tls-test: tools/bn/tlstest
@@ -544,7 +567,7 @@ roots: ROOTS.DER
 # con la etiqueta que vas a publicar, se ve antes de subir nada.
 PCBVER := $(shell sed -n 's/^.define PCB_VERSION *"\(.*\)".*/\1/p' version.h) $(shell sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h)
 BFS_MB ?= 1024
-basic-os-bfs.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
+basic-os-bfs.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
 	tools/mkbfs nuevo $@ $(BFS_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
@@ -556,6 +579,7 @@ basic-os-bfs.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN to
 	printf 'BASIC-OS File Punther for Boot USB\n' > THEPUNTER.TXT && tools/mkbfs meter $@ THEPUNTER.TXT / > /dev/null
 	tools/mkbfs mkdir $@ /APPS$(foreach f,$(APPSPRE), && tools/mkbfs meter $@ $(f) /APPS > /dev/null)
 	tools/mkbfs mkdir $@ /VIDEOS
+	tools/mkbfs mkdir $@ /FONDOS && for f in tools/deskart/FONDOS/*; do tools/mkbfs meter $@ $$f /FONDOS > /dev/null; done
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
 	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
@@ -566,6 +590,37 @@ bfs: basic-os-bfs.img
 
 # make videos VIDEOS=carpeta: cada video de la carpeta sale en videos/ como NOMBRE.BVC (PLAY), NOMBRE.MP4 (MPLAY) y
 # NOMBRE.TXT (titulo) para la pagina de videos del hub: se copia a la carpeta videos/ del repo. BVCOPTS = opciones de mkbvc.
+# ---- ISO live (CD de 700 MB) ----
+# El sistema + DOOM + COSMOS + la red + INSTALL; lo demas se baja con PKG. Arranca con emulacion de DISCO DURO de
+# El Torito: la BIOS presenta la imagen como la unidad 0x80, y el kernel la copia ENTERA a RAM (blk_live) para que
+# se pueda escribir. Nada se guarda al apagar; INSTALL la pasa a un disco. Necesita xorriso (Arch: libisoburn).
+LIVE_MB ?= 160
+LIVEDIR := build-live
+$(LIVEDIR)/BASICOS.IMG: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(wildcard user/bin/*.ELF) Makefile
+	@echo "   BASIC-OS $(PCBVER) live  ->  $@"
+	mkdir -p $(LIVEDIR)
+	rm -f $@
+	tools/mkbfs nuevo $@ $(LIVE_MB) --arranque pc-basic.img --etiqueta "BASIC-OS Live"
+	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD); do tools/mkbfs meter $@ $$f / > /dev/null; done
+	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
+	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
+	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
+	[ -z "$(HUB_URL)" ] || { { echo "$(HUB_URL)"; [ -z "$(HUB_KEY)" ] || echo "$(HUB_KEY)"; } > HUB.CFG; tools/mkbfs meter $@ HUB.CFG / > /dev/null; }
+	tools/mkbfs mkdir $@ /APPS$(foreach f,$(APPSPRE), && tools/mkbfs meter $@ $(f) /APPS > /dev/null)
+	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
+	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
+	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /VIDEOS
+	tools/mkbfs revisar $@
+basicos-live.iso: $(LIVEDIR)/BASICOS.IMG
+	@command -v xorriso > /dev/null || { echo "falta xorriso (Arch: sudo pacman -S libisoburn; Debian: apt install xorriso)"; exit 1; }
+	rm -rf $(LIVEDIR)/iso && mkdir -p $(LIVEDIR)/iso
+	cp $(LIVEDIR)/BASICOS.IMG $(LIVEDIR)/iso/
+	printf 'BASIC-OS %s live\r\nArranca desde el CD; el sistema corre en RAM. INSTALL lo pasa a un disco.\r\n' "$(PCBVER)" > $(LIVEDIR)/iso/LEEME.TXT
+	xorriso -as mkisofs -quiet -V "BASICOS_LIVE" -o $@ -b BASICOS.IMG -hard-disk-boot -c BOOT.CAT $(LIVEDIR)/iso
+	@T=$$(stat -c %s $@); echo "ISO lista: $@ ($$(( T / 1048576 )) MB)  QEMU: qemu-system-x86_64 -cdrom $@ -m 1024 -nic user,model=e1000"; \
+	  [ $$T -le 734003200 ] || echo "OJO: pasa de 700 MB y no cabe en un CD"
+live: basicos-live.iso
+
 VIDEOS  ?= ../video-prueba
 BVCOPTS ?=
 videos: tools/mkbvc tools/videos.py
@@ -589,14 +644,14 @@ $(B2B)/rt_%.o: $(B2B)/rt_%.c kapi.h mod_head.h $(B2B)/b2b.h
 # y bas2bin las pone en la tabla RLOC del .BIN, que asi es reubicable (va a sus propios bancos, no a la zona fija)
 $(B2B)/rt_%.bin: $(B2B)/rt_%.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x9000000 $< $(LIBO) -o $(B2B)/rt_$*.elf
-	objcopy -O binary $(B2B)/rt_$*.elf $@
+	$(OBJCOPY) -O binary $(B2B)/rt_$*.elf $@
 $(B2B)/rt_%.hi.bin: $(B2B)/rt_%.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x19000000 $< $(LIBO) -o $(B2B)/rt_$*.hi.elf
-	objcopy -O binary $(B2B)/rt_$*.hi.elf $@
+	$(OBJCOPY) -O binary $(B2B)/rt_$*.hi.elf $@
 $(B2B)/b2b_blobs.h: $(B2BRT) $(B2BRT:.bin=.hi.bin) $(B2B)/bin2h.py
 	python3 $(B2B)/bin2h.py $@ $(B2BRT)
 $(B2B)/bas2bin: $(B2B)/main.c $(B2B)/b2b.c $(B2B)/b2b.h $(B2B)/b2b_blobs.h
-	cc -O2 -Wall -I. -o $@ $(B2B)/main.c
+	$(HOSTCC) -O2 -Wall -I. -o $@ $(B2B)/main.c
 $(SYSDIR)/pkg.o $(SYSDIR)/pkg.pie.o: $(B2B)/b2b.c $(B2B)/b2b.h $(B2B)/b2b_blobs.h
 bas2bin: $(B2B)/bas2bin
 
@@ -609,7 +664,7 @@ juegos: store/COMETAS.BIN
 # ---- super-basicos.img: menu de arranque + PC BASIC 64 + PC BASIC 32 + una particion compartida (BFS o FAT16) ----
 SUPERDIR := tools/super
 $(SUPERDIR)/hook.bin: $(SUPERDIR)/hook.asm
-	nasm -f bin $< -o $@
+	$(NASM) -f bin $< -o $@
 $(SUPERDIR)/super.bin: $(SUPERDIR)/super.asm $(SUPERDIR)/hook.bin
 	cd $(SUPERDIR) && nasm -f bin super.asm -o super.bin
 # la particion lleva todo: DOOM + WAD, el video si existe, NET.BIN si existe y Linux.
@@ -619,7 +674,7 @@ SUPER_FS ?= bfs
 SUPER_BASE ?= 1024
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
-build-super/completo64.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
+build-super/completo64.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	mkdir -p build-super
 	rm -f $@
@@ -633,6 +688,7 @@ build-super/completo64.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF
 	printf 'BASIC-OS File Punther for Boot USB\n' > THEPUNTER.TXT && tools/mkbfs meter $@ THEPUNTER.TXT / > /dev/null
 	tools/mkbfs mkdir $@ /APPS$(foreach f,$(APPSPRE), && tools/mkbfs meter $@ $(f) /APPS > /dev/null)
 	tools/mkbfs mkdir $@ /VIDEOS
+	tools/mkbfs mkdir $@ /FONDOS && for f in tools/deskart/FONDOS/*; do tools/mkbfs meter $@ $$f /FONDOS > /dev/null; done
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
 	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
@@ -663,8 +719,8 @@ $(MINIDIR)/%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h modu
 	@mkdir -p $(MINIDIR)
 	$(CC) $(CFLAGS) -Os -DBOS_MINI -I. -c $< -o $@
 $(MINIDIR)/kernel.bin: $(MINIOBJS) linker.ld
-	ld $(LDFLAGS) $(MINIOBJS) -o $(MINIDIR)/kernel.elf
-	objcopy -O binary $(MINIDIR)/kernel.elf $@
+	$(LD) $(LDFLAGS) $(MINIOBJS) -o $(MINIDIR)/kernel.elf
+	$(OBJCOPY) -O binary $(MINIDIR)/kernel.elf $@
 	@echo "BOS Kernel: $$(stat -c %s $@) bytes (el BOS completo: $$(stat -c %s kernel.bin 2>/dev/null || echo ?))"
 $(MINIDIR)/boot.img: boot.bin stage2.bin $(MINIDIR)/kernel.bin $(SYSDIR)/BN.APP tools/mksys.py
 	dd if=/dev/zero of=$@ bs=512 count=2880 status=none
@@ -694,6 +750,7 @@ pc-basic32.img: $(SRC32)
 	rm -rf build32 && mkdir build32
 	tar cf - --exclude='*.o' --exclude='*.elf' --exclude='*.bin' --exclude='*.APP' --exclude='*.SYS' --exclude='*.img' \
 	    --exclude='./build32' --exclude='./pc-basic' --exclude='./tools/linux' --exclude='./tools/net' --exclude='./tools/doom' --exclude='./DOOM.BIN' . | tar xf - -C build32
+	@echo "  MAKE    build32 (32 bits)"
 	$(MAKE) -C build32 ARCH=32 pc-basic.img
 	cp build32/pc-basic.img pc-basic32.img
 	@echo "Imagen lista: pc-basic32.img  (QEMU: qemu-system-i386 -drive format=raw,file=pc-basic32.img,if=floppy; web: v86)"

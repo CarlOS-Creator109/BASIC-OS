@@ -1,6 +1,6 @@
 /* calc.c - calculadora en ventana (modulo /SYS/CALC.APP): enteros de 32 bits, + - * / con raton o teclado.
- * Las teclas se ajustan al tamano de la ventana. */
-#include "ui.h"
+ * Hecha con WTK: la pantalla es un lienzo y las teclas son botones que se reparten al cambiar el tamano (wt_move). */
+#include "sys/wtk.h"
 #include "mod_head.h"
 
 static const char *const keys[5][4] = {
@@ -13,50 +13,24 @@ static const char *const keys[5][4] = {
 
 static long acc, cur;
 static int op, fresh = 1, error;
-static int down_r = -1, down_c = -1;
-static int W, H;
+static int bid[5][4];                   /* id de WTK de cada tecla (-1 = no hay: la segunda mitad del 0) */
+static int disp;
 
 #define DISP_H 40
 #define GAP 4
 
-static void cell_rect(int r, int c, int *x, int *y, int *w, int *h)
+static void draw_disp(struct surf *S, int w, int h)
 {
-    int bw = (W - GAP * 5) / 4, bh = (H - DISP_H - GAP * 7) / 5;
-    *x = GAP + c * (bw + GAP);
-    *y = DISP_H + GAP * 2 + r * (bh + GAP);
-    *w = bw;
-    *h = bh;
-    if (r == 4 && c == 0)
-        *w = bw * 2 + GAP;
-}
-
-static void draw(struct wctx *c)
-{
-    struct surf S = surf_of(c);
     char t[24], *o = t;
-    int r, cc;
     long v = cur;
-    W = c->w;
-    H = c->h;
-    s_rect(&S, 0, 0, W, H, C_LGREY);
-    s_rect(&S, GAP, GAP, W - GAP * 2, DISP_H - GAP, C_BLACK);
+    s_rect(S, 0, 0, w, h, C_BLACK);
     if (error) {
         scopy(t, "ERROR", 8);
     } else {
         if (v < 0) { *o++ = '-'; v = -v; }
         utoa(o, (unsigned)v);
     }
-    s_text(&S, W - GAP - 8 - slen(t) * 8, GAP + (DISP_H - GAP - 16) / 2, t, C_LGREEN, C_BLACK);
-    for (r = 0; r < 5; r++)
-        for (cc = 0; cc < 4; cc++) {
-            int x, y, w, h;
-            if (r == 4 && cc == 1)
-                continue;
-            cell_rect(r, cc, &x, &y, &w, &h);
-            s_button(&S, x, y, w, h, keys[r][cc], cc == 3 ? C_ORANGE : (r == 0 ? C_LRED : C_WHITE), C_BLACK,
-                     r == down_r && cc == down_c);
-        }
-    c->damage(c, 0, 0, W, H);
+    s_text(S, w - 8 - slen(t) * 8, (h - 16) / 2, t, C_LGREEN, C_BLACK);
 }
 
 static void apply(void)
@@ -99,59 +73,69 @@ static void press(const char *k)
         op = 0;
         fresh = 1;
     }
+    wt_redraw();
 }
 
-static void start(struct wctx *c) { draw(c); }
-static void resize(struct wctx *c) { draw(c); }
+static void on_button(int id)
+{
+    int r, c;
+    for (r = 0; r < 5; r++)
+        for (c = 0; c < 4; c++)
+            if (bid[r][c] == id) { press(keys[r][c]); return; }
+}
 
-static void key(struct wctx *c, int k)
+/* reparte la pantalla y las teclas en lo que mida la ventana */
+static void place(int W, int H)
+{
+    int bw = (W - GAP * 5) / 4, bh = (H - DISP_H - GAP * 7) / 5, r, c;
+    if (bw < 16) bw = 16;
+    if (bh < 14) bh = 14;
+    wt_move(disp, GAP, GAP, W - GAP * 2, DISP_H - GAP);
+    for (r = 0; r < 5; r++)
+        for (c = 0; c < 4; c++)
+            if (bid[r][c] >= 0)
+                wt_move(bid[r][c], GAP + c * (bw + GAP), DISP_H + GAP * 2 + r * (bh + GAP),
+                        (r == 4 && c == 0) ? bw * 2 + GAP : bw, bh);
+}
+
+static int on_key(int k)
 {
     static char kb[2];
     kb[1] = 0;
     if ((k >= '0' && k <= '9') || k == '+' || k == '-' || k == '*' || k == '/' || k == '=' || k == '%') {
         kb[0] = (char)k;
         press(kb);
-    } else if (k == '\n') {
+    } else if (k == '\n' || k == '\r') {
         press("=");
     } else if (k == 'c' || k == 'C') {
         press("C");
     } else if (k == '\b') {
         cur /= 10;
+        wt_redraw();
     } else {
-        return;
+        return 0;                       /* Tab, Espacio... para WTK */
     }
-    draw(c);
+    return 1;
 }
 
-static void mouse(struct wctx *c, int x, int y, int btn, int prev)
+static void build(void)
 {
-    int r, cc, hr = -1, hc = -1;
+    int r, c;
+    wt_background(C_LGREY);
+    disp = wt_canvas(GAP, GAP, 100, DISP_H - GAP, draw_disp, 0);
     for (r = 0; r < 5; r++)
-        for (cc = 0; cc < 4; cc++) {
-            int bx, by, bw, bh;
-            if (r == 4 && cc == 1)
-                continue;
-            cell_rect(r, cc, &bx, &by, &bw, &bh);
-            if (inside(x, y, bx, by, bw, bh)) { hr = r; hc = cc; }
+        for (c = 0; c < 4; c++) {
+            if (r == 4 && c == 1) { bid[r][c] = -1; continue; }
+            bid[r][c] = wt_button(0, 0, 10, 10, keys[r][c], on_button);
+            wt_color(bid[r][c], C_BLACK, c == 3 ? C_ORANGE : (r == 0 ? C_LRED : C_WHITE));
         }
-    if ((btn & 1) && !(prev & 1)) {
-        down_r = hr; down_c = hc;
-        draw(c);
-    } else if (!(btn & 1) && (prev & 1)) {
-        if (hr >= 0 && hr == down_r && hc == down_c)
-            press(keys[hr][hc]);
-        down_r = down_c = -1;
-        draw(c);
-    }
+    place(wt_width(), wt_height());
+    wt_on_key(on_key);
+    wt_on_resize(place);
 }
-
-static const struct wapp app = {
-    "CALCULADORA", 232, 300, 168, 220, 1, start, 0, key, mouse, resize, 0
-};
 
 int mod_main(const struct kapi *api)
 {
     K = api;
-    K->wm_publish(&app);
-    return MOD_WINAPP;
+    return wt_window("CALCULADORA", 232, 300, 1, build);
 }

@@ -1,0 +1,11 @@
+#!/bin/sh
+# kq ETIQUETA programa args... - salida corta al estilo del kernel Linux (Kbuild):
+#   CC      kernel.o
+# Imprime la etiqueta y el archivo que sale (lo de despues de -o; en OBJCOPY, el ultimo argumento) y corre el
+# programa tal cual. Si no hay archivo de salida (gcc -print-file-name...) no imprime nada. "make V=1" no lo usa.
+l=$1; shift
+out=; prev=
+for a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done
+[ -z "$out" ] && [ "$l" = OBJCOPY ] && for a in "$@"; do out=$a; done
+[ -n "$out" ] && printf '  %-8s%s\n' "$l" "$out"
+exec "$@"

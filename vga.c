@@ -100,6 +100,8 @@ static int scale = 1;                    /* tamano de pixel logico (2 en pantall
 static int gdirty;                       /* hay pixeles de PLOT/LINE sobre las celdas */
 static volatile u8 *fb;
 static u32 pal[256];        /* 0-15 C64, 16-254 tema, 255 transparente */
+static u32 upal[256];       /* v20: 67-254 que puso pal_set */
+static u8 upal_on[256];
 static u8 rs, rp, gs, gp, bs, bp;
 
 /* Una consola = cuadricula de texto + color + cursor. La 0 es la del kernel; las 1 y 2 son las
@@ -219,7 +221,25 @@ static void pal_tema(void)
     pal[65] = rgb(t->txt2[0],  t->txt2[1],  t->txt2[2]);
     pal[66] = rgb(t->papel[0], t->papel[1], t->papel[2]);
     for (i = 67; i < 255; i++)
-        pal[i] = pal[26];                 /* resto: la cara del chrome */
+        pal[i] = upal_on[i] ? upal[i] : pal[26];  /* resto: la cara del chrome, o lo que puso pal_set (v20) */
+}
+
+/* kapi v20: colores 67-254 (el escritorio pone ahi su cubo de color). Sobreviven a los cambios de tema. */
+int vga_pal_set(int first, int n, const unsigned *rgbv)
+{
+    int i, k = 0;
+    for (i = 0; i < n; i++) {
+        int c = first + i;
+        if (c < 67 || c > 254)
+            continue;
+        upal[c] = rgb((u8)(rgbv[i] >> 16), (u8)(rgbv[i] >> 8), (u8)rgbv[i]);
+        upal_on[c] = 1;
+        pal[c] = upal[c];
+        k++;
+    }
+    if (k && gui)
+        fb_repal();
+    return k;
 }
 
 int  vga_temas(void) { return NTEMAS; }
