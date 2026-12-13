@@ -313,6 +313,18 @@ static void nic_stop(void)                           /* que la tarjeta deje de e
     st->magic = 0;
 }
 
+/* Soltar el banco de la tarjeta: ANTES hay que pararla. Si no, el e1000 sigue escribiendo por DMA (descriptores y
+ * paquetes que llegan) en un banco que el kernel ya le dio a otro: PKG bajaba NETSURF.PKG por BNM, soltaba el banco con
+ * la tarjeta andando, binload se lo daba a NetSurf y los descriptores le pisaban el codigo (EXCEPCION 6/14 al abrirlo).
+ * Con 32 descriptores solo caian 512 bytes y casi no se notaba; con 256 son los primeros 4 KB. */
+static void net_free(void)
+{
+    if (!net_bank) return;
+    nic_stop();
+    K->ram(RAM_FREE, net_bank, 0, 0);
+    net_bank = 0;
+}
+
 static void nic_send(const u8 *data, u32 len)
 {
     struct txd *d = &txr[tx_tail];
@@ -1244,7 +1256,7 @@ static int bnm_stash(const char *label, const char *url)
                 pr("[BNM: "); prd(blen); pr(" bytes por BN]\n");
             } else { pr("BNM: BN no pudo con esta peticion (codigo "); prd((u32)status); pr("); paso a iPXE ...\n"); }
         } else pr("BNM: BN sin servicio (sin DHCP); paso a iPXE ...\n");
-        K->ram(RAM_FREE, net_bank, 0, 0);
+        net_free();
     } else pr("BNM: sin tarjeta para BN; paso a iPXE ...\n");
     if (ok) return 0;
     if (ipxe_run(label, url, 0) == 0) { pr("[BNM: servido por iPXE (reserva)]\n"); return 0; }
@@ -1289,7 +1301,7 @@ static int bnm_post(const char *url)
                 pr("[BNM: subido por BN, respuesta de "); prd(rl); pr(" bytes]\n");
             } else { pr("BNM: BN no pudo subir (codigo "); prd((u32)status); pr("); paso a iPXE ...\n"); }
         } else pr("BNM: BN sin servicio (sin DHCP); paso a iPXE ...\n");
-        K->ram(RAM_FREE, net_bank, 0, 0);
+        net_free();
     } else pr("BNM: sin tarjeta para BN; paso a iPXE ...\n");
     if (ok) return 0;
     m->spare = blen;                                  /* iPXE lo necesita intacto */
@@ -1425,10 +1437,10 @@ static int bnm(const char *cmd)
         pr("  BN: tarjeta e1000, MAC IMBOS "); prmac(mac); pr("\n");
         if (do_dhcp() == 0) {
             pr("  DHCP: "); prip(my_ip); pr("\n");
-            if (do_get(url) == 0) { K->ram(RAM_FREE, net_bank, 0, 0); pr("[BNM: servido por BN]\n"); return 0; }
+            if (do_get(url) == 0) { net_free(); pr("[BNM: servido por BN]\n"); return 0; }
             pr("BNM: BN no pudo con esta petición; paso a iPXE (reserva) ...\n");
         } else pr("BNM: BN sin servicio (sin DHCP / sin enlace); paso a iPXE (reserva) ...\n");
-        K->ram(RAM_FREE, net_bank, 0, 0);
+        net_free();
     } else pr("BNM: no hay tarjeta e1000 para BN; paso a iPXE (reserva) ...\n");
 
     if (ipxe_run("list", url, 1) == 0) { pr("[BNM: servido por iPXE (reserva)]\n"); return 0; }
@@ -1474,7 +1486,7 @@ int mod_main(const struct kapi *k)
     pr("\n  MAC IMBOS: "); prmac(mac); pr("  (soy BOS)\n");
     if (ieq(a, "mac")) return 0;
 
-    if (do_dhcp()) { K->ram(RAM_FREE, net_bank, 0, 0); return 1; }
+    if (do_dhcp()) { net_free(); return 1; }
     pr("DHCP:\n"); show_cfg();
 
     if (istarts(a, "ping")) {
@@ -1492,6 +1504,6 @@ int mod_main(const struct kapi *k)
         else do_get(u);
     }
 
-    K->ram(RAM_FREE, net_bank, 0, 0);
+    net_free();
     return 0;
 }

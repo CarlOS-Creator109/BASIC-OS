@@ -188,7 +188,7 @@ static struct wapp app = { "NETSURF", 480, 300, 160, 110, 1, w_start, w_frame, w
 int bos_cache_size(void)
 {
     unsigned long libre = 0, mb;
-    if (K && K->ver >= 7 && K->ram) libre = (unsigned long)K->ram(RAM_INFO, 1, 0, 0) * (unsigned long)K->ram(RAM_INFO, 2, 0, 0);
+    if (K && K->ver >= 7 && K->ram) libre = (unsigned long)K->ram(RAM_INFO, 0, 1, 0) * (unsigned long)K->ram(RAM_INFO, 0, 2, 0);   /* n=1 bancos libres, n=2 tamano */
     mb = (libre >> 20) / 8;
     if (mb < 12) mb = 12;
     if (mb > 96) mb = 96;

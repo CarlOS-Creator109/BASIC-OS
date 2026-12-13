@@ -1765,7 +1765,7 @@ struct tm *localtime_r(const time_t *t, struct tm *out) { *out = *localtime(t); 
 /* setjmp/longjmp (setjmp.h): jmp_buf = rbx, rbp, r12, r13, r14, r15, rsp de despues de volver, direccion de vuelta.
  * longjmp(b, 0) devuelve 1, como pide C. */
 __asm__(
-    ".text\n"
+    ".pushsection .text\n"
     ".globl setjmp\n.globl _setjmp\n.type setjmp,@function\n.type _setjmp,@function\n"
     "setjmp:\n_setjmp:\n"
     "    movq %rbx, 0(%rdi)\n    movq %rbp, 8(%rdi)\n    movq %r12, 16(%rdi)\n    movq %r13, 24(%rdi)\n"
@@ -1779,4 +1779,5 @@ __asm__(
     "    movq 0(%rdi), %rbx\n    movq 8(%rdi), %rbp\n    movq 16(%rdi), %r12\n    movq 24(%rdi), %r13\n"
     "    movq 32(%rdi), %r14\n    movq 40(%rdi), %r15\n    movq 48(%rdi), %rsp\n"
     "    jmpq *56(%rdi)\n"
+    ".popsection\n"
 );

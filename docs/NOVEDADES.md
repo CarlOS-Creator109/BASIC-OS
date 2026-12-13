@@ -8,6 +8,10 @@
     tiraban paquetes y el servidor esperaba para reenviar: ~70 KB/s en red local. Ahora 40 imágenes de 100 KB bajan en
     ~1 s en vez de ~55 s.
   - BN en modo raw guarda en el banco de la tarjeta el DNS (5 min) y ROOTS.DER, que antes se repetían por cada imagen.
+* **BN apaga la tarjeta antes de soltar su banco** (`net_free`). En BNM (lo que usa PKG) y en la consola soltaba el
+  banco con el e1000 andando, y la tarjeta seguía escribiendo por DMA en memoria que ya era de otro: NetSurf abierto
+  por PKG se caía (EXCEPCION 6/14 al principio de su código) o el paquete salía "dañado". Venía de antes; con el anillo
+  de 256 descriptores pasó a pisar 4 KB y se volvió constante.
 * **libc**: `setjmp.h` (`setjmp`/`longjmp` en ensamblador, más `sigsetjmp`), `gmtime_r`, `localtime_r`, y en libm
   `difftime` y `cbrt`. Duktape (el JavaScript de NetSurf) los necesita: sin ellos NetSurf no compilaba desde cero.
 
