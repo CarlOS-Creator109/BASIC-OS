@@ -1,5 +1,16 @@
 # Memoria sin encimarse: todo reubicable y candado del kernel (0654, para la Pre-Release 2)
 
+* **NetSurf ya no se congela con páginas llenas de imágenes** (la portada de Invidious, 40 miniaturas):
+  - La caché de imágenes decodificadas era de 3 MB (1/4 de los 12 MB de serie de `memory_cache_size`): cabían unas
+    4 miniaturas y las demás se volvían a decodificar en cada repintado. Ahora `memory_cache_size` es 1/8 de la RAM
+    libre, entre 12 y 96 MB (`bos_cache_size` en `bos_main.c`, parche 05).
+  - BN: el anillo de recepción del e1000 pasa de 32 a 256 paquetes. Con 32, la ventana TCP de 64 KB no cabía, se
+    tiraban paquetes y el servidor esperaba para reenviar: ~70 KB/s en red local. Ahora 40 imágenes de 100 KB bajan en
+    ~1 s en vez de ~55 s.
+  - BN en modo raw guarda en el banco de la tarjeta el DNS (5 min) y ROOTS.DER, que antes se repetían por cada imagen.
+* **libc**: `setjmp.h` (`setjmp`/`longjmp` en ensamblador, más `sigsetjmp`), `gmtime_r`, `localtime_r`, y en libm
+  `difftime` y `cbrt`. Duktape (el JavaScript de NetSurf) los necesita: sin ellos NetSurf no compilaba desde cero.
+
 * **IRB y RUBY en la terminal del escritorio**: RUNBIN acepta .BIN reubicables con el escritorio abierto (los de
   antes siguen solo en la consola). **ESC corta** un programa Ruby colgado (`loop {}`): lanza `Interrupt`, IRB lo
   muestra y sigue (mruby con `MRB_USE_DEBUG_HOOK`).

@@ -32,6 +32,7 @@ long   lround(double x); long lroundf(float x);
 double sqrt(double x);   float sqrtf(float x);
 double fmod(double x, double y); float fmodf(float x, float y);
 double pow(double x, double y);  float powf(float x, float y);
+double cbrt(double x);   float cbrtf(float x);
 double exp(double x);    float expf(float x);
 double log(double x);    float logf(float x);
 double log10(double x);  double log2(double x);

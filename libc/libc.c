@@ -1757,3 +1757,26 @@ int libc_start(const struct kapi *k, int (*main_fn)(int, char **))
     libc_fini();
     return r;
 }
+
+/* versiones reentrantes: no hay zonas horarias, local = UTC */
+struct tm *gmtime_r(const time_t *t, struct tm *out) { *out = *gmtime(t); return out; }
+struct tm *localtime_r(const time_t *t, struct tm *out) { *out = *localtime(t); return out; }
+
+/* setjmp/longjmp (setjmp.h): jmp_buf = rbx, rbp, r12, r13, r14, r15, rsp de despues de volver, direccion de vuelta.
+ * longjmp(b, 0) devuelve 1, como pide C. */
+__asm__(
+    ".text\n"
+    ".globl setjmp\n.globl _setjmp\n.type setjmp,@function\n.type _setjmp,@function\n"
+    "setjmp:\n_setjmp:\n"
+    "    movq %rbx, 0(%rdi)\n    movq %rbp, 8(%rdi)\n    movq %r12, 16(%rdi)\n    movq %r13, 24(%rdi)\n"
+    "    movq %r14, 32(%rdi)\n    movq %r15, 40(%rdi)\n"
+    "    leaq 8(%rsp), %rdx\n    movq %rdx, 48(%rdi)\n"
+    "    movq (%rsp), %rdx\n    movq %rdx, 56(%rdi)\n"
+    "    xorl %eax, %eax\n    ret\n"
+    ".globl longjmp\n.globl _longjmp\n.type longjmp,@function\n.type _longjmp,@function\n"
+    "longjmp:\n_longjmp:\n"
+    "    movl %esi, %eax\n    testl %eax, %eax\n    jnz 1f\n    incl %eax\n1:\n"
+    "    movq 0(%rdi), %rbx\n    movq 8(%rdi), %rbp\n    movq 16(%rdi), %r12\n    movq 24(%rdi), %r13\n"
+    "    movq 32(%rdi), %r14\n    movq 40(%rdi), %r15\n    movq 48(%rdi), %rsp\n"
+    "    jmpq *56(%rdi)\n"
+);

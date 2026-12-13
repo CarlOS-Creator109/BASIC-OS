@@ -1,6 +1,7 @@
 /* libm.c - math.h de la libc de BASIC-OS. Se compila CON SSE (ver Makefile). Precision de double razonable para
  * layout y graficos; no pretende ser una libm certificada. */
 #include <math.h>
+#include <time.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include <errno.h>
@@ -294,3 +295,15 @@ int libc_fmt_double(char *out, size_t cap, va_list ap, int conv, int prec, int p
     out[n] = 0;
     return n;
 }
+
+/* raiz cubica: pow no acepta base negativa, asi que se saca el signo; un paso de Newton afina el ultimo bit */
+double cbrt(double x)
+{
+    double r, a = x < 0 ? -x : x;
+    if (a == 0 || a != a || a > 1.7e308) return x;
+    r = pow(a, 1.0 / 3.0);
+    r = r - (r * r * r - a) / (3.0 * r * r);
+    return x < 0 ? -r : r;
+}
+float cbrtf(float x) { return (float)cbrt(x); }
+double difftime(time_t a, time_t b) { return (double)(a - b); }

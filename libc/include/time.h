@@ -16,6 +16,9 @@ clock_t clock(void);
 struct tm *gmtime(const time_t *t);
 struct tm *localtime(const time_t *t);
 time_t  mktime(struct tm *tm);
+struct tm *gmtime_r(const time_t *t, struct tm *out);
+struct tm *localtime_r(const time_t *t, struct tm *out);
+double  difftime(time_t a, time_t b);     /* en libm.o (usa double) */
 size_t  strftime(char *s, size_t max, const char *fmt, const struct tm *t);
 char   *asctime(const struct tm *t);
 char   *ctime(const time_t *t);

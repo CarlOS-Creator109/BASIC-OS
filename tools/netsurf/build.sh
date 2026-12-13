@@ -140,8 +140,8 @@ prueba nsdump "$W/dump_src.c"
 prueba nscss "$NS/libcss/examples/example1.c"
 cp "$NS/libdom/examples/files/test.html" store/TEST.HTM
 T=$(stat -c %s store/NETSURF.BIN)
-echo "   NETSURF.BIN: $T bytes (limite de PKG: 2097152)"
-[ "$T" -le 2097152 ] || echo "   OJO: no cabe en un paquete de PKG"
+echo "   NETSURF.BIN: $T bytes"
+[ "$T" -le 2097152 ] || echo "   pasa de 2 MB: a la tienda va comprimido como store/NETSURF.PKG (make pkgs)"
 echo "== listo. Para meterlo en la imagen (con icono en el escritorio):"
 echo "   tools/mkbfs mkdir super-basicos.img /APPS; tools/mkbfs meter super-basicos.img store/NETSURF.BIN /APPS/NETSURF.BIN"
 echo "   o en consola:  RUNBIN \"HD0.1:/APPS/NETSURF.BIN\"      (F10 o Ctrl+Q para salir)"

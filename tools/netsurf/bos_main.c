@@ -183,6 +183,18 @@ static void w_stop(struct wctx *c)
 
 static struct wapp app = { "NETSURF", 480, 300, 160, 110, 1, w_start, w_frame, w_key, w_mouse, w_resize, w_stop };
 
+/* memory_cache_size para gui.c (parche 05): 1/8 de la RAM libre, entre 12 y 96 MB. NetSurf guarda 1/4 para imagenes
+ * ya decodificadas; con 4 GB salen 24 MB, ~35 miniaturas de 480x360 o ~100 de 320x180 sin volver a decodificar. */
+int bos_cache_size(void)
+{
+    unsigned long libre = 0, mb;
+    if (K && K->ver >= 7 && K->ram) libre = (unsigned long)K->ram(RAM_INFO, 1, 0, 0) * (unsigned long)K->ram(RAM_INFO, 2, 0, 0);
+    mb = (libre >> 20) / 8;
+    if (mb < 12) mb = 12;
+    if (mb > 96) mb = 96;
+    return (int)(mb << 20);
+}
+
 int mod_main(const struct kapi *k)
 {
     K = k;

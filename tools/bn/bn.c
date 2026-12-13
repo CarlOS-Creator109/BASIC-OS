@@ -112,7 +112,11 @@ static u32 rd32(const u8 *p) { return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 |
 #define REG_RAL0   0x5400
 #define REG_RAH0   0x5404
 
-#define NRX 32
+/* 256 descriptores (la tabla de 0x1000 da justo para 256). Con 32, la ventana de 64240 bytes que anunciamos son ~44
+ * segmentos: mientras BN cedia la CPU (NetSurf en su ventana) el servidor mandaba la ventana entera, el anillo se llenaba
+ * a los 32, el resto se tiraba y lo que seguia llegaba fuera de orden. El servidor esperaba su RTO (200 ms o mas) cada
+ * vez: ~70 KB/s aun en red local. Con 256 caben ~370 KB, mas que cualquier ventana. */
+#define NRX 256
 #define NTX 8
 #define RXBUF 2048
 
@@ -234,6 +238,26 @@ static int nic_init(void)
 /* ---- tarjeta persistente (modo raw): el estado vive en el banco, en NICST ---- */
 #define NICST_OFF   0x100000u
 #define NICST_MAGIC 0x54534E42u                      /* 'BNST' */
+
+/* Cache entre llamadas en modo raw (NetSurf): el banco de la tarjeta sobrevive de una peticion a la siguiente, asi que
+ * guardamos ahi lo que antes se repetia por CADA imagen de una pagina: la consulta DNS (un viaje de ida y vuelta mas) y
+ * ROOTS.DER (129 KB leidos del disco en codigo del kernel, que no se interrumpe: el escritorio se paraba mientras).
+ * Solo se usa con un banco que viene de la llamada anterior; con uno nuevo se borra. Sin raw (consola) no hay cache. */
+#define BNC_OFF    0x101000u
+#define BNC_ROOTS  0x110000u                         /* hasta 256 KB: termina en 0x150000, antes de httpbuf (0x200000) */
+#define BNC_MAGIC  0x48434E42u                       /* 'BNCH' */
+#define BNC_NDNS   32
+#define BNC_DNSTTL 300000u                           /* 5 minutos */
+struct bncache {
+    u32 magic, rootlen, rootn, roottrunc, dnext;
+    struct { char host[60]; u32 ip, t; } dns[BNC_NDNS];
+};
+static struct bncache *bc;                           /* 0 = sin cache (consola, o banco nuevo aun sin preparar) */
+static void bc_use(int nuevo)
+{
+    bc = (struct bncache *)(unsigned long)(net_bank + BNC_OFF);
+    if (nuevo || bc->magic != BNC_MAGIC) { memset(bc, 0, sizeof *bc); bc->magic = BNC_MAGIC; }
+}
 struct nicst { u32 magic, rx_tail, tx_tail, spare; u8 mac[6], real_mac[6]; };
 
 static int nic_find(void)
@@ -836,11 +860,17 @@ static tls_conn tlsc;
  * meten solas). rootn = cuantas raices enteras hay: si el archivo no cupo en rootbuf, la ultima queda a
  * medias y no se cuenta, asi no se descarta una cadena buena por un cert cortado. */
 static u8 rootbuf[262144]; static int rootlen, rootn, roottrunc;
+static const u8 *rootp = rootbuf;                    /* rootbuf, o la copia de la cache */
 static void load_roots(void)
 {
     static const char *const where[] = { "HD0.1:/ROOTS.DER", "HD1.1:/ROOTS.DER", "HD2.1:/ROOTS.DER", "HD3.1:/ROOTS.DER", "USB0.1:/ROOTS.DER", "HD0:/ROOTS.DER", 0 };
     unsigned total; int i, n;
-    rootlen = 0; rootn = 0; roottrunc = 0;
+    rootlen = 0; rootn = 0; roottrunc = 0; rootp = rootbuf;
+    if (bc && bc->rootlen) {                         /* ya leido en una peticion anterior */
+        rootp = (const u8 *)(unsigned long)(net_bank + BNC_ROOTS);
+        rootlen = (int)bc->rootlen; rootn = (int)bc->rootn; roottrunc = (int)bc->roottrunc;
+        return;
+    }
     for (i = 0; where[i]; i++) {
         total = 0;
         n = K->read(where[i], (char *)rootbuf, (int)sizeof rootbuf, &total);
@@ -857,6 +887,10 @@ static void load_roots(void)
             rootn++; p += used; left -= used;
         }
         rootlen = (int)(p - rootbuf);        /* no le pases a TLS una cola cortada */
+    }
+    if (bc && rootlen) {
+        memcpy((void *)(unsigned long)(net_bank + BNC_ROOTS), rootbuf, (unsigned long)rootlen);
+        bc->rootlen = (u32)rootlen; bc->rootn = (u32)rootn; bc->roottrunc = (u32)roottrunc;
     }
 }
 
@@ -892,8 +926,22 @@ static u32 host_ip(const char *host)
 {
     u32 ip = parse_ip(host);
     if (ip) return ip;
+    if (bc) {
+        int i, k;
+        for (i = 0; i < BNC_NDNS; i++) {
+            if (!bc->dns[i].ip || K->ms() - bc->dns[i].t > BNC_DNSTTL) continue;
+            for (k = 0; host[k] && host[k] == bc->dns[i].host[k]; k++) { }
+            if (!host[k] && !bc->dns[i].host[k]) return bc->dns[i].ip;
+        }
+    }
     pr("DNS "); pr(host); pr(" -> ");
     ip = dns_resolve(host);
+    if (ip && bc) {
+        int i = (int)(bc->dnext++ % BNC_NDNS), k;
+        for (k = 0; host[k] && k < 59; k++) bc->dns[i].host[k] = host[k];
+        if (host[k]) bc->dns[i].ip = 0;              /* nombre demasiado largo: no se guarda */
+        else { bc->dns[i].host[k] = 0; bc->dns[i].ip = ip; bc->dns[i].t = K->ms(); }
+    }
     if (ip) { prip(ip); pr("\n"); } else pr("(no resolvio)\n");
     return ip;
 }
@@ -957,7 +1005,7 @@ static int http_req1(const char *method, const char *url, const u8 *body, int bl
         int hr;
         tlsc.log = pr;
         load_roots();
-        if (rootlen) tls_trust(&tlsc, rootbuf, rootlen);
+        if (rootlen) tls_trust(&tlsc, rootp, rootlen);
         tls_seed(K->seed() ^ (K->ms() << 11) ^ ((u32)mac[5] << 3) ^ (u32)mac[4]);
         {   unsigned t_hs = K->ms();
             hr = tls_connect(&tlsc, 0, io_send, io_recv, host);
@@ -1316,7 +1364,8 @@ static int bnm_raw(const char *a)
             r->err = BNRAW_NONIC; return 1;
         }
         r->nicbank = net_bank;
-    }
+        bc_use(1);
+    } else bc_use(0);
     r->ms_nic = K->ms() - t0;
     if (r->ip) {
         my_ip = r->ip; my_mask = r->mask; my_gw = r->gw; my_dns = r->dns;

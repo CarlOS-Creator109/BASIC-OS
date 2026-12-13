@@ -1,15 +1,20 @@
---- a/netsurf/frontends/framebuffer/gui.c	2026-12-03 19:08:20.140522887 -0600
-+++ b/netsurf/frontends/framebuffer/gui.c	2026-12-03 19:12:56.382599915 -0600
-@@ -557,6 +557,8 @@
+--- a/netsurf/frontends/framebuffer/gui.c	2026-12-12 19:22:44.920557077 -0600
++++ b/netsurf/frontends/framebuffer/gui.c	2026-12-12 19:22:44.965822235 -0600
+@@ -557,6 +557,13 @@
  static nserror set_defaults(struct nsoption_s *defaults)
  {
  	/* Set defaults for absent option strings */
 +	/* BASIC-OS: JavaScript (Duktape) encendido */
 +	nsoption_set_bool(enable_javascript, true);
++	/* BASIC-OS: cache mas grande. La de imagenes es 1/4 de memory_cache_size; con los 12 MB de serie eran 3 MB, unas
++	 * 4 miniaturas de 480x360 ya decodificadas. Con 40 (la portada de Invidious) la cache tiraba y volvia a decodificar
++	 * los JPEG en cada repintado y la ventana se quedaba como hielo. bos_main.c la calcula con la RAM libre. */
++	{ extern int bos_cache_size(void) __attribute__((weak));
++	  nsoption_set_int(memory_cache_size, bos_cache_size ? bos_cache_size() : 64 * 1024 * 1024); }
  	nsoption_setnull_charp(cookie_file, strdup("~/.netsurf/Cookies"));
  	nsoption_setnull_charp(cookie_jar, strdup("~/.netsurf/Cookies"));
  
-@@ -2185,6 +2187,7 @@
+@@ -2185,6 +2192,7 @@
  	nsurl *url;
  	nserror ret;
  	nsfb_t *nsfb;
@@ -17,7 +22,7 @@
  	struct netsurf_table framebuffer_table = {
  		.misc = &framebuffer_misc_table,
  		.window = &framebuffer_window_table,
-@@ -2193,6 +2196,7 @@
+@@ -2193,6 +2201,7 @@
  		.utf8 = framebuffer_utf8_table,
  		.bitmap = framebuffer_bitmap_table,
  		.layout = framebuffer_layout_table,
