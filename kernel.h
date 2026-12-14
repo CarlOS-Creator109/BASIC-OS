@@ -140,7 +140,24 @@ int  vga_capa_put(int r, int c, unsigned g, int fg, int bg);  /* glifo 0 = borra
 void vga_capa_limpia(void);                    /* fuente del logo: 1 on, 0 off, -1 solo preguntar */
 void fb_repal(void);
 int  vga_pal_set(int first, int n, const unsigned *rgbv);   /* kapi v20 */
-int  net_state(int op, unsigned v);                         /* kapi v20 */                        /* el tema cambio: recargar la paleta del compositor */
+int  net_state(int op, unsigned v);                         /* kapi v20 */
+/* smp.c: varios nucleos (kapi v21) */
+int  cpu_self(void);
+int  smp_cpus(void);
+int  smp_mode_now(void);
+void smp_init(int mode);
+void smp_park(void);
+void smp_fix_gs(void);
+int  smp_line(int i, char *o);
+long cpu_api(int op, void (*fn)(void *, int), void *arg, int n);
+void lapic_eoi(void);
+int  bkl_try(void);
+void bkl_enter(void);
+void bkl_leave(void);
+int  bkl_drop(void);
+void bkl_restore(int d);
+int  bkl_get_depth(void);
+void bkl_set_depth(int d);                        /* el tema cambio: recargar la paleta del compositor */
 
 /* temas de color (vga.c) */
 int  vga_temas(void);                       /* cuantos hay */

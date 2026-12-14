@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 20
+#define KAPI_VER 21
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -56,6 +56,15 @@
 struct audio_ipa { unsigned ipa, rate, cola, pico; int gain; char nom[12]; };
 #endif
 #define TASK_COUNT     7
+
+/* K->cpu() (v21): los nucleos del procesador (smp.c) */
+#define CPU_COUNT      0                    /* -> cuantos nucleos trabajan (1 si es uno solo) */
+#define CPU_MODE       1                    /* -> SMP_UNO, SMP_AYUDANTES o SMP_TODO */
+#define CPU_SELF       2                    /* -> numero del nucleo donde corre quien pregunta */
+#define CPU_RUN        3                    /* fn(arg, i) para i = 0..n-1 repartido entre todos; vuelve al acabar */
+#define SMP_UNO        1
+#define SMP_AYUDANTES  2
+#define SMP_TODO       3
 
 /* v9: K->fsop: escribir en discos BFS (el sistema de archivos de BASIC-OS). spec = "HD0.1:/CARPETA/ARCHIVO".
  * v10: tambien FAT16 y FAT32 (con nombres largos); EXT4, CD y FAT12 son de solo lectura.
@@ -269,6 +278,9 @@ struct kapi {
     /* v20: estado de la red para el escritorio. op 0 -> bit 1 = hay tarjeta, bit 2 = ya hay IP (DHCP);
      * op 1 = BN avisa su IP (v = IP en orden de red, 0 = sin red). */
     int (*net_state)(int op, unsigned v);
+    /* v21: varios nucleos. CPU_RUN reparte fn(arg, i), i = 0..n-1, entre todos los nucleos (tambien el que llama) y
+     * vuelve cuando se acabaron todos. fn SOLO calcula: no debe llamar a K ni esperar nada. Ver KAPI.md. */
+    long (*cpu)(int op, void (*fn)(void *, int), void *arg, int n);
 };
 
 /* teclas crudas de una ventana (ver wm_keys) */

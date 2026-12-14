@@ -41,11 +41,15 @@ int main(int argc, char **argv)
     fk.ver = 20; fk.pal_set = fake_pal_set; K = &fk;
     desk = calloc(SW, SH);
     cl_x0 = 0; cl_y0 = 0; cl_x1 = SW; cl_y1 = SH;
-    pal_init(); fx_init();
+    pal_init(); fx_builtin.init();
     memset(desk, 0, SW * SH);
-    if (mode == 7) fx_bcube_draw(t, 0);
-    if (mode == 8) fx_sea_draw(t);
-    if (mode == 9) fx_comp_draw(t, ms);
+    /* la misma interfaz que usa el escritorio: un frame y luego franjas (aqui 4, una tras otra) */
+    if (mode >= 7 && mode <= 9) {
+        int m = mode - 7, b;
+        fx_builtin.frame(m, t, ms, 0);
+        for (b = 0; b < 4; b++)
+            fx_builtin.band(m, 0, SH * b / 4, SW, SH * (b + 1) / 4);
+    }
     FILE *o = fopen("/tmp/fx.ppm", "wb"); fprintf(o, "P6 %d %d 255\n", SW, SH);
     for (int i = 0; i < SW * SH; i++) { unsigned v = palv[desk[i]]; fputc(v >> 16, o); fputc((v >> 8) & 255, o); fputc(v & 255, o); }
     fclose(o);

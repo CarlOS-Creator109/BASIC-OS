@@ -2206,7 +2206,10 @@ static void enter(struct proc *p)
     wrmsr(0xC0000100, p->fsbase);
     irq_set_rsp0(p->bank + KSTK);
     ksp_top = p->bank + KSTK;
-    user_go(&p->regs, p->cr3);
+    {   int d = bkl_drop();                  /* SMP: ring 3 corre sin el candado del kernel */
+        user_go(&p->regs, p->cr3);
+        smp_fix_gs();                       /* GS de este nucleo (el proceso pudo cambiarlo) */
+        bkl_restore(d); }
     __asm__ volatile("fxsave64 (%0)" : : "r"(p->fx) : "memory");
     cur = 0;
 }

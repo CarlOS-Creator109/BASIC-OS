@@ -363,6 +363,45 @@ computadora del fondo). Así cualquier ventana puede pintar con esos colores mie
 `net_state(0, 0)` dice si hay tarjeta de red y si alguien ya consiguió IP por DHCP (BN lo avisa con
 `net_state(1, ip)`). Lo usa el icono de red de la barra.
 
+## Varios núcleos: `K->cpu` *(v21)*
+
+```c
+long (*cpu)(int op, void (*fn)(void *, int), void *arg, int n);
+K->cpu(CPU_COUNT, 0, 0, 0)      /* cuántos núcleos trabajan (1 si es uno solo o el sistema de 32 bits) */
+K->cpu(CPU_MODE, 0, 0, 0)       /* SMP_UNO, SMP_AYUDANTES o SMP_TODO (ver docs/NUCLEOS.md) */
+K->cpu(CPU_SELF, 0, 0, 0)       /* en qué núcleo corre quien pregunta */
+K->cpu(CPU_RUN, fn, arg, n)     /* fn(arg, i) para i = 0..n-1, repartido entre todos los núcleos */
+```
+
+`CPU_RUN` vuelve cuando se acabaron los `n` pedazos. El núcleo que llama también trabaja, así que con un solo
+núcleo es un `for` normal. Reglas para `fn`:
+
+- **Solo calcula.** No llama a `K->...`, no espera teclas ni duerme: corre en núcleos que no tienen el kernel.
+- Cada `i` escribe en su propia memoria (sus filas, su trozo del arreglo). Lo que lee de todos no cambia mientras dura.
+- Si ya hay otro trabajo repartido en marcha, este corre entero en el núcleo que llamó (no se espera ni se traba).
+
+Ejemplo, pintar por franjas (es lo que hace el escritorio con los fondos, ver `sys/gui_plug.h`):
+
+```c
+struct job { u8 *pix; int w, h, n; };
+static void franja(void *a, int i)
+{
+    struct job *j = a;
+    int y0 = j->h * i / j->n, y1 = j->h * (i + 1) / j->n, x, y;
+    for (y = y0; y < y1; y++)
+        for (x = 0; x < j->w; x++)
+            j->pix[y * j->w + x] = (u8)(x ^ y);
+}
+...
+j.n = K->ver >= 21 ? (int)K->cpu(CPU_COUNT, 0, 0, 0) * 3 : 1;
+if (K->ver >= 21) K->cpu(CPU_RUN, franja, &j, j.n);
+else for (i = 0; i < j.n; i++) franja(&j, i);
+```
+
+En modo SMP, además, las tareas (`K->task(TASK_NEW, ...)`) corren en cualquier núcleo a la vez; cada llamada a
+`K->...` pasa por el candado del kernel, así que un programa no tiene que hacer nada especial. Lo que sí: dos tareas
+tuyas que tocan los mismos datos ahora pueden correr al mismo tiempo de verdad.
+
 ## La mini-libc (`sys/libc.h`)
 
 Una cabecera que te deja escribir programas como en Unix en vez de llamar a `K->algo` a mano:

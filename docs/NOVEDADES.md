@@ -1,5 +1,27 @@
 # Memoria sin encimarse: todo reubicable y candado del kernel (0654, para la Pre-Release 2)
 
+* **Varios núcleos** (`smp.c`, ver docs/NUCLEOS.md): BASIC-OS ya despierta los demás núcleos del procesador.
+  Comando `NUCLEOS` para ver y elegir el modo (se aplica al reiniciar; ESC al arrancar = un solo núcleo):
+  - **AYUDANTES** (de serie): el núcleo 0 es el sistema y los demás hacen cálculos repartidos (`K->cpu CPU_RUN`).
+  - **SMP**: cualquier tarea en cualquier núcleo, con un candado grande del kernel (como Linux 2.0).
+  - **UNO**: como antes.
+* **Fondos animados más rápidos**: B 3D, MAR y COMPUTADORA salen de `FONDOFX.ELF` (en /SYS), compilado con gcc
+  normal (-O2, SSE2) en vez de -Os sin SSE: dibuja ~1.6 veces más rápido. Además se pintan por franjas en todos los
+  núcleos y solo se repinta lo que se mueve (el agua y el barco, la computadora y el piso), no la pantalla entera
+  con iconos y ventanas en cada cuadro. Si falta el ELF (o es el sistema de 32 bits) se usa la copia integrada.
+* La pantalla (`fb.c`) reparte entre los núcleos el paso de 8 a 32 bits cuando hay mucho que repintar.
+* **kapi v21**: `K->cpu` (núcleos, `CPU_RUN`).
+* Arreglo del sonido (`audio.c`): cuando la tarjeta alcanzaba al anillo (arranque lento: KVM con varios nucleos),
+  el indice de escritura saltaba a "posicion + 4096" sin alinear y el siguiente pedazo de 2 KB se escribia mas alla
+  del final del anillo, pisando lo que hubiera detras (la tabla de discos: EXCEPCION 13 en memcpy al leer KEYB, con el
+  sonido del arranque repitiendose). Ahora el indice siempre queda en multiplo de un pedazo.
+* Arreglo (con `-smp 2` o mas y KVM, y en PCs de verdad): la BIOS deja los demas nucleos dormidos en un bucle en
+  0x10000 (SeaBIOS), justo donde se carga el kernel. Si uno despertaba (una SMI) corria pedazos del kernel y escribia
+  en cualquier lado (se vio como EXCEPCION 13 en memcpy al leer el sector de KEYB). Ahora el kernel, lo primero que
+  hace, les manda un INIT: quedan quietos hasta que smp.c los arranca.
+* Arreglo: el bss del kernel de 64 bits ya llegaba a 0x2FE100 (8 KB antes de donde se carga GUI.SYS). `linker.ld`
+  ahora falla al enlazar si el kernel pasa de 0x300000, en vez de que el escritorio lo pise sin avisar.
+
 * **Escritorio nuevo** (GUI.SYS):
   - Botón **INICIO** con la B del sistema: abre un menú con todos los programas (los de la tienda con icono también),
     **FONDO DE PANTALLA**, **ORDENAR ICONOS** y **SALIR DEL ESCRITORIO**. La franja del menú lleva BASIC-OS en

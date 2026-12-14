@@ -222,6 +222,13 @@ int  plat_pci_line(int i, char *o)  { return (int)syscall(409, 0, i, o); }
 int  plat_ram_line(int i, char *o)  { return (int)syscall(409, 1, i, o); }
 int  plat_task_line(int i, char *o) { return (int)syscall(400, i, o); }   /* TAREAS = la tabla de NPA */
 int  npa_line(int i, char *o)       { return (int)syscall(400, i, o); }
+int  plat_nucleos(const char *a)                             /* NUCLEOS: en ring 3 solo se cuenta */
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    (void)a;
+    printf("NUCLEOS QUE VE ESTE PROCESO: %ld (EL MODO SE CAMBIA DESDE EL BASIC DEL KERNEL)\n", n);
+    return 0;
+}
 int  plat_drive_line(int i, char *o){ return (int)syscall(409, 2, i, o); }
 const char *plat_audio_info(void)   { return "AUDIO: POR EL KERNEL (SYSCALL)"; }
 int  plat_mouse(int w)              { return (int)syscall(408, w, 0); }

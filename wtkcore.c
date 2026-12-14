@@ -17,3 +17,5 @@ const struct wtk_api wtk_core = {
     wt_width, wt_height, wt_top, wt_window,
     wt_slider, wt_radio, wt_textview, wt_textsrc, wt_move, wt_list_icons, wt_ctx
 };
+
+const unsigned wtk_core_size = sizeof wtk_core;    /* smp.c: cuantas entradas tiene la tabla (para las puertas del candado) */

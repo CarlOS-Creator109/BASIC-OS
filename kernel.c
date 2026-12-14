@@ -331,7 +331,7 @@ const struct kapi kernel_api = {
     fb_overlay, ram_api, task_api, api_fsop,
     fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again,
     bin_api, fb_cursor_shape, api_wm_keys, api_handoff_prep, &wtk_core, vga_gui_active,
-    vga_pal_set, net_state
+    vga_pal_set, net_state, cpu_api
 };
 
 static int is_gui(const char *n)
@@ -456,7 +456,9 @@ int plat_runbin(const char *spec)
             return MODERR_BUSY;
         if (r == 0) {
             entry = (int (*)(const struct kapi *))(unsigned long)o[2];
-            r = entry(&kernel_api);
+            {   int d = bkl_drop();             /* SMP: el programa corre sin el candado del kernel */
+                r = entry(&kernel_api);
+                bkl_restore(d); }
             bin_api(1, 0, 0, 0, 0, o);          /* sus tareas y sus bancos se van con el */
             return r == MOD_WINAPP ? MODERR_BADHDR : 0;
         }
@@ -542,7 +544,7 @@ static const char keyb_magic[8] = "PCBKEY1";
 
 /* el sector de ajustes guarda: [8] teclado, [9] tamano de letra (0 = automatico, 1..4),
  * [10..11] y [12..13] resolucion de MONITOR (ancho, alto; 0 = la de la BIOS; 1 x 1 = AUTO, lo que pida QEMU) */
-static int cfg_font, cfg_mw, cfg_mh;
+static int cfg_font, cfg_mw, cfg_mh, cfg_cpu;
 
 static int keyb_load(void)
 {
@@ -556,6 +558,7 @@ static int keyb_load(void)
     cfg_font = sec[9] <= 4 ? sec[9] : 0;
     cfg_mw = sec[10] | sec[11] << 8;
     cfg_mh = sec[12] | sec[13] << 8;
+    cfg_cpu = sec[14] <= SMP_TODO ? sec[14] : 0;  /* NUCLEOS (0 = no se eligio: ayudantes) */
     return sec[8] < KB_COUNT ? sec[8] : -1;
 }
 
@@ -571,6 +574,7 @@ static int keyb_save(int l)
     sec[9] = (u8)cfg_font;
     sec[10] = (u8)cfg_mw; sec[11] = (u8)(cfg_mw >> 8);
     sec[12] = (u8)cfg_mh; sec[13] = (u8)(cfg_mh >> 8);
+    sec[14] = (u8)cfg_cpu;
     return plat_disk_write(KEYB_LBA, sec);
 }
 
@@ -692,6 +696,42 @@ static void keyb_boot(void)
         r = kbd_get_layout();
     keyb_apply(r, r != saved);
     vga_puts("(PARA CAMBIARLO DESPUES: KEYB, KEYB ES, KEYB LA O KEYB US)\n\n");
+}
+
+/* comando NUCLEOS de BASIC: sin argumento lista los nucleos; NUCLEOS SMP / AYUDANTES / UNO lo cambia (al reiniciar) */
+int plat_nucleos(const char *arg)
+{
+    static const char *const nm[] = { "", "UNO", "AYUDANTES", "SMP" };
+    char ln[96];
+    int i, m = 0;
+    while (*arg == ' ' || *arg == '"') arg++;
+    if (!*arg) {
+        for (i = 0; smp_line(i, ln); i++) {
+            vga_puts(ln);
+            vga_putc('\n');
+        }
+        if (smp_cpus() < 2)
+            vga_puts("(UN SOLO NUCLEO: EL PROCESADOR NO TIENE MAS, EL MODO ES UNO, O ES EL SISTEMA DE 32 BITS)\n");
+        return 0;
+    }
+    for (i = 1; i <= SMP_TODO; i++) {
+        const char *a = arg, *b = nm[i];
+        while (*b && (*a & ~32) == *b) { a++; b++; }
+        if (!*b && (*a == 0 || *a == ' ' || *a == '"')) m = i;
+    }
+    if (!m && (arg[0] & ~32) == 'T')        /* NUCLEOS TODO = SMP */
+        m = SMP_TODO;
+    if (!m)
+        return -1;
+    cfg_cpu = m;
+    if (keyb_save(kbd_get_layout()))
+        vga_puts("NO SE PUDO GUARDAR EN EL DISCO\n");
+    else {
+        vga_puts("MODO ");
+        vga_puts(nm[m]);
+        vga_puts(m == smp_mode_now() ? " (YA ESTA PUESTO)\n" : ": SE USA AL REINICIAR\n");
+    }
+    return 0;
 }
 
 /* comando KEYB de BASIC: sin argumento abre el menu */
@@ -1016,6 +1056,7 @@ void kmain(void)
     int live;
 
 
+    smp_park();                             /* los demas nucleos, quietos ya (smp.c: la BIOS los dejo en 0x10000) */
     ram_init();
     *(volatile u32 *)0xB2F0000ul = 0;           /* sys/binwin.h: tras un reinicio en caliente la RAM conserva el aviso */
     *(volatile u32 *)0xB2F0004ul = 0;           /* "hay un programa de la tienda con ventana" y ya no se podria abrir otro */
@@ -1050,6 +1091,23 @@ void kmain(void)
     vga_splash_wait(SPLASH_MS);             /* una tecla la salta; el valor esta en kernel.h */
     vga_splash_end();
     keyb_boot();
+    {   /* los demas nucleos (smp.c), en el modo guardado con NUCLEOS. ESC al arrancar = uno solo esta vez (por si
+         * el modo guardado no se lleva con esta maquina y ya no deja llegar a escribir NUCLEOS UNO) */
+        int esc = kbd_esc() || kbd_held(256 + 0x01);
+        if (esc && cfg_cpu != SMP_UNO)
+            vga_puts("ESC: ESTA VEZ CON UN SOLO NUCLEO (NUCLEOS UNO LO DEJA ASI)\n\n");
+        smp_init(esc ? SMP_UNO : cfg_cpu);
+    }
+    if (smp_cpus() > 1) {
+        static const char *const mn[] = { "", "UNO", "AYUDANTES", "SMP" };
+        char b[4];
+        b[0] = (char)('0' + smp_cpus() / 10); b[1] = (char)('0' + smp_cpus() % 10); b[2] = 0;
+        vga_puts("NUCLEOS: ");
+        vga_puts(b[0] == '0' ? b + 1 : b);
+        vga_puts(" EN MODO ");
+        vga_puts(mn[smp_mode_now()]);
+        vga_puts("  (PARA CAMBIARLO: NUCLEOS; ESC AL ARRANCAR = UNO)\n\n");
+    }
 #ifdef BOS_MINI
     { void mini_init_loop(void); mini_init_loop(); }    /* BOS Kernel: init en ring 3 (nobasic.c) */
 #endif

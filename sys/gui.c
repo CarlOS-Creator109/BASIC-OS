@@ -64,6 +64,7 @@ static int mode, mwin, gx, gy, gw0, gh0, rs_part;
 enum { M_NONE, M_MOVE, M_RESIZE, M_CAPTURE, M_ICON };
 enum { P_NONE, P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_RR, P_RB, P_RC };
 
+static int fx_drawn;                    /* el fondo de gui_fx ya se pinto entero una vez */
 static int bgmode = BG_B3D;             /* 0 = liso, 1 = azul... 6 = cubo, 7 = B 3D... 10 = imagen (siempre opacos) */
 static unsigned bg_t, bg_last;
 static unsigned bg_cost;                  /* ms que costo (suavizado) el ultimo cuadro animado completo: fija el ritmo del fondo */
@@ -224,6 +225,7 @@ static unsigned rnd(void)
 }
 
 #include "gui_fx.h"
+#include "gui_plug.h"
 #include "gui_wall.h"
 
 static const u8 ramp[16] = { 6, 14, 3, 13, 7, 1, 7, 8, 10, 2, 4, 6, 14, 3, 13, 5 };
@@ -301,8 +303,7 @@ static void bg_draw(void)
                 d_rect(x, y, 4, 4, ramp[((v + 508) * 16 / 1017) & 15]);
             }
         break;
-    case 3:
-    case BG_B3D: {
+    case 3: {
         int i;
         d_rect(cl_x0, cl_y0, cl_x1 - cl_x0, cl_y1 - cl_y0, C_BLACK);
         for (i = 0; i < NSTAR; i++) {
@@ -311,15 +312,16 @@ static void bg_draw(void)
             int c = stars[i].z < 250 ? C_WHITE : (stars[i].z < 600 ? C_LGREY : C_GREY);
             d_rect(sx, sy, sz, sz, c);
         }
-        if (bgmode == BG_B3D)
-            fx_bcube_draw(t, (my - SH / 2) * 260 / SH);
         break;
     }
+    case BG_B3D:
+        fx_draw(FXM_B3D);
+        break;
     case BG_MAR:
-        fx_sea_draw(t);
+        fx_draw(FXM_MAR);
         break;
     case BG_COMP:
-        fx_comp_draw(t, K->ms());
+        fx_draw(FXM_COMP);
         break;
     case BG_IMG:
         wall_draw();
@@ -523,6 +525,7 @@ static int nipos;
 
 static void launch(const char *name);
 static void compose(int rx, int ry, int rw, int rh);
+static void fx_compose_rect(int x, int y, int w, int h);
 static void launch_bin(const char *spec);
 
 static int seq(const char *a, const char *b)
@@ -950,7 +953,20 @@ static void submenu_fondo(int from)
     int i, y = p->y + 2;
     menu_begin(m, 0);
     m->from = from;
-    menu_add(m, "ANIMADOS Y LISOS", MA_TITLE, 0, -1, -1);
+    {   /* en el titulo: si los animados van con FONDOFX.ELF y en cuantos nucleos */
+        char t[32] = "ANIMADOS Y LISOS";
+        if (fx_from_elf || fx_ncpu > 1) {
+            int k = 0;
+            const char *q = fx_from_elf ? "ANIMADOS (ELF, " : "ANIMADOS (";
+            while (*q) t[k++] = *q++;
+            if (fx_ncpu > 9) t[k++] = (char)('0' + fx_ncpu / 10);
+            t[k++] = (char)('0' + fx_ncpu % 10);
+            q = fx_ncpu > 1 ? " NUCLEOS)" : " NUCLEO)";
+            while (*q) t[k++] = *q++;
+            t[k] = 0;
+        }
+        menu_add(m, t, MA_TITLE, 0, -1, -1);
+    }
     for (i = 0; i < BG_IMG; i++)
         menu_add(m, bgname[i], MA_FONDO, i, -1, bgmode == i);
     wall_scan();
@@ -1034,6 +1050,7 @@ static void menu_escritorio(int px, int py)
 static void bg_set(int mode)
 {
     bgmode = mode;
+    fx_drawn = 0;
     cb_ready = 0;
     desk_dirty(0, 0, SW, SH);
 }
@@ -2276,6 +2293,24 @@ static void service(void)
     } else if (bgmode == BG_IMG) {
         if (wall_tick(now))                          /* GIF animado */
             desk_dirty(0, 0, SW, SH);
+    } else if (bgmode >= BG_B3D && bgmode <= BG_COMP && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {
+        /* fondos de gui_fx.h (o FONDOFX.ELF): se prepara el cuadro y se repinta solo lo que se mueve, cada
+         * rectangulo por su lado (el agua y las gaviotas no se juntan en uno que tape toda la pantalla) */
+        int r[16], n, k;
+        bg_last = now;
+        bg_ticked = 1;
+        bg_t += 3;
+        fxp->frame(bgmode - BG_B3D, bg_t, now, (my - SH / 2) * 260 / SH);
+        n = fxp->dirty(bgmode - BG_B3D, r);
+        if (!fx_drawn) {
+            fx_drawn = 1;
+            desk_dirty(0, 0, SW, SH);
+        } else
+            for (k = 0; k < n && k < 4; k++)
+                if (k == 0)
+                    desk_dirty(r[0], r[1], r[2], r[3]);
+                else
+                    fx_compose_rect(r[k * 4], r[k * 4 + 1], r[k * 4 + 2], r[k * 4 + 3]);
     } else if (bgmode >= 2 && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {   /* ~25 cuadros/s si hay tiempo */
         bg_last = now;
         bg_ticked = 1;
@@ -2315,6 +2350,17 @@ static void service(void)
         nested = 0;
     else
         in_service = 0;
+}
+
+/* un rectangulo extra del fondo: se compone ya (recortado a la pantalla) */
+static void fx_compose_rect(int x, int y, int w, int h)
+{
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SW) w = SW - x;
+    if (y + h > SH) h = SH - y;
+    if (w > 0 && h > 0)
+        compose(x, y, w, h);
 }
 
 static void wm_hook(void)
@@ -2432,7 +2478,7 @@ int mod_main(const struct kapi *api)
     scan_apps();
     pal_init();
     wall_luts();
-    fx_init();
+    fx_setup();
     cfg_load();
     bg_init();
     K->mouse(&mx, &my, &mb);
@@ -2482,5 +2528,6 @@ int mod_main(const struct kapi *api)
         win_close(i);
     }
     wall_free();
+    fx_close();
     return MOD_OK;
 }

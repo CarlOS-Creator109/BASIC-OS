@@ -6,8 +6,10 @@ SECTIONS
     . = 0x10000;
 
     .text : {
+        __text_start = .;
         *(.text)
         *(.text.*)
+        __text_end = .;
     }
 
     .rodata : ALIGN(4) {
@@ -33,6 +35,9 @@ SECTIONS
     .stack (NOLOAD) : ALIGN(16) {
         *(.stack)
     }
+    __kernel_end = .;
+    /* los modulos de /SYS empiezan en 0x300000 (GUI.SYS): el bss y la pila del kernel no pueden llegar ahi */
+    ASSERT(__kernel_end <= 0x300000, "el kernel (bss + pila) pisa la ranura de GUI.SYS en 0x300000")
 
     /DISCARD/ : {
         *(.comment)

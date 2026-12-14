@@ -1880,7 +1880,7 @@ static void st_help(void)
     puts_("SOUND KICK|SNARE,HZ,MS  HIHAT,MS  OFF\n");
     puts_("SOUND DRUMKIT,HZ,KIT(0-3),MS  SNDWAIT\n");
     puts_("CDTOC CDPLAY [N] CDSTOP CDEJECT CDSTAT\n");
-    puts_("IRB  RUBY \"X.RB\"  DESKTOP  YAAI  BASHTERM  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  RUN3 \"X.ELF\"  NPA  LOAD \"\" = PONG\n");
+    puts_("IRB  RUBY \"X.RB\"  DESKTOP  YAAI  BASHTERM  BN  BNM  PKG  FORO  IA  KEYB  LETRA  MONITOR  RAM  TAREAS  NUCLEOS  INSTALL  EDITOR \"X.C\"  PLAY \"X.BVC\"  SAY \"TEXTO\"  EXEC \"X.APP\"  RUN3 \"X.ELF\"  NPA  LOAD \"\" = PONG\n");
     puts_("RED: BN = LA PILA PROPIA  BNM = BN Y, SI NO, IPXE DE RESERVA  NET = CONSOLA DE IPXE (DIAGNOSTICO)\n");
     puts_("SECRETOS: EEGS = LA PANTALLA DE LA B CON TODOS SUS MENSAJES (EEGS LISTA = ESCRITOS)\n");
     puts_("RING 3 = ABRE EL BASIC DE ANILLO 3 EN SU PROPIA CONSOLA.  F1 = ANILLO 0   F2 = ANILLO 3\n");
@@ -2163,6 +2163,15 @@ static void exec_statement(void)
         st_mv_cp(0);
     } else if (kw("CP") || kw("COPY")) {
         st_mv_cp(1);
+    } else if (kw("NUCLEOS") || kw("CPUS")) {
+        char a[16];
+        int n = 0;
+        skip_ws();
+        while (*tp && *tp != ':' && n < 15)
+            a[n++] = *tp++;
+        a[n] = 0;
+        if (plat_nucleos(a) < 0)
+            fail("USE NUCLEOS, NUCLEOS SMP, NUCLEOS AYUDANTES O NUCLEOS UNO");
     } else if (kw("TAREAS") || kw("PS")) {
         char ln[96];
         int i;

@@ -59,7 +59,7 @@ endif
 LDFLAGS := -m $(LDEMU) -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
 OBJS := $(ENTRYO) kernel.o wtkcore.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
-        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o
+        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o smp.o
 
 # todas las versiones; la de video solo si hay un .BVC (make VIDEO=mi.bvc)
 VIDEO ?= VIDEO.BVC
@@ -81,13 +81,16 @@ stage2.bin: stage2.asm
 thunk.bin: thunk.asm
 	$(NASM) -f bin $< -o $@
 
+smpt.bin: smpt.asm
+	$(NASM) -f bin $< -o $@
+
 thunk32.bin: thunk32.asm
 	$(NASM) -f bin $< -o $@
 
 entry32.o: entry32.asm thunk32.bin
 	$(NASM) -f elf32 $< -o $@
 
-entry.o: entry.asm thunk.bin
+entry.o: entry.asm thunk.bin smpt.bin
 	$(NASM) -f elf64 $< -o $@
 
 %.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h
@@ -95,7 +98,7 @@ entry.o: entry.asm thunk.bin
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
 # de Arch, hacen el codigo mas grande con -O2). basic.o paso a -Os con ring 3 (ahorra ~11 KB). VGA y audio siguen en -O2.
-KOS      := fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
+KOS      := smp.o fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
 ifeq ($(ARCH),32)
 KOS      += audio.o      # el de 32 bits (v86 en la web) tiene solo 306 sectores: con WTK en el kernel no cabia
@@ -210,13 +213,13 @@ MODLDPIE := $(LD) -m $(LDEMU) -pie --no-dynamic-linker -T modpie.ld -nostdlib -z
 MODCFLAGS_PIE := $(filter-out -fno-pic -fno-pie -O2,$(CFLAGS)) -fPIE -DMOD_ELF -Os
 SYSDIR := sys
 SYSFILES := GUI.SYS=$(SYSDIR)/GUI.SYS PONG.APP=$(SYSDIR)/PONG.APP CALC.APP=$(SYSDIR)/CALC.APP \
-            FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
+            FONDOFX.ELF=$(SYSDIR)/FONDOFX.ELF FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
             $(foreach i,$(wildcard icons/*.icb),$(shell echo $(notdir $(i)) | tr a-z A-Z)=$(i))
 
 # ARCH=32: estas apps dependen del modo largo (arrancan Linux de 64 bits, iPXE de 64 bits o el motor DOOM de 64 bits)
 ifeq ($(ARCH),32)
 NO32 := BASHTERM TINYCORE NET BN DOOM COSMOS
-SYSFILES := $(filter-out $(addsuffix .APP=%,$(NO32)),$(SYSFILES))
+SYSFILES := $(filter-out $(addsuffix .APP=%,$(NO32)) FONDOFX.ELF=%,$(SYSFILES))
 endif
 SYSPATHS := $(foreach f,$(SYSFILES),$(lastword $(subst =, ,$(f))))
 
@@ -239,7 +242,15 @@ lib.pie.o: lib.c
 LIBO_PIE := lib.pie.o
 
 # el escritorio: gui.c (con gui_fx.h, gui_wall.h y el arte de deskart.h) + guiimg.c (stb_image para los fondos con foto)
-GUIDEPS := $(SYSDIR)/gui_fx.h $(SYSDIR)/gui_wall.h $(SYSDIR)/deskart.h
+GUIDEPS := $(SYSDIR)/gui_fx.h $(SYSDIR)/gui_wall.h $(SYSDIR)/gui_plug.h $(SYSDIR)/deskart.h
+# FONDOFX.ELF: los fondos animados con gcc normal (-O2, SSE2) para que el escritorio los pinte en todos los nucleos.
+# Solo SSE2 (el piso de x86-64): corre en cualquier PC de 64 bits, la Turion II incluida. -mstackrealign por si el
+# kernel llama con la pila alineada a 8.
+FXFLAGS := -m64 -std=gnu17 -O2 -msse2 -mstackrealign -mno-red-zone -ffreestanding -fno-stack-protector \
+           -fcf-protection=none -fPIE -static-pie -nostdlib -nostartfiles -Wl,-e,fx_main -Wl,-z,noexecstack \
+           -I. -I$(SYSDIR) -Wall -Wno-unused-function
+$(SYSDIR)/FONDOFX.ELF: $(SYSDIR)/fondofx.c $(GUIDEPS) $(SYSDIR)/ui.h kapi.h
+	$(CC) $(FXFLAGS) $< -o $@
 $(SYSDIR)/gui.o $(SYSDIR)/gui.pie.o: $(GUIDEPS)
 GUIIMG_FLAGS = $(LIBC_INC) -Wno-unused-function -Wno-sign-compare -Wno-unused-parameter -Wno-implicit-fallthrough
 $(SYSDIR)/guiimg.o: $(SYSDIR)/guiimg.c tools/netsurf/stb_image.h

@@ -841,11 +841,15 @@ void audio_service(void)
         next_check = t + g_tsc_hz / 2000;
     }
     in_service = 1;
-    pos = be_pos();
+    pos = be_pos() & (RING_BYTES - 1);          /* la tarjeta dice cualquier byte (LPIB): no tiene por que ir alineado */
     ahead = (wr - pos) & (RING_BYTES - 1);
     if (ahead > RING_BYTES - 8192) {            /* nos alcanzo la reproduccion: perder un trozo */
-        wr = (pos + 4096) & (RING_BYTES - 1);
-        ahead = 4096;
+        /* wr siempre en multiplo de CHUNK: si quedaba desalineado (pos + 4096 tal cual), el siguiente mix_chunk
+         * escribia un pedazo entero desde casi el final del anillo y se salia, pisando lo que hubiera detras en el
+         * bss (la tabla de discos: EXCEPCION 13 en memcpy al leer KEYB, con KVM y varios nucleos, que arrancan
+         * mas lento y dejan que la tarjeta alcance al anillo) */
+        wr = ((pos + 4096 + CHUNK - 1) & ~(CHUNK - 1)) & (RING_BYTES - 1);
+        ahead = (wr - pos) & (RING_BYTES - 1);
     }
     while (ahead < (st_on ? AHEAD_STREAM : AHEAD)) {
         idle = !audio_busy();

@@ -3,12 +3,14 @@
  *   MAR          atardecer en el mar con un barquito que flota
  *   COMPUTADORA  una computadora de los 80 que gira, se prende y corre cosas en su pantalla
  * Se incluye desde gui.c (y desde tools/deskart/fxtest.c para probar en Linux). Necesita de fuera:
- * desk, SW, SH, cl_x0..cl_y1, FONT, icons[]/NITEMS y K (solo para pal_set).
+ * desk, SW, SH, C->x0..C->y1, FONT, icons[]/NITEMS y K (solo para pal_set).
  *
  * Paleta (kapi v20, K->pal_set): 0-15 los de la C64, 16-66 los del tema, 67-246 un cubo de color de 6x6x5
  * (6 rojos, 6 verdes, 5 azules) para fotos y degradados, 247-254 colores fijos (logo y la computadora). */
 
 #include "deskart.h"
+
+struct fxclip { int x0, y0, x1, y1; };        /* lo que se puede pintar (una franja, en paralelo) */
 
 #define CUBE0    67
 #define SP_DARK  247                    /* fondo del logo */
@@ -82,38 +84,38 @@ static int fxsin(int a)
 static int fxcos(int a) { return fxsin(a + 1024); }
 
 /* ---- dibujo directo en el plano del escritorio (con el recorte de compose) ---- */
-static inline void fx_px(int x, int y, int c)
+static inline void fx_px(const struct fxclip *C, int x, int y, int c)
 {
-    if (x >= cl_x0 && x < cl_x1 && y >= cl_y0 && y < cl_y1)
+    if (x >= C->x0 && x < C->x1 && y >= C->y0 && y < C->y1)
         desk[y * SW + x] = (u8)c;
 }
 
-static void fx_hline(int x0, int x1, int y, int c)      /* [x0, x1) */
+static void fx_hline(const struct fxclip *C, int x0, int x1, int y, int c)      /* [x0, x1) */
 {
     u8 *d;
-    if (y < cl_y0 || y >= cl_y1) return;
-    if (x0 < cl_x0) x0 = cl_x0;
-    if (x1 > cl_x1) x1 = cl_x1;
+    if (y < C->y0 || y >= C->y1) return;
+    if (x0 < C->x0) x0 = C->x0;
+    if (x1 > C->x1) x1 = C->x1;
     if (x1 <= x0) return;
     d = desk + y * SW;
     for (; x0 < x1; x0++) d[x0] = (u8)c;
 }
 
 /* fila tramada de un color: 4 colores que se repiten */
-static void fx_hline_rgb(int x0, int x1, int y, int r, int g, int b)
+static void fx_hline_rgb(const struct fxclip *C, int x0, int x1, int y, int r, int g, int b)
 {
     u8 c4[4], *d;
     int i;
-    if (y < cl_y0 || y >= cl_y1) return;
-    if (x0 < cl_x0) x0 = cl_x0;
-    if (x1 > cl_x1) x1 = cl_x1;
+    if (y < C->y0 || y >= C->y1) return;
+    if (x0 < C->x0) x0 = C->x0;
+    if (x1 > C->x1) x1 = C->x1;
     if (x1 <= x0) return;
     for (i = 0; i < 4; i++) c4[i] = (u8)crgb_d(r, g, b, i, y);
     d = desk + y * SW;
     for (; x0 < x1; x0++) d[x0] = c4[x0 & 3];
 }
 
-static void fx_line(int x0, int y0, int x1, int y1, int c, int thick)
+static void fx_line(const struct fxclip *C, int x0, int y0, int x1, int y1, int c, int thick)
 {
     int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1;
     int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, e = dx - dy, n = 0;
@@ -121,7 +123,7 @@ static void fx_line(int x0, int y0, int x1, int y1, int c, int thick)
         int a, b;
         for (a = 0; a < thick; a++)
             for (b = 0; b < thick; b++)
-                fx_px(x0 + a, y0 + b, c);
+                fx_px(C, x0 + a, y0 + b, c);
         if ((x0 == x1 && y0 == y1) || ++n > 8000) break;
         { int e2 = 2 * e;
           if (e2 > -dy) { e -= dy; x0 += sx; }
@@ -130,12 +132,12 @@ static void fx_line(int x0, int y0, int x1, int y1, int c, int thick)
 }
 
 /* poligono convexo relleno (puntos en orden, hasta 8) */
-static void fx_poly(int n, const int *xs, const int *ys, int c)
+static void fx_poly(const struct fxclip *C, int n, const int *xs, const int *ys, int c)
 {
     int y, y0 = ys[0], y1 = ys[0], i;
     for (i = 1; i < n; i++) { if (ys[i] < y0) y0 = ys[i]; if (ys[i] > y1) y1 = ys[i]; }
-    if (y0 < cl_y0) y0 = cl_y0;
-    if (y1 > cl_y1 - 1) y1 = cl_y1 - 1;
+    if (y0 < C->y0) y0 = C->y0;
+    if (y1 > C->y1 - 1) y1 = C->y1 - 1;
     for (y = y0; y <= y1; y++) {
         int xa = 1 << 30, xb = -(1 << 30);
         for (i = 0; i < n; i++) {
@@ -156,23 +158,23 @@ static void fx_poly(int n, const int *xs, const int *ys, int c)
             }
         }
         if (xb >= xa)
-            fx_hline(xa, xb + 1, y, c);
+            fx_hline(C, xa, xb + 1, y, c);
     }
 }
 
-static void fx_disc(int cx, int cy, int r, int c, int ymax)
+static void fx_disc(const struct fxclip *C, int cx, int cy, int r, int c, int ymax)
 {
     int y;
     for (y = -r; y <= r; y++) {
         int w = 0;
         while ((w + 1) * (w + 1) + y * y <= r * r) w++;
         if (cy + y < ymax)
-            fx_hline(cx - w, cx + w + 1, cy + y, c);
+            fx_hline(C, cx - w, cx + w + 1, cy + y, c);
     }
 }
 
 /* triangulo con textura (mapeo afin). u,v en texeles. 255 en la textura = no pinta. */
-static void fx_tri_tex(const int *x, const int *y, const int *u, const int *v, const u8 *tex, int tw, int th)
+static void fx_tri_tex(const struct fxclip *C, const int *x, const int *y, const int *u, const int *v, const u8 *tex, int tw, int th)
 {
     int minx = x[0], maxx = x[0], miny = y[0], maxy = y[0], i, px, py, area;
     for (i = 1; i < 3; i++) {
@@ -181,10 +183,10 @@ static void fx_tri_tex(const int *x, const int *y, const int *u, const int *v, c
         if (y[i] < miny) miny = y[i];
         if (y[i] > maxy) maxy = y[i];
     }
-    if (minx < cl_x0) minx = cl_x0;
-    if (miny < cl_y0) miny = cl_y0;
-    if (maxx > cl_x1 - 1) maxx = cl_x1 - 1;
-    if (maxy > cl_y1 - 1) maxy = cl_y1 - 1;
+    if (minx < C->x0) minx = C->x0;
+    if (miny < C->y0) miny = C->y0;
+    if (maxx > C->x1 - 1) maxx = C->x1 - 1;
+    if (maxy > C->y1 - 1) maxy = C->y1 - 1;
     if (minx > maxx || miny > maxy) return;
     area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
     if (area == 0) return;
@@ -257,7 +259,7 @@ static void fx_project(const struct fx_obj *o, int yaw, int pitch, int D, int F,
     }
 }
 
-static void fx_render(const struct fx_obj *o, int edges)
+static void fx_render(const struct fxclip *C, const struct fx_obj *o, int edges)
 {
     int order[FX_MAXF], depth[FX_MAXF], n = 0, i, j;
     for (i = 0; i < o->nf; i++) {
@@ -288,7 +290,7 @@ static void fx_render(const struct fx_obj *o, int edges)
             long long dot = -nx * 4 + ny * 6 - nz * 5;   /* luz (-4, 6, -5): arriba, izquierda, hacia la camara */
             long long len = (nx < 0 ? -nx : nx) + (ny < 0 ? -ny : ny) + (nz < 0 ? -nz : nz);
             int t = dot < -len ? 0 : (dot > len * 2 ? 2 : 1);
-            fx_poly(4, xs, ys, fx_mat[f->mat][t]);
+            fx_poly(C, 4, xs, ys, fx_mat[f->mat][t]);
         } else {
             /* textura: la cara se parte en 4x4 trocitos (interpolados en 3D y proyectados uno por uno), asi casi no
              * se nota que el mapeo de cada triangulo es afin */
@@ -319,13 +321,13 @@ static void fx_render(const struct fx_obj *o, int edges)
                             tx[k2] = qx[tri[t][k2]]; ty[k2] = qy[tri[t][k2]];
                             tu[k2] = qu[tri[t][k2]]; tv[k2] = qv[tri[t][k2]];
                         }
-                        fx_tri_tex(tx, ty, tu, tv, f->tex, f->tw, f->th);
+                        fx_tri_tex(C, tx, ty, tu, tv, f->tex, f->tw, f->th);
                     }
                 }
         }
         if (edges)
             for (k = 0; k < 4; k++)
-                fx_line(xs[k], ys[k], xs[(k + 1) & 3], ys[(k + 1) & 3], edges, 2);
+                fx_line(C, xs[k], ys[k], xs[(k + 1) & 3], ys[(k + 1) & 3], edges, 2);
     }
 }
 
@@ -404,29 +406,57 @@ static void bcube_init(void)
         fx_face_tex(&bcube, i, art_logo, ART_LOGO_W, ART_LOGO_H);
 }
 
-static void fx_bcube_draw(int t, int tilt)
+/* estrellas sin estado: cada una sale de un numero (su "semilla") y del tiempo, asi cada franja las dibuja sola */
+#define FX_NSTAR 140
+static unsigned fx_hash(unsigned v) { v ^= v >> 16; v *= 0x7feb352du; v ^= v >> 15; v *= 0x846ca68bu; v ^= v >> 16; return v; }
+static void fx_stars(const struct fxclip *C, int t)
 {
-    int F = SH * 11 / 10;
-    fx_project(&bcube, t * 6, -380 + tilt, 3600, F, SW / 2, SH / 2 - 10);
-    fx_render(&bcube, C_WHITE);
+    int i, a, b;
+    for (i = 0; i < FX_NSTAR; i++) {
+        unsigned h = fx_hash((unsigned)i * 2654435761u + 1);
+        int x = (int)(h & 1023) - 512, y = (int)((h >> 10) & 1023) - 512;
+        int z = 1000 - (int)(((h >> 20) + (unsigned)t * 4) % 980u);   /* se acercan */
+        int sx = SW / 2 + x * 160 / z, sy = SH / 2 + y * 160 / z;
+        int sz = z < 250 ? 4 : (z < 600 ? 3 : 2), c = z < 250 ? C_WHITE : (z < 600 ? C_LGREY : C_GREY);
+        if (sy + sz <= C->y0 || sy >= C->y1)
+            continue;
+        for (b = 0; b < sz; b++)
+            for (a = 0; a < sz; a++)
+                fx_px(C, sx + a, sy + b, c);
+    }
+}
+
+static void fx_bcube_prep(int t, int tilt)
+{
+    fx_project(&bcube, t * 6, -380 + tilt, 3600, SH * 11 / 10, SW / 2, SH / 2 - 10);
+}
+
+static void fx_bcube_draw(const struct fxclip *C, int t, int tilt)
+{
+    int y;
+    (void)tilt;
+    for (y = C->y0; y < C->y1; y++)
+        fx_hline(C, C->x0, C->x1, y, C_BLACK);
+    fx_stars(C, t);
+    fx_render(C, &bcube, C_WHITE);
 }
 
 /* ======================= fondo 8: MAR ======================= */
 static int sea_hy(void) { return SH * 56 / 100; }
 
-static void fx_sea_draw(int t)
+static void fx_sea_draw(const struct fxclip *C, int t)
 {
     int hy = sea_hy(), y, x, sunx = SW * 66 / 100, suny = hy - SH * 7 / 100, sunr = SH * 8 / 100;
     /* cielo: de azul noche arriba a naranja en el horizonte */
-    for (y = cl_y0; y < cl_y1 && y < hy; y++) {
+    for (y = C->y0; y < C->y1 && y < hy; y++) {
         int k = y * 256 / hy;                           /* 0 arriba, 256 en el horizonte */
         int r = 20 + (k * k >> 8) * 235 / 256, g = 24 + (k * k >> 8) * 130 / 256, b = 80 + k * 10 / 256;
         if (k > 200) { b -= (k - 200); }
-        fx_hline_rgb(cl_x0, cl_x1, y, r, g, b);
+        fx_hline_rgb(C, C->x0, C->x1, y, r, g, b);
     }
     /* sol (medio escondido en el horizonte) y nubes */
-    fx_disc(sunx, suny, sunr + 6, crgb(255, 170, 90), hy);
-    fx_disc(sunx, suny, sunr, crgb(255, 230, 130), hy);
+    fx_disc(C, sunx, suny, sunr + 6, crgb(255, 170, 90), hy);
+    fx_disc(C, sunx, suny, sunr, crgb(255, 230, 130), hy);
     {
         static const int cl[4][4] = { { 15, 20, 160, 10 }, { 55, 12, 240, 8 }, { 80, 30, 120, 7 }, { 35, 40, 200, 9 } };
         int i;
@@ -435,12 +465,12 @@ static void fx_sea_draw(int t)
             int w = cl[i][2] * SW / 1024, h = cl[i][3] * SH / 768, j;
             for (j = -h; j <= h; j++) {
                 int ww = w - (j * j * w) / (h * h + 1);
-                fx_hline_rgb(cxx - ww, cxx + ww, cyy + j, 150 + cyy * 60 / hy, 90 + cyy * 40 / hy, 140 - cyy * 20 / hy);
+                fx_hline_rgb(C, cxx - ww, cxx + ww, cyy + j, 150 + cyy * 60 / hy, 90 + cyy * 40 / hy, 140 - cyy * 20 / hy);
             }
         }
     }
     /* agua: cada fila mas cerca tiene olas mas grandes; brillos del sol en una franja */
-    for (y = hy > cl_y0 ? hy : cl_y0; y < cl_y1; y++) {
+    for (y = hy > C->y0 ? hy : C->y0; y < C->y1; y++) {
         int k = y - hy;                                 /* 0 en el horizonte */
         int depth = k * 256 / (SH - hy + 1);
         int br = 90 - depth * 70 / 256, bg = 70 - depth * 30 / 256, bb = 140 - depth * 60 / 256;
@@ -454,8 +484,8 @@ static void fx_sea_draw(int t)
             sun[i] = (u8)crgb_d(255, 200 - depth / 3, 120 - depth / 3, i, y);
         }
         int i1 = (64 << 8) / fr, i2 = (23 << 8) / fr;  /* fase en 1/256: sin dividir en cada pixel */
-        int a1 = cl_x0 * i1 + ((sp + k * 37) << 8), a2 = cl_x0 * i2 + ((k * 11 - sp * 2) << 8);
-        for (x = cl_x0; x < cl_x1; x++, a1 += i1, a2 += i2) {
+        int a1 = C->x0 * i1 + ((sp + k * 37) << 8), a2 = C->x0 * i2 + ((k * 11 - sp * 2) << 8);
+        for (x = C->x0; x < C->x1; x++, a1 += i1, a2 += i2) {
             int w = isin((a1 >> 8) & 255) + isin((a2 >> 8) & 255) / 2;
             int ins = x > sunx - half && x < sunx + half;
             if (ins && w > 40 - (half - (x > sunx ? x - sunx : sunx - x)) * 60 / (half + 1))
@@ -481,19 +511,19 @@ static void fx_sea_draw(int t)
         xs[i] = bx + ((px_ * ca - py_ * sa) >> 14); ys[i] = by + ((px_ * sa + py_ * ca) >> 14); } while (0)
         /* reflejo oscuro */
         for (i = 0; i < 6; i++)
-            fx_hline(bx - L + i * 3 + isin((t * 5 + i * 40) & 255) / 40, bx + L - i * 4, by + L / 4 + i * 3, crgb(20, 30, 70));
+            fx_hline(C, bx - L + i * 3 + isin((t * 5 + i * 40) & 255) / 40, bx + L - i * 4, by + L / 4 + i * 3, crgb(20, 30, 70));
         for (i = 0; i < 4; i++) BOATPT(hull[i]);
-        fx_poly(4, xs, ys, crgb(110, 50, 30));
-        fx_line(xs[0], ys[0], xs[1], ys[1], crgb(240, 200, 120), 2);
+        fx_poly(C, 4, xs, ys, crgb(110, 50, 30));
+        fx_line(C, xs[0], ys[0], xs[1], ys[1], crgb(240, 200, 120), 2);
         for (i = 0; i < 3; i++) BOATPT(sail[i]);
-        fx_poly(3, xs, ys, crgb(250, 245, 230));
+        fx_poly(C, 3, xs, ys, crgb(250, 245, 230));
         for (i = 0; i < 3; i++) BOATPT(sail2[i]);
-        fx_poly(3, xs, ys, crgb(220, 210, 200));
+        fx_poly(C, 3, xs, ys, crgb(220, 210, 200));
         for (i = 0; i < 4; i++) BOATPT(flag[i]);
-        fx_poly(4, xs, ys, SP_B);
+        fx_poly(C, 4, xs, ys, SP_B);
         { int m0[2] = { 0, -30 }, m1[2] = { 0, -235 };
           i = 0; BOATPT(m0); i = 1; BOATPT(m1);
-          fx_line(xs[0], ys[0], xs[1], ys[1], crgb(60, 30, 20), 2); }
+          fx_line(C, xs[0], ys[0], xs[1], ys[1], crgb(60, 30, 20), 2); }
 #undef BOATPT
     }
     /* dos gaviotas */
@@ -502,8 +532,8 @@ static void fx_sea_draw(int t)
         for (i = 0; i < 2; i++) {
             int gx_ = (t * (2 + i) + i * 500) % (SW + 100) - 50, gy_ = hy / 3 + i * 40 + isin((t * 4 + i * 90) & 255) / 12;
             int wing = isin((t * 20 + i * 60) & 255) / 30;
-            fx_line(gx_ - 10, gy_ - 4 + wing, gx_, gy_, crgb(30, 20, 40), 2);
-            fx_line(gx_, gy_, gx_ + 10, gy_ - 4 + wing, crgb(30, 20, 40), 2);
+            fx_line(C, gx_ - 10, gy_ - 4 + wing, gx_, gy_, crgb(30, 20, 40), 2);
+            fx_line(C, gx_, gy_, gx_ + 10, gy_ - 4 + wing, crgb(30, 20, 40), 2);
         }
     }
 }
@@ -644,30 +674,47 @@ static void comp_screen(unsigned ms)
     }
 }
 
-static void fx_comp_draw(int t, unsigned ms)
+static void fx_comp_draw(const struct fxclip *C, int t, unsigned ms)
 {
     int hy = SH * 62 / 100, y, i;
     /* cuarto: degradado morado y un piso de cuadricula que avanza (estilo de los 80) */
-    for (y = cl_y0; y < cl_y1 && y < hy; y++) {
+    for (y = C->y0; y < C->y1 && y < hy; y++) {
         int k = y * 256 / hy;
-        fx_hline_rgb(cl_x0, cl_x1, y, 14 + k * 50 / 256, 8 + k * 14 / 256, 36 + k * 70 / 256);
+        fx_hline_rgb(C, C->x0, C->x1, y, 14 + k * 50 / 256, 8 + k * 14 / 256, 36 + k * 70 / 256);
     }
-    for (y = hy > cl_y0 ? hy : cl_y0; y < cl_y1; y++)
-        fx_hline_rgb(cl_x0, cl_x1, y, 22, 10, 40);
-    fx_hline(0, SW, hy, crgb(255, 80, 200));
+    for (y = hy > C->y0 ? hy : C->y0; y < C->y1; y++)
+        fx_hline_rgb(C, C->x0, C->x1, y, 22, 10, 40);
+    fx_hline(C, 0, SW, hy, crgb(255, 80, 200));
     for (i = 0; i < 14; i++) {                          /* lineas horizontales: se acercan */
         int p = ((i * 256 + (t * 8) % 256) * 1);       /* 0 .. 14*256 */
         int yy = hy + (SH - hy) * p / (14 * 256);
         yy = hy + (yy - hy) * (yy - hy) / (SH - hy + 1);
-        if (yy > hy) fx_hline(0, SW, yy, crgb(200, 60, 180));
+        if (yy > hy) fx_hline(C, 0, SW, yy, crgb(200, 60, 180));
     }
     for (i = -12; i <= 12; i++)                         /* lineas que se van al horizonte */
-        fx_line(SW / 2 + i * 24, hy, SW / 2 + i * SW / 8, SH - 1, crgb(160, 50, 160), 1);
+        fx_line(C, SW / 2 + i * 24, hy, SW / 2 + i * SW / 8, SH - 1, crgb(160, 50, 160), 1);
+    (void)ms;
+    fx_render(C, &comp, 0);
+}
+
+static void fx_comp_prep(int t, unsigned ms)
+{
+    int yaw = fxsin(t * 5) * 512 >> 14;                  /* +-45 grados, ida y vuelta */
     comp_screen(ms);
-    {
-        int yaw = fxsin(t * 5) * 512 >> 14;              /* +-45 grados, ida y vuelta */
-        fx_project(&comp, yaw, -420, 3300, SH * 12 / 10, SW / 2, SH / 2 - SH / 12);
-        fx_render(&comp, 0);
+    fx_project(&comp, yaw, -420, 3300, SH * 12 / 10, SW / 2, SH / 2 - SH / 12);
+}
+
+/* lo que ocupa en pantalla el objeto ya proyectado */
+static void fx_bbox(const struct fx_obj *o, int *x0, int *y0, int *x1, int *y1)
+{
+    int i;
+    *x0 = *y0 = 1 << 30;
+    *x1 = *y1 = -(1 << 30);
+    for (i = 0; i < o->nv; i++) {
+        if (fx_sx[i] < *x0) *x0 = fx_sx[i];
+        if (fx_sx[i] > *x1) *x1 = fx_sx[i];
+        if (fx_sy[i] < *y0) *y0 = fx_sy[i];
+        if (fx_sy[i] > *y1) *y1 = fx_sy[i];
     }
 }
 
@@ -676,3 +723,88 @@ static void fx_init(void)
     bcube_init();
     comp_init();
 }
+
+/* ======================= la interfaz comun =======================
+ * La usan GUI.SYS (con este mismo codigo dentro, para 32 bits o si falta el ELF) y FONDOFX.ELF (sys/fondofx.c,
+ * compilado con -O2 y SSE2). Por cuadro: frame() una vez (lo que no se puede repartir: proyectar, la pantallita de
+ * la computadora), luego band() por franjas en paralelo (K->cpu CPU_RUN) y dirty() dice que rectangulos cambiaron. */
+#define FXM_B3D  0
+#define FXM_MAR  1
+#define FXM_COMP 2
+#define FX_PLUG_VER 1
+struct fx_plug {
+    unsigned ver;
+    void (*init)(void);
+    void (*frame)(int m, int t, unsigned ms, int tilt);
+    void (*band)(int m, int x0, int y0, int x1, int y1);
+    int  (*dirty)(int m, int *r);           /* hasta 4 rectangulos x,y,w,h en r; devuelve cuantos */
+};
+
+static int fxs_t, fxs_tilt, fxs_bx0, fxs_by0, fxs_bx1, fxs_by1;
+static unsigned fxs_ms;
+
+static void fxi_frame(int m, int t, unsigned ms, int tilt)
+{
+    int px0 = fxs_bx0, py0 = fxs_by0, px1 = fxs_bx1, py1 = fxs_by1;
+    fxs_t = t; fxs_ms = ms; fxs_tilt = tilt;
+    if (m == FXM_B3D)
+        fx_bcube_prep(t, tilt);
+    else if (m == FXM_COMP) {
+        fx_comp_prep(t, ms);
+        fx_bbox(&comp, &fxs_bx0, &fxs_by0, &fxs_bx1, &fxs_by1);
+        /* lo que se pinta este cuadro tiene que tapar donde estaba la computadora el anterior */
+        if (px1 > px0) {
+            if (px0 < fxs_bx0) fxs_bx0 = px0;
+            if (py0 < fxs_by0) fxs_by0 = py0;
+            if (px1 > fxs_bx1) fxs_bx1 = px1;
+            if (py1 > fxs_by1) fxs_by1 = py1;
+        }
+    }
+}
+
+static void fxi_band(int m, int x0, int y0, int x1, int y1)
+{
+    struct fxclip c;
+    c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
+    if (m == FXM_B3D) fx_bcube_draw(&c, fxs_t, fxs_tilt);
+    else if (m == FXM_MAR) fx_sea_draw(&c, fxs_t);
+    else if (m == FXM_COMP) fx_comp_draw(&c, fxs_t, fxs_ms);
+}
+
+static int fxi_dirty(int m, int *r)
+{
+    int n = 0;
+#define RECT(a, b, c, d) do { r[n * 4] = (a); r[n * 4 + 1] = (b); r[n * 4 + 2] = (c); r[n * 4 + 3] = (d); n++; } while (0)
+    if (m == FXM_MAR) {
+        int hy = sea_hy(), i;
+        if ((fxs_t / 3) % 8 == 0)
+            RECT(0, 0, SW, hy);              /* cielo (nubes y gaviotas) cada 8 cuadros */
+        else
+            for (i = 0; i < 2; i++) {        /* las gaviotas: donde estaban y donde estan */
+                int gx_ = (fxs_t * (2 + i) + i * 500) % (SW + 100) - 50, gy_ = hy / 3 + i * 40;
+                RECT(gx_ - 30 - 3 * (2 + i), gy_ - 30, 60 + 3 * (2 + i), 52);
+            }
+        RECT(0, hy - SH / 16, SW, SH - hy + SH / 16);   /* el agua y el barquito (el mastil asoma sobre el horizonte) */
+    } else if (m == FXM_COMP) {
+        int hy = SH * 62 / 100;
+        RECT(fxs_bx0 - 4, fxs_by0 - 4, fxs_bx1 - fxs_bx0 + 8, fxs_by1 - fxs_by0 + 8);
+        RECT(0, hy, SW, SH - hy);            /* el piso que avanza */
+    } else
+        RECT(0, 0, SW, SH);                  /* B 3D: las estrellas van por todos lados */
+#undef RECT
+    return n;
+}
+
+static void fxi_init(void) { fx_init(); }
+
+static const struct fx_plug fx_builtin = { FX_PLUG_VER, fxi_init, fxi_frame, fxi_band, fxi_dirty };
+
+/* lo que GUI.SYS le pasa a FONDOFX.ELF (fx_main) */
+struct fx_host {
+    unsigned ver;
+    const struct kapi *K;
+    u8 *desk;
+    int sw, sh;
+    const struct icon *icons;
+    int nicons;
+};

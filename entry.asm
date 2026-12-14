@@ -179,6 +179,10 @@ global thunk_blob, thunk_end
 thunk_blob:
     incbin "thunk.bin"
 thunk_end:
+global smpt_blob, smpt_end              ; trampolin de los demas nucleos (smp.c lo copia a 0x7000)
+smpt_blob:
+    incbin "smpt.bin"
+smpt_end:
 
 align 8
 gdt64:

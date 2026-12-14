@@ -17,6 +17,7 @@
  */
 #include "kernel.h"
 #include "audio.h"
+#include "kapi.h"
 
 volatile u64 irq_ticks;
 static int irq_on __attribute__((unused));
@@ -51,6 +52,7 @@ void irq_set_rsp0(u64 v) { tss.rsp0 = v; irq_rsp0 = v; }  /* pila del kernel par
 /* ---- stubs ---- */
 extern void irq0_entry(void), irq_other_m(void), irq_other_s(void), irq_spurious(void), nmi_entry(void);
 extern void irq0_tramp(void), irq_other_m_tramp(void), irq_other_s_tramp(void), irq_spurious_tramp(void);
+extern void irq_wake_tramp(void), irq_ap_timer_tramp(void);
 #define EXC_DECL(n) extern void exc##n(void);
 EXC_DECL(0) EXC_DECL(1) EXC_DECL(3) EXC_DECL(4) EXC_DECL(5) EXC_DECL(6) EXC_DECL(7) EXC_DECL(8) EXC_DECL(9)
 EXC_DECL(10) EXC_DECL(11) EXC_DECL(12) EXC_DECL(13) EXC_DECL(14) EXC_DECL(16) EXC_DECL(17) EXC_DECL(18) EXC_DECL(19)
@@ -79,6 +81,12 @@ __asm__(
     ".globl irq_other_m\nirq_other_m:\n push %rax\n mov $0x20, %al\n outb %al, $0x20\n pop %rax\n iretq\n"
     ".globl irq_other_s\nirq_other_s:\n push %rax\n mov $0x20, %al\n outb %al, $0xA0\n outb %al, $0x20\n pop %rax\n iretq\n"
     ".globl irq_spurious\nirq_spurious:\n iretq\n"
+    /* SMP (smp.c): aviso de trabajo a otro nucleo -> solo EOI; temporizador del LAPIC de un AP -> como el reloj */
+    ".globl irq_wake\nirq_wake:\n push %rax\n mov lapic_eoi_reg(%rip), %rax\n movl $0, (%rax)\n pop %rax\n iretq\n"
+    ".globl irq_ap_timer\nirq_ap_timer:\n PUSHALL\n mov %rsp, %rdi\n mov %rsp, %rbx\n and $-16, %rsp\n cld\n"
+    " call ap_timer_handler\n mov %rbx, %rsp\n test %rax, %rax\n jz 3f\n"
+    " mov %rsp, %rsi\n mov %rax, %rdi\n mov $20, %ecx\n rep movsq\n mov %rax, %rsp\n call irq_switch\n"
+    "3: POPALL\n iretq\n"
     /* ---- TRAMPOLIN (zona roja) ----
      * MPLAY, NetSurf, Ruby... traen codigo de gcc normal (FFmpeg, dav1d, musl, mruby) que usa la "zona roja": los 128
      * bytes DEBAJO de rsp, sin moverlo. Esos programas corren en el anillo 0, y en el anillo 0 el procesador deja el
@@ -101,7 +109,9 @@ __asm__(
     "TRAMP irq0_tramp, irq0_entry\n"
     "TRAMP irq_other_m_tramp, irq_other_m\n"
     "TRAMP irq_other_s_tramp, irq_other_s\n"
-    "TRAMP irq_spurious_tramp, irq_spurious\n");
+    "TRAMP irq_spurious_tramp, irq_spurious\n"
+    "TRAMP irq_wake_tramp, irq_wake\n"
+    "TRAMP irq_ap_timer_tramp, irq_ap_timer\n");
 
 static void set_gate(int v, void (*fn)(void), int ist)
 {
@@ -307,6 +317,7 @@ void irq_bios_leave(u64 st)
     irq_ticks += counts / 1193;                 /* 1193 cuentas = 1 ms */
     bios_rem = counts % 1193;
     irq_kernel_mode();
+    smp_fix_gs();                               /* la BIOS recargo GS: otra vez la del nucleo 0 */
     if (st & 0x200) __asm__ volatile("sti");
 }
 
@@ -325,6 +336,23 @@ u64 irq0_handler(struct frame *f)
 {
     irq_ticks++;
     outb(0x20, 0x20);
+    if (smp_mode_now() == SMP_TODO) {
+        /* SMP: lo de abajo es codigo del kernel. Si el candado lo tiene otro nucleo, este tic se salta (el contador
+         * de ms ya avanzo); esperar aqui con las interrupciones apagadas podria trabar al otro. */
+        u64 r = 0;
+        if (!bkl_try())
+            return 0;
+        if (!(irq_ticks & 1))
+            audio_irq();
+        vgpu_tick();
+        if ((f->cs & 3) == 3)
+            user_tick((u64 *)f);
+        if (irq_ticks % SLICE == 0 && f->cs == 0x08 && f->rip >= 0x9000000ull && task_others_ready())
+            r = ((f->rsp - 128) & ~15ull) - sizeof(struct frame);
+        if (!r)
+            bkl_leave();                    /* si hay cambio, irq_switch lo suelta al volver */
+        return r;
+    }
     if (!(irq_ticks & 1))
         audio_irq();                            /* el sonido no depende del bucle del programa */
     vgpu_tick();                                /* virtio-gpu: manda la imagen a QEMU ~40 veces por segundo */
@@ -387,7 +415,9 @@ void irq_init(void)
 int irq_active(void) { return irq_on; }
 
 /* la llama el stub del reloj ya sobre la pila de la tarea interrumpida: guarda SSE/x87 (el programa pudo estar a
- * media cuenta con xmm) y le pasa la CPU a otra tarea; al volver aqui la tarea sigue donde la interrumpieron */
+ * media cuenta con xmm) y le pasa la CPU a otra tarea; al volver aqui la tarea sigue donde la interrumpieron.
+ * En SMP el manejador ya tomo el candado: se suelta al volver, que es otra vez codigo del programa (la tarea
+ * puede volver en otro nucleo: la cuenta del candado viaja con ella, ver task.c). */
 void irq_switch(void)
 {
     u8 fx[512 + 16];
@@ -395,13 +425,71 @@ void irq_switch(void)
     __asm__ volatile("fxsave64 (%0)" : : "r"(p) : "memory");
     task_preempt();
     __asm__ volatile("fxrstor64 (%0)" : : "r"(p) : "memory");
+    if (smp_mode_now() == SMP_TODO)
+        bkl_leave();
+}
+
+/* temporizador de un AP en modo SMP: le quita la CPU al programa si hay otra tarea esperando */
+u64 ap_timer_handler(struct frame *f)
+{
+    static unsigned n[16];
+    int me = cpu_self();
+    lapic_eoi();
+    if (++n[me & 15] % SLICE || f->cs != 0x08 || f->rip < 0x9000000ull)
+        return 0;
+    if (!bkl_try())
+        return 0;
+    if (!task_others_ready()) {
+        bkl_leave();
+        return 0;
+    }
+    return ((f->rsp - 128) & ~15ull) - sizeof(struct frame);
+}
+
+/* ---- SMP: GDT y TSS de cada nucleo (smp.c), y las puertas nuevas ---- */
+/* area = 256 bytes del banco de los nucleos (smp.c): ahi van su GDT (7 entradas) y su TSS (el bss del kernel no da) */
+void irq_ap_setup(int idx, u64 ist2_top, u64 ist3_top, u64 area)
+{
+    struct dtr d;
+    u64 base, *apgdt = (u64 *)(unsigned long)area;
+    struct tss *t = (struct tss *)(unsigned long)(area + 64);
+    int i;
+    (void)idx;
+    for (i = 0; i < 5; i++) apgdt[i] = gdt[i];
+    for (i = 0; i < (int)sizeof *t; i++) ((u8 *)t)[i] = 0;
+    t->ist[1] = ist2_top;
+    t->ist[2] = ist3_top;
+    t->iomap = sizeof(struct tss);
+    base = (u64)(unsigned long)t;
+    apgdt[5] = (sizeof(struct tss) - 1) | ((base & 0xFFFFFF) << 16) | (0x89ull << 40) | (((base >> 24) & 0xFF) << 56);
+    apgdt[6] = base >> 32;
+    d.lim = 7 * 8 - 1;
+    d.base = (u64)(unsigned long)apgdt;
+    __asm__ volatile("lgdt %0" : : "m"(d));
+    /* el trampolin (smpt.asm) dejo CS = 0x18, que en esta GDT es el segmento de datos de usuario: el primer iretq
+     * de una interrupcion daria PROTECCION GENERAL. CS = 0x08 y datos = 0x10, como el nucleo 0 */
+    __asm__ volatile("pushq $0x08\n lea 1f(%%rip), %%rax\n pushq %%rax\n lretq\n1:\n"
+                     "mov $0x10, %%eax\n mov %%eax, %%ds\n mov %%eax, %%es\n mov %%eax, %%ss\n" : : : "rax", "memory");
+    __asm__ volatile("mov $0x28, %%ax; ltr %%ax" : : : "rax");
+    d.lim = sizeof idt - 1;
+    d.base = (u64)(unsigned long)idt;
+    __asm__ volatile("lidt %0" : : "m"(d));
+}
+void irq_smp_gates(void)
+{
+    set_gate(0x30, irq_ap_timer_tramp, 3);
+    set_gate(0x31, irq_wake_tramp, 3);
+    set_gate(0xFF, irq_spurious_tramp, 3);
 }
 
 /* espera hasta la siguiente interrupcion (la CPU duerme); sin reloj no hace nada */
 void cpu_idle(void)
 {
-    if (irq_on) __asm__ volatile("sti; hlt" : : : "memory");
-    else __asm__ volatile("pause");
+    if (irq_on) {
+        int d = bkl_drop();                     /* SMP: no dormir con el candado del kernel */
+        __asm__ volatile("sti; hlt" : : : "memory");
+        bkl_restore(d);
+    } else __asm__ volatile("pause");
 }
 
 #else   /* 32 bits: todo sigue por sondeo */

@@ -14,6 +14,7 @@
  * pintan juntos con fb_flush().
  */
 #include "kernel.h"
+#include "kapi.h"
 
 #define NL 5
 #define POOL_BASE 0x1000000u            /* 16 MB: sobre los modulos y el bss del kernel.
@@ -256,12 +257,76 @@ static void draw_cursor(void)
     uy = ORGY;
 }
 
+/* una fila de fb_present: mezcla las capas, pasa por la paleta y la escribe. rb = bufer de la fila (uno por franja) */
+static void fb_row(int j, int x, int w, const u8 *const *act, int nact, u32 *rb)
+{
+    int i, k, l, sc = g.scale;
+    u32 bytes = g.bpp / 8;
+    u32 *o = rb;
+    u32 off = (u32)(j * lw + x);
+    for (i = 0; i < w; i++, off++) {
+        u8 c = 255;
+        for (k = nact - 1; k >= 0; k--) {
+            c = act[k][off];
+            if (c != 255)                       /* 255 = transparente; todo lo demas tapa */
+                break;
+        }
+        {
+            u32 v = g.pal[c];
+            for (l = 0; l < sc; l++)
+                *o++ = v;
+        }
+    }
+    {   /* si la fila cruza el hueco de video, se escriben solo los trozos de los lados */
+        int seg0[2], seg1[2] = { 0, 0 }, ns = 1, s;
+        seg0[0] = x; seg0[1] = x + w;
+        if (hx1 > hx0 && j >= hy0 && j < hy1 && x < hx1 && x + w > hx0) {
+            ns = 0;
+            if (x < hx0) { seg0[0] = x; seg0[1] = hx0; ns = 1; }
+            if (x + w > hx1) { if (ns) { seg1[0] = hx1; seg1[1] = x + w; ns = 2; } else { seg0[0] = hx1; seg0[1] = x + w; ns = 1; } }
+        }
+        for (s = 0; s < ns; s++) {
+            int a = s ? seg1[0] : seg0[0], b = s ? seg1[1] : seg0[1];
+            const u32 *src = rb + (a - x) * sc;
+            for (l = 0; l < sc; l++) {
+                volatile u8 *p = g.fb + (u32)(g.y0 + j * sc + l) * g.pitch + (u32)(g.x0 + a * sc) * bytes;
+                int n = (b - a) * sc;
+                if (g.bpp == 32) {
+                    memcpy((void *)p, src, (size_t)n * 4);
+                } else if (g.bpp == 24) {
+                    for (k = 0; k < n; k++, p += 3) {
+                        p[0] = (u8)src[k];
+                        p[1] = (u8)(src[k] >> 8);
+                        p[2] = (u8)(src[k] >> 16);
+                    }
+                } else {
+                    for (k = 0; k < n; k++, p += 2)
+                        *(volatile u16 *)p = (u16)src[k];
+                }
+            }
+        }
+    }
+}
+
+#ifdef __x86_64__
+/* con varios nucleos (smp.c) las filas se reparten: cada franja con su propio bufer */
+#define FB_BANDS 16
+u32 *smp_scratch(void);                         /* smp.c: 256 KB del banco de los nucleos (el bss del kernel no da mas) */
+struct fb_job { int x, y, w, h, nb, nact; const u8 *act[NL]; };
+static void fb_band(void *arg, int i)
+{
+    const struct fb_job *jb = arg;
+    int y0 = jb->y + jb->h * i / jb->nb, y1 = jb->y + jb->h * (i + 1) / jb->nb, j;
+    for (j = y0; j < y1; j++)
+        fb_row(j, jb->x, jb->w, jb->act, jb->nact, smp_scratch() + i * 4096);
+}
+#endif
+
 /* Mezcla las capas en el rectangulo (coordenadas logicas) y lo escribe en pantalla */
 void fb_present(int x, int y, int w, int h)
 {
     const u8 *act[NL];
-    int nact = 0, i, j, k, l, sc = g.scale;
-    u32 bytes = g.bpp / 8;
+    int nact = 0, i, j, sc = g.scale;
 
     if (!opened)
         return;
@@ -276,52 +341,18 @@ void fb_present(int x, int y, int w, int h)
             act[nact++] = lay[i];
     vgpu_dirty(g.x0 + x * sc, g.y0 + y * sc, w * sc, h * sc);
 
-    for (j = y; j < y + h; j++) {
-        u32 *o = rowbuf;
-        u32 off = (u32)(j * lw + x);
-        for (i = 0; i < w; i++, off++) {
-            u8 c = 255;
-            for (k = nact - 1; k >= 0; k--) {
-                c = act[k][off];
-                if (c != 255)                       /* 255 = transparente; todo lo demas tapa */
-                    break;
-            }
-            {
-                u32 v = g.pal[c];
-                for (l = 0; l < sc; l++)
-                    *o++ = v;
-            }
-        }
-        {   /* si la fila cruza el hueco de video, se escriben solo los trozos de los lados */
-            int seg0[2], seg1[2] = { 0, 0 }, ns = 1, s;
-            seg0[0] = x; seg0[1] = x + w;
-            if (hx1 > hx0 && j >= hy0 && j < hy1 && x < hx1 && x + w > hx0) {
-                ns = 0;
-                if (x < hx0) { seg0[0] = x; seg0[1] = hx0; ns = 1; }
-                if (x + w > hx1) { if (ns) { seg1[0] = hx1; seg1[1] = x + w; ns = 2; } else { seg0[0] = hx1; seg0[1] = x + w; ns = 1; } }
-            }
-            for (s = 0; s < ns; s++) {
-                int a = s ? seg1[0] : seg0[0], b = s ? seg1[1] : seg0[1];
-                const u32 *src = rowbuf + (a - x) * sc;
-                for (l = 0; l < sc; l++) {
-                    volatile u8 *p = g.fb + (u32)(g.y0 + j * sc + l) * g.pitch + (u32)(g.x0 + a * sc) * bytes;
-                    int n = (b - a) * sc;
-                    if (g.bpp == 32) {
-                        memcpy((void *)p, src, (size_t)n * 4);
-                    } else if (g.bpp == 24) {
-                        for (k = 0; k < n; k++, p += 3) {
-                            p[0] = (u8)src[k];
-                            p[1] = (u8)(src[k] >> 8);
-                            p[2] = (u8)(src[k] >> 16);
-                        }
-                    } else {
-                        for (k = 0; k < n; k++, p += 2)
-                            *(volatile u16 *)p = (u16)src[k];
-                    }
-                }
-            }
-        }
-    }
+#ifdef __x86_64__
+    if (smp_cpus() > 1 && smp_scratch() && w * h >= 65536 && w * g.scale <= 4096) {
+        static struct fb_job jb;                /* de uno a la vez: fb_present corre con el kernel (candado) */
+        int nb = smp_cpus() * 2;
+        if (nb > FB_BANDS) nb = FB_BANDS;
+        jb.x = x; jb.y = y; jb.w = w; jb.h = h; jb.nb = nb; jb.nact = nact;
+        for (i = 0; i < nact; i++) jb.act[i] = act[i];
+        cpu_api(CPU_RUN, fb_band, &jb, nb);
+    } else
+#endif
+    for (j = y; j < y + h; j++)
+        fb_row(j, x, w, act, nact, rowbuf);
     if (cur_on && x < ORGX + CUR_W && x + w > ORGX && y < ORGY + CUR_H && y + h > ORGY)
         draw_cursor();
 }

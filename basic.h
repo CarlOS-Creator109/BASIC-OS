@@ -40,6 +40,7 @@ int          plat_run3(const char *spec, const char *args);  /* RUN3: programa E
 int          plat_ring3(void);        /* RING 3: abre o retoma el BASIC de anillo 3 (consola virtual) */
 int          plat_ring_state(void);   /* 1 = hay un BASIC de anillo 3 en pausa */
 int          plat_task_line(int i, char *out);  /* linea i del comando TAREAS, 0 = no hay mas */
+int          plat_nucleos(const char *arg);     /* NUCLEOS [SMP|AYUDANTES|UNO] */
 int          plat_drive_line(int i, char *out);  /* linea de DRIVES, 0 = no hay mas */
 const char  *plat_audio_info(void);             /* estado del audio (texto) */
 int          plat_mouse(int what);              /* 0 = x, 1 = y (coordenadas de PLOT), 2 = botones */
