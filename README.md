@@ -14,11 +14,13 @@ BIOS -> boot.asm (512 B) -> stage2.asm (modo real) -> entry.asm (32 -> 64 bits) 
 Al arrancar muestra los datos reales de la máquina:
 
 ```
-PC BASIC 0654 (64-BIT)
+PC BASIC 0654 PRE-RELEASE 2 (64-BIT)
 
 CPU:   AMD TURION(TM) II P520 DUAL-CORE MOBILE @ 2300 MHZ
 RAM:   7616 MB
 VIDEO: 800X600, 32-BIT COLOR
+
+NUCLEOS: 2 EN MODO AYUDANTES  (PARA CAMBIARLO: NUCLEOS; ESC AL ARRANCAR = UNO)
 
 38911 BASIC BYTES FREE
 
@@ -26,6 +28,18 @@ READY.
 ```
 
 ## Novedades de la 0654
+
+**Pre-Release 2:**
+
+- **Varios núcleos**: `NUCLEOS` elige entre AYUDANTES (de serie), SMP y UNO. Ver [`docs/NUCLEOS.md`](docs/NUCLEOS.md).
+- **Escritorio nuevo**: botón INICIO, programas anclados, icono de red, iconos que se arrastran, clic derecho, fondos con imagen
+  (PNG, JPG, BMP, GIF animado) y los fondos **B 3D**, **MAR** y **COMPUTADORA** (`FONDOFX.ELF`, en todos los núcleos). Ver
+  [Entorno de ventanas](#entorno-de-ventanas-v12).
+- **ISO live** (`make live`), **sockets en ring 3** (AF_UNIX, TCP y DNS por BN), **WTK 2** en CALC, MEZCLA, ARCHIVOS y PONG.
+- **Todo lo de la tienda es reubicable**, **DOOM en ventana**, **BCC** preinstalado y **bos-gcc**.
+- Kapi 21 ([`KAPI.md`](KAPI.md)).
+
+**Pre-Release 1:**
 
 - **Ruby**: `IRB` (Ruby interactivo) y `RUBY "PROG.RB"` con mruby 3.3 y el módulo `BOS` (la kapi en Ruby). Ver [Ruby](#ruby-mruby--irb--módulo-bos).
 - **PKG**: paquetes comprimidos `.PKG` (tar.gz), dependencias y metapaquetes dentro del propio `.BIN` (`BIN_META`). Ver [Tienda](#tienda-de-programas-pkg--hub).
@@ -48,10 +62,17 @@ sudo pacman -S --needed nasm gcc make python qemu-system-x86
 ```
 
 ```
-make            # genera pc-basic.img (disquete de 1.44 MB)
+make            # genera pc-basic.img (disquete de 1.44 MB) y la de 32 bits
 make run        # la arranca en QEMU (qemu-system-x86_64)
 make test       # prueba el intérprete en el host (con sanitizers), sin arrancar el SO
+make super      # super-basicos.img: el BOS completo (64 y 32 bits, BFS de 1 GB con /APPS, /BIN, /FONDOS...)
+make boskernel  # bos-kernel.img: el kernel solo, con init en ring 3
+make live       # basicos-live.iso: arranca desde CD/USB y corre en RAM
+tools/release.sh   # deja en release/ lo que se sube a GitHub (con la version de version.h)
 ```
+
+La salida es corta, al estilo de Linux (`  CC      kernel.o`); `make V=1` la da completa. Se puede compilar en paralelo:
+`make clean && make -j3 && make -j3 super`. Para probar varios núcleos: `qemu-system-x86_64 -smp 2 ...`.
 
 En QEMU hay que usar `qemu-system-x86_64` (o `-cpu qemu64`): `qemu-system-i386` emula una CPU
 de 32 bits y PC BASIC se detiene con "SE NECESITA CPU DE 64 BITS".
@@ -97,7 +118,7 @@ PKG, INSTALL) se compila para 32 bits.
 | `boot.asm` | Sector de arranque: carga `stage2` (0x7E00) y el kernel (0x10000) |
 | `stage2.asm` | Modo real: mapa de RAM (E820), copia la fuente 8x16 de la BIOS, elige el modo VBE, A20, GDT, modo protegido. Deja todo en `bootinfo` (0x6000) |
 | `entry.asm` | Comprueba CPUID, arma la paginación (identidad 1 GB + framebuffer como write-combining vía PAT) y salta a 64 bits |
-| `linker.ld` | Kernel enlazado en `0x10000` |
+| `linker.ld` | Kernel enlazado en `0x10000`; falla si el bss y la pila pasan de `0x300000` (donde se carga GUI.SYS) |
 | `kernel.c` | `kmain()`, capa de plataforma (`plat_*`) y las direcciones mágicas del C64 |
 | `vga.c` | Consola: dibuja la fuente en el framebuffer (o usa texto 80x25), paleta C64, códigos PETSCII, solo redibuja celdas que cambian |
 | `sysinfo.c` | CPU (CPUID), MHz (TSC calibrado con el PIT), RAM (E820) y video para el banner |
@@ -115,6 +136,7 @@ PKG, INSTALL) se compila para 32 bits.
 | `hda.c` | Audio Intel HDA: CORB/RIRB, descubre la ruta pin→DAC y reproduce un tono por DMA |
 | `task.c` | Tareas (`K->task`, comando `TAREAS`): pila y registros por tarea, cambio en `kbd_poll()` o por el reloj (preempción) |
 | `irq.c` | interrupciones: IDT, TSS (pila IST), PIC, PIT a 1000 Hz, `hlt` al esperar, preempción de tareas, pantalla de error, BIOS con su PIC/IVT |
+| `smp.c` / `smpt.asm` | Varios núcleos: ACPI MADT, INIT + SIPI (trampolín en 0x7000), modos AYUDANTES/SMP, `K->cpu`, candado grande del kernel y las puertas de la tabla K |
 | `bmg.c` | BMG, motor de juegos de BASIC: sprites con fondo guardado, `FRAME`, `HIT`; `KEYDOWN` sale de `kbd.c` |
 | `tools/bmg/` | juegos de ejemplo en BASIC para la tienda (`cometas.bas` -> `store/COMETAS.BIN`, `make juegos`) |
 | `bfs.c`, `bfs.h` | BFS, el sistema de archivos de BASIC-OS (kernel y `tools/mkbfs`): bloques de 64 bits, nombres largos, tramos, diario |
@@ -123,9 +145,14 @@ PKG, INSTALL) se compila para 32 bits.
 | `lib.c` | `memset`, `memcpy`, `memmove`, `memcmp`, `strlen` |
 | `tools/cosmos/` + `sys/cosmosapp.c` | Navegador COSMOS: motor MM de Cosmos Browser (`html.c`, `layout.c`), libc mínima, pintado y red (`cosmosmm.c`) → `COSMOS.BIN` en la partición FAT; `COSMOS.APP` lo carga |
 | `basic.c` | El intérprete de BASIC (sin dependencias de hardware) |
+| `tools/c64/` + `sys/c64app.c` + `sys/c64launch.c` | Emulador de C64: núcleo portable (`c64.c`), prueba en Linux (`c64test.c`), Open ROMs (`roms/`), PRG de ejemplo (`prg/`) → `C64.ELF` en la partición; `C64.APP` lo carga |
 | `tools/mplay/` | MPLAY.BIN: reproductor en ventana con FFmpeg + capa Linux (syscalls de musl sobre la kapi); `av1/` = plugin MPLAYAV1.BIN (dav1d) |
 | `sys/binicon.h` | icono de escritorio dentro de un `.BIN` de la tienda |
 | `sys/wtk.h` | WTK: kit de ventanas (botones, cajas, listas, menús...) para apps y programas de la tienda |
+| `sys/gui.c` | GUI.SYS, el escritorio: ventanas, barra de tareas, menú INICIO, iconos, `DESK.CFG` |
+| `sys/gui_fx.h` / `sys/fondofx.c` | Fondos B 3D, MAR y COMPUTADORA (motor 3D con enteros); `fondofx.c` los compila como `FONDOFX.ELF` (-O2, SSE2) |
+| `sys/gui_plug.h` / `sys/gui_wall.h` / `sys/guiimg.c` | Carga de `FONDOFX.ELF` y dibujo por franjas; fondos con imagen (PNG/JPG/BMP/GIF con `stb_image`) |
+| `tools/deskart/` | Arte del escritorio: el logo y Tux pasados a la paleta (`deskart.h`), los fondos de `/FONDOS` y `fxtest.c` (prueba los fondos en Linux) |
 | `sys/binwin.h` | aviso compartido de "programa de la tienda con ventana abierta" |
 | `sys/foro.c` | FORO.APP: foro de texto (lista de hilos, leer, responder y abrir hilos por el hub) |
 | `sys/fatw.h` | dónde guardan PKG, BCC y COSMOS: busca el disco del sistema y escribe en `HDn.1:/APPS/` con `K->fsop` (BFS, FAT16 o FAT32) |
@@ -237,7 +264,7 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
 ## Notas y límites
 
 - `POKE`/`PEEK` acceden a memoria física directa (hasta 1 GB): un `POKE` mal puesto puede colgar la máquina.
-- La memoria se reparte así: código del kernel desde 0x10000, bss y pila desde 0x100000, módulos de `/SYS` en 0x300000 (escritorio) y 0x380000 (apps).
+- La memoria se reparte así: código del kernel desde 0x10000, bss y pila desde 0x100000 (hasta 0x300000 como mucho: `linker.ld` lo revisa), módulos de `/SYS` desde 0x300000 (GUI.SYS) y 0x400000 (apps; `make` imprime el mapa), y arriba los bancos de RAM de 32 MB.
 - Los programas viven en RAM. `SAVE`/`LOAD` sin `:` van a las ranuras del disco de arranque; con `HDn.m:/ruta` se guardan en cualquier disco BFS, FAT16 o FAT32 que vea la BIOS (EXT4, CD y USB nativo son de solo lectura).
 - Aún no hay arreglos (`DIM`), `^` ni números de punto flotante.
 
@@ -245,7 +272,12 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
 
 `DESKTOP` abre el escritorio **encima** de la consola (no la reemplaza; `SALIR`/ESC regresa con el texto intacto).
 
-- Ventanas movibles, **redimensionables** (bordes/esquina), maximizar y cerrar; barra de tareas con botón por ventana y reloj.
+- Ventanas movibles, **redimensionables** (bordes/esquina), maximizar y cerrar.
+- **Barra de tareas (0654 PRE2):** botón **INICIO** con la B (todos los programas, FONDO DE PANTALLA, ORDENAR ICONOS, SALIR DEL
+  ESCRITORIO), programas **anclados** (clic derecho en la barra para anclar o quitar), un botón por ventana, el **icono de red**
+  (verde = con IP, amarillo = tarjeta sin IP, gris = sin tarjeta) y la hora.
+- **Iconos:** se arrastran a donde quieras (un clic sin moverlos los abre); clic derecho para abrir o anclar. Clic derecho en el
+  escritorio: fondo y ordenar iconos. Todo (fondo, imagen, anclados y lugar de cada icono) se guarda en `HD0.1:/DESK.CFG`.
 - **Foco (0654):** el teclado va a la ventana que está bajo el ratón (se marca en la barra de tareas) y un clic la pone encima de las
   demás. Foco y orden de apilado son cosas distintas: puedes escribir en una ventana de atrás sin subirla.
 - **Teclas crudas (kapi 16):** una ventana que llama `K->wm_keys(1)` (o `wt_keys(1)` con WTK) recibe, mientras tiene el foco, cada
@@ -253,8 +285,13 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
   necesita un juego para saber cuánto tiempo tienes apretada una tecla.
 - **Terminal en ventana**: mini consola real (hasta 2), ejecuta BASIC (PRINT, PLOT, LINE…). El WM sigue vivo mientras corre el programa.
 - Apps (módulos `.APP` en /SYS): PONG, CALC, FILES. Atajos sin ventana enfocada: T/P/C/F/B.
-- **Fondos** (botón FONDO o tecla B): liso (la terminal de abajo nunca se ve), azul, plasma, estrellas, barras, fuego y
-  **cubo** (el de por defecto): un cubo 3D con los colores de la terminal que gira y se inclina hacia donde está el ratón.
+- **Fondos** (INICIO → FONDO DE PANTALLA, clic derecho en el escritorio, o tecla B): liso (la terminal de abajo nunca se ve),
+  azul, plasma, estrellas, barras, fuego, cubo, y desde la PRE2 **B 3D** (el de serie: el cubo con la B del sistema y estrellas),
+  **MAR** (atardecer con un barquito) y **COMPUTADORA** (una compu de los 80 que se prende y muestra el escritorio, la B y a Tux).
+  Estos tres salen de `/SYS/FONDOFX.ELF` (gcc -O2 con SSE2), se pintan por franjas en todos los núcleos y solo se repinta lo que
+  se mueve; sin el ELF (o en 32 bits) se usa la copia de GUI.SYS.
+- **Fondos con imagen:** PNG, JPG, BMP y GIF animado de la carpeta `FONDOS` de cualquier disco (la imagen trae `BASICOS.PNG` y
+  `LOGOGIRA.GIF`). Se escalan para cubrir la pantalla y se pasan a la paleta con tramado (`stb_image`, `sys/guiimg.c`).
 - Requiere ~48 MB de RAM (pool de capas en 0x1000000).
 
 ### Framebuffers / capas
@@ -267,7 +304,7 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
 Más una capa interna del escritorio entre FB1 y FB2. Índices 0-15 (paleta C64), 255 = transparente. API de módulos: `K->layer(n)`, `K->dirty()`, `K->flush()`.
 
 ### ABI de módulos (kapi v2)
-Cabecera `PCBM`, fin, `mod_main`, dirección base. Bases: GUI.SYS 0x300000, PONG 0x400000, CALC 0x480000, FILES 0x500000. Una app con ventana llama `K->wm_publish(&wapp)` y devuelve `MOD_WINAPP`; no se puede usar con `EXEC` fuera del escritorio.
+Cabecera `PCBM`, fin, `mod_main`, dirección base. Bases: GUI.SYS 0x300000 y las apps desde 0x400000 (la tabla está en `module.c`; los módulos ELF se reubican solos). Una app con ventana llama `K->wm_publish(&wapp)` y devuelve `MOD_WINAPP`; no se puede usar con `EXEC` fuera del escritorio.
 
 ### Pantalla de carga
 Al arrancar muestra "BOS. BASIC OS": gabinete de torre beige amarillento con tornillos, chapas, rejilla, bahía de disquete y una barra de carga por segmentos. Mientras se ve, la consola no dibuja; al terminar aparece el texto normal.
@@ -484,7 +521,7 @@ BFS es el de siempre de BASIC-OS (INSTALL y `make super` lo usan por defecto), p
 
 ## Atajos para gente de UNIX/Linux
 `LS` = `DIR`, `CAT`/`MORE`/`LESS` = `TYPE`, `RM` = `SCRATCH`, `CLEAR` = `CLS`, `MAN` = `HELP`, `LSBLK`/`DF` = `DRIVES`,
-`LSPCI` = `PCI`. Aceptan el argumento sin comillas: `LS HD0.1:`, `CAT HD0.1:LEEME.TXT`, `RM JUEGO`. `UNIX` muestra la
+`LSPCI` = `PCI`, `PS` = `TAREAS`, `CPUS` = `NUCLEOS`. Aceptan el argumento sin comillas: `LS HD0.1:`, `CAT HD0.1:LEEME.TXT`, `RM JUEGO`. `UNIX` muestra la
 tabla de equivalencias; `CP`, `MV`, `MKDIR`, `CD`... avisan que no existen todavia (para bash de verdad: `BASHTERM`).
 
 ## Compilar BASIC a .BIN (bas2bin)
@@ -605,8 +642,10 @@ BASIC-OS todavía no tiene procesos completos (cada programa con su memoria), pe
 - **En C con BCC:** `bos_tarea(funcion, arg, "NOMBRE")` (la función lleva `__callback`), `bos_ceder()`, `bos_dormir(ms)`,
   `bos_tarea_matar(n)`, `bos_tarea_actual()`. Con la preempción, una tarea que da vueltas sin ceder ya no traba a las demás
   (prueba: tres bucles que nunca ceden reciben 20 turnos cada uno en un segundo).
-- **Lo que sigue:** que cada programa corra en su propio banco de RAM (tabla de reubicación) para que varios `.BIN` vivan a la vez,
-  y luego memoria separada por programa.
+- **Varios núcleos (0654 PRE2):** `NUCLEOS` lista los núcleos y elige el modo (se aplica al reiniciar). En AYUDANTES (de serie)
+  los demás núcleos hacen cálculos repartidos (`K->cpu(CPU_RUN, ...)`); en SMP las tareas corren en cualquier núcleo a la vez, con
+  un candado grande para el código del kernel, y `TAREAS` dice en qué núcleo va cada una. Ver [`docs/NUCLEOS.md`](docs/NUCLEOS.md).
+- **Lo que sigue:** que los procesos de ring 3 corran también en los demás núcleos.
 
 ## BMG: motor de juegos para BASIC (BASIC-OS Motor Game)
 `bmg.c` le da a BASIC sprites con fondo que se repone solo, cuadros a ritmo fijo, choques y teclas apretadas. Funciona a pantalla
@@ -810,6 +849,26 @@ maximizar y cambiar de tamaño: la página se vuelve a maquetar al ancho nuevo).
 - **Imagen:** `COSMOS.BIN` (~110 KB, enlazado a 0x7000000; montón 0x7400000-0x8F00000) va en la partición FAT de `pc-basic-doom.img`,
   `pc-basic-video.img` y `super-basicos.img`, junto a `NET.BIN`. Necesita ~180 MB de RAM por `bosstash` (QEMU: `-m 256 -nic user,model=e1000`).
   Solo 64 bits. Para probar sin internet: `python3 -m http.server 8000` en el host y en COSMOS `10.0.2.2:8000/`.
+
+## Commodore 64 (C64)
+Icono **C64** en el escritorio (tecla **K**). Un emulador de Commodore 64 propio, en una ventana que se puede agrandar (escala entera, sin
+deformar). Igual que DOOM, el motor vive en la partición como `C64.ELF` (~29 KB) y `C64.APP` lo carga en bancos prestados. Solo 64 bits.
+
+- **Núcleo** (`tools/c64/c64.c`, sin libc): CPU 6510 completa (pasa la prueba funcional de Klaus Dormann, también con los opcodes
+  ilegales comunes y el modo decimal), bancos por el puerto $01, VIC-II por línea (PAL, 312 líneas: badlines, modos texto/multicolor/
+  bitmap/ECM, sprites con expansión, multicolor, prioridad y choques, IRQ de raster, bordes de 38/40 columnas), las dos CIAs
+  (teclado, joystick, temporizadores, reloj TOD, NMI y RESTORE). El SID guarda sus registros pero todavía **no suena** (es lo siguiente).
+  Se prueba en Linux sin BOS: `cc -O2 tools/c64/c64.c tools/c64/c64test.c` (saca capturas .ppm).
+- **ROMs:** `/C64/ABIERTAS` trae las [Open ROMs de MEGA65](https://github.com/MEGA65/open-roms) (libres, LGPL). Ojo: su BASIC
+  todavía está incompleto (no tiene FOR ni cuentas con operadores: sale `?NOT IMPLEMENTED ERROR`). Los juegos en código máquina
+  van bien. Si copias los **originales** a `/C64` como `BASIC.ROM` (8 KB), `KERNAL.ROM` (8 KB) y `CHARGEN.ROM` (4 KB), se usan
+  esos y el título de la ventana deja de decir OPEN ROMS.
+- **Programas:** los `.PRG` de `/C64` de cualquier disco. **F9** los lista: Enter carga y teclea `RUN` solo (o `SYS dirección` si no es
+  BASIC). Trae `BARRAS.PRG` de ejemplo (`tools/c64/mkbarras.py`).
+- **Teclas:** posicionales como en VICE (letras, números, Enter, Retroceso = DEL); los símbolos se escriben como en tu teclado (ES/LA/US)
+  y se traducen. Flechas = cursores · **Esc** RUN/STOP · **Tab** C= · **Ctrl** izq. CTRL · **Inicio** CLR/HOME · **RePág** RESTORE ·
+  **F1-F8** las del C64 · teclado numérico **8 4 6 2** + **0**/**5**/**Ctrl der.** = joystick · **F10** puerto 1/2 · **F11** reset.
+  Cada cambio entra en una cola y se aplica al ritmo al que el C64 mira el teclado, así que tecleo rápido o pegado no se pierde.
 
 ## DOOM
 Icono **DOOM** en el escritorio (tecla **D**) o `EXEC "DOOM.APP"` desde BASIC. Corre **a pantalla completa**, sin ventana: escribe directo

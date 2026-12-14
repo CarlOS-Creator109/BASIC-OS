@@ -1,6 +1,6 @@
 #!/bin/sh
 # release.sh - deja en release/ lo que se sube a un release de GitHub, con el nombre de la version (version.h).
-# Uso (desde pc-basic/, despues de: make clean && make && make super && make boskernel):
+# Uso (desde pc-basic/, despues de: make clean && make && make super && make boskernel && make live):
 #   tools/release.sh
 # Salen: super-basicos (el BOS completo, 64 y 32 bits), bos-kernel (el kernel solo, init en ring 3) y los disquetes
 # pc-basic (64 bits) y pc-basic32 (32 bits, para v86). Las imagenes grandes van en .xz (la de 1 GB queda en unos MB).
@@ -16,6 +16,11 @@ rm -rf release && mkdir release
 echo "Comprimiendo (xz, todos los nucleos)..."
 xz -T0 -6 -k -c super-basicos.img > "release/basic-os-$TAG-super.img.xz"
 xz -T0 -6 -k -c bos-kernel.img    > "release/basic-os-$TAG-bos-kernel.img.xz"
+if [ -f basicos-live.iso ]; then          # la ISO live (make live): en .xz (160 MB -> unos MB); xz -d antes de grabarla o de usarla con Ventoy
+    xz -T0 -6 -k -c basicos-live.iso > "release/basic-os-$TAG-live.iso.xz"
+else
+    echo "(sin basicos-live.iso: make live si quieres subir la ISO)"
+fi
 cp pc-basic.img   "release/basic-os-$TAG-disquete-64.img"
 cp pc-basic32.img "release/basic-os-$TAG-disquete-32.img"
 ( cd release && sha256sum * > SHA256SUMS )

@@ -1,4 +1,10 @@
-# Memoria sin encimarse: todo reubicable y candado del kernel (0654, para la Pre-Release 2)
+# Después de la Pre-Release 2 (en desarrollo)
+
+* **Emulador de Commodore 64** (icono C64, tecla K): CPU 6510, VIC-II con sprites y raster, CIAs, teclado y joystick, en
+  una ventana. Open ROMs de MEGA65 de serie, o tus ROMs originales en /C64. F9 carga los .PRG de /C64. Sin sonido todavía
+  (el SID va después). Ver README, sección Commodore 64.
+
+# 0654 Pre-Release 2: varios nucleos, escritorio nuevo, ISO live, sockets y todo reubicable
 
 * **Varios núcleos** (`smp.c`, ver docs/NUCLEOS.md): BASIC-OS ya despierta los demás núcleos del procesador.
   Comando `NUCLEOS` para ver y elegir el modo (se aplica al reiniciar; ESC al arrancar = un solo núcleo):

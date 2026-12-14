@@ -18,9 +18,30 @@ El kernel carga el módulo (PCBM plano o ELF, ver `ELF-LOADER.md`), y llama a `m
 Dentro no hay libc: nada de `printf`, `malloc`, `memcpy`… solo `K`. Si necesitas memoria, pídela con
 `K->ram`. Si necesitas copiar bytes, escribe tu propio bucle.
 
-**Versión actual: `KAPI_VER 19`** (campo `K->ver`). Los campos se agregan al final entre versiones;
+**Versión actual: `KAPI_VER 21`** (campo `K->ver`). Los campos se agregan al final entre versiones;
 los viejos no se mueven, así que un módulo viejo sigue cargando. Comprueba `K->ver >= N` antes de usar
 algo de una versión nueva.
+
+| Versión | Qué agregó |
+|---|---|
+| 7 | `K->ram`: bancos de RAM de 32 MB |
+| 8 | `K->task`: tareas |
+| 9 / 10 | `K->fsop`: escribir en BFS / también en FAT16 y FAT32 |
+| 11 | `K->f_open`... : archivos por descriptor |
+| 12 | tamaño de la consola, BREAK desde fuera, más teclas (`KEY_HOME`...) |
+| 13 | `K->binload`: programas reubicables en RAM dinámica |
+| 14 | `K->cursor_shape` |
+| 15 | `K->stream` ops 6-9: audio por procesos (IPA) |
+| 16 | `K->wm_keys`: teclas crudas en una ventana |
+| 17 | `K->handoff_prep`: dejar la máquina quieta antes de saltar a Linux |
+| 18 | `RAM_TIENDA`: candado de la zona fija 0x9000000 |
+| 19 | `K->wtk` (WTK en el kernel) y `K->gui_active` |
+| 20 | `K->pal_set` (colores 67-254) y `K->net_state` |
+| 21 | `K->cpu`: varios núcleos |
+
+**Varios núcleos (v21).** Con el modo SMP (`NUCLEOS SMP`), las tareas de un programa pueden correr al mismo tiempo en
+núcleos distintos. Las llamadas a `K` son seguras desde cualquier núcleo (pasan por el candado del kernel), pero los datos
+de tu programa que compartan dos tareas ya no se turnan solos: protégelos tú (`__atomic_*` de gcc, o una bandera).
 
 ## Programas reubicables: `K->binload` *(v13)*
 
@@ -110,6 +131,61 @@ sin `WTK_EMBED`, `wt_window` avisa en vez de abrir la ventana.
 (la `wctx` de la ventana) y la bandera `WT_MOVES` (con `wt_anchor`: el lienzo recibe el ratón sin botones). Con un
 kernel de WTK 1 estas llamadas no hacen nada. `struct wt_inst` no cambia de tamaño: los programas de WTK 1 siguen
 abriendo igual. CALC, MEZCLA, ARCHIVOS y PONG ya están hechos con WTK.
+
+## Paleta y estado de la red *(v20)*
+
+```c
+int (*pal_set)(int first, int n, const unsigned *rgb);   /* colores 67-254, rgb = 0xRRGGBB -> cuantos puso */
+int (*net_state)(int op, unsigned v);                    /* op 0 -> bit 1 tarjeta, bit 2 IP; op 1 = avisar IP */
+```
+
+Los colores 0-15 son los de la C64 y 16-66 los del tema. `pal_set` llena 67-254, que antes eran una copia de la cara
+del tema; lo que se pone ahí sobrevive a los cambios de tema. El escritorio pone un cubo de color de 6x6x5
+(67-246: `67 + r*30 + g*5 + b`, con r y g de 0 a 5 y b de 0 a 4) y 8 colores fijos (247-254: el logo y la
+computadora del fondo). Así cualquier ventana puede pintar con esos colores mientras el escritorio está abierto
+(`crgb()` en `sys/gui_fx.h` da el más cercano).
+
+`net_state(0, 0)` dice si hay tarjeta de red y si alguien ya consiguió IP por DHCP (BN lo avisa con
+`net_state(1, ip)`). Lo usa el icono de red de la barra.
+
+## Varios núcleos: `K->cpu` *(v21)*
+
+```c
+long (*cpu)(int op, void (*fn)(void *, int), void *arg, int n);
+K->cpu(CPU_COUNT, 0, 0, 0)      /* cuántos núcleos trabajan (1 si es uno solo o el sistema de 32 bits) */
+K->cpu(CPU_MODE, 0, 0, 0)       /* SMP_UNO, SMP_AYUDANTES o SMP_TODO (ver docs/NUCLEOS.md) */
+K->cpu(CPU_SELF, 0, 0, 0)       /* en qué núcleo corre quien pregunta */
+K->cpu(CPU_RUN, fn, arg, n)     /* fn(arg, i) para i = 0..n-1, repartido entre todos los núcleos */
+```
+
+`CPU_RUN` vuelve cuando se acabaron los `n` pedazos. El núcleo que llama también trabaja, así que con un solo
+núcleo es un `for` normal. Reglas para `fn`:
+
+- **Solo calcula.** No llama a `K->...`, no espera teclas ni duerme: corre en núcleos que no tienen el kernel.
+- Cada `i` escribe en su propia memoria (sus filas, su trozo del arreglo). Lo que lee de todos no cambia mientras dura.
+- Si ya hay otro trabajo repartido en marcha, este corre entero en el núcleo que llamó (no se espera ni se traba).
+
+Ejemplo, pintar por franjas (es lo que hace el escritorio con los fondos, ver `sys/gui_plug.h`):
+
+```c
+struct job { u8 *pix; int w, h, n; };
+static void franja(void *a, int i)
+{
+    struct job *j = a;
+    int y0 = j->h * i / j->n, y1 = j->h * (i + 1) / j->n, x, y;
+    for (y = y0; y < y1; y++)
+        for (x = 0; x < j->w; x++)
+            j->pix[y * j->w + x] = (u8)(x ^ y);
+}
+...
+j.n = K->ver >= 21 ? (int)K->cpu(CPU_COUNT, 0, 0, 0) * 3 : 1;
+if (K->ver >= 21) K->cpu(CPU_RUN, franja, &j, j.n);
+else for (i = 0; i < j.n; i++) franja(&j, i);
+```
+
+En modo SMP, además, las tareas (`K->task(TASK_NEW, ...)`) corren en cualquier núcleo a la vez; cada llamada a
+`K->...` pasa por el candado del kernel, así que un programa no tiene que hacer nada especial. Lo que sí: dos tareas
+tuyas que tocan los mismos datos ahora pueden correr al mismo tiempo de verdad.
 
 ## Códigos de retorno de `mod_main`
 
@@ -234,6 +310,10 @@ Cada consola tiene su plano de texto y su plano de `PLOT`.
 | --- | --- |
 | `long task(int op,void (*fn)(void*),void *arg,const char *name)` | `TASK_NEW` (`fn,arg,name` → número), `TASK_YIELD`, `TASK_SLEEP` (`arg`=ms), `TASK_EXIT`, `TASK_KILL` (`arg`=número), `TASK_KILLRANGE` (`fn`=desde, `arg`=hasta), `TASK_SELF`, `TASK_COUNT`. |
 
+Con un núcleo, las tareas se turnan: cambian al ceder (`TASK_YIELD`, esperar una tecla, dormir) y, si corren código de
+un programa, el reloj les quita la CPU cada 10 ms. En modo SMP (v21) corren en paralelo en los demás núcleos; la tarea 0
+(BASIC, el escritorio, ring 3) se queda siempre en el núcleo 0. El comando `TAREAS` dice en qué núcleo corre cada una.
+
 ---
 
 ## Video de texto a pantalla completa
@@ -347,61 +427,6 @@ vacíos. **printf** formatea `%f`, `%e` y `%g` si el programa enlaza `libc/libm.
 
 ---
 
-## Paleta y estado de la red *(v20)*
-
-```c
-int (*pal_set)(int first, int n, const unsigned *rgb);   /* colores 67-254, rgb = 0xRRGGBB -> cuantos puso */
-int (*net_state)(int op, unsigned v);                    /* op 0 -> bit 1 tarjeta, bit 2 IP; op 1 = avisar IP */
-```
-
-Los colores 0-15 son los de la C64 y 16-66 los del tema. `pal_set` llena 67-254, que antes eran una copia de la cara
-del tema; lo que se pone ahí sobrevive a los cambios de tema. El escritorio pone un cubo de color de 6x6x5
-(67-246: `67 + r*30 + g*5 + b`, con r y g de 0 a 5 y b de 0 a 4) y 8 colores fijos (247-254: el logo y la
-computadora del fondo). Así cualquier ventana puede pintar con esos colores mientras el escritorio está abierto
-(`crgb()` en `sys/gui_fx.h` da el más cercano).
-
-`net_state(0, 0)` dice si hay tarjeta de red y si alguien ya consiguió IP por DHCP (BN lo avisa con
-`net_state(1, ip)`). Lo usa el icono de red de la barra.
-
-## Varios núcleos: `K->cpu` *(v21)*
-
-```c
-long (*cpu)(int op, void (*fn)(void *, int), void *arg, int n);
-K->cpu(CPU_COUNT, 0, 0, 0)      /* cuántos núcleos trabajan (1 si es uno solo o el sistema de 32 bits) */
-K->cpu(CPU_MODE, 0, 0, 0)       /* SMP_UNO, SMP_AYUDANTES o SMP_TODO (ver docs/NUCLEOS.md) */
-K->cpu(CPU_SELF, 0, 0, 0)       /* en qué núcleo corre quien pregunta */
-K->cpu(CPU_RUN, fn, arg, n)     /* fn(arg, i) para i = 0..n-1, repartido entre todos los núcleos */
-```
-
-`CPU_RUN` vuelve cuando se acabaron los `n` pedazos. El núcleo que llama también trabaja, así que con un solo
-núcleo es un `for` normal. Reglas para `fn`:
-
-- **Solo calcula.** No llama a `K->...`, no espera teclas ni duerme: corre en núcleos que no tienen el kernel.
-- Cada `i` escribe en su propia memoria (sus filas, su trozo del arreglo). Lo que lee de todos no cambia mientras dura.
-- Si ya hay otro trabajo repartido en marcha, este corre entero en el núcleo que llamó (no se espera ni se traba).
-
-Ejemplo, pintar por franjas (es lo que hace el escritorio con los fondos, ver `sys/gui_plug.h`):
-
-```c
-struct job { u8 *pix; int w, h, n; };
-static void franja(void *a, int i)
-{
-    struct job *j = a;
-    int y0 = j->h * i / j->n, y1 = j->h * (i + 1) / j->n, x, y;
-    for (y = y0; y < y1; y++)
-        for (x = 0; x < j->w; x++)
-            j->pix[y * j->w + x] = (u8)(x ^ y);
-}
-...
-j.n = K->ver >= 21 ? (int)K->cpu(CPU_COUNT, 0, 0, 0) * 3 : 1;
-if (K->ver >= 21) K->cpu(CPU_RUN, franja, &j, j.n);
-else for (i = 0; i < j.n; i++) franja(&j, i);
-```
-
-En modo SMP, además, las tareas (`K->task(TASK_NEW, ...)`) corren en cualquier núcleo a la vez; cada llamada a
-`K->...` pasa por el candado del kernel, así que un programa no tiene que hacer nada especial. Lo que sí: dos tareas
-tuyas que tocan los mismos datos ahora pueden correr al mismo tiempo de verdad.
-
 ## La mini-libc (`sys/libc.h`)
 
 Una cabecera que te deja escribir programas como en Unix en vez de llamar a `K->algo` a mano:
@@ -474,11 +499,12 @@ escritorio: `damage(c,x,y,w,h)` (repintar), `close(c)`, `title(c,t)`, `launch(ap
 ## Constantes útiles
 
 - **Sonido:** `SND_SINE`, `SND_SQUARE`, `SND_TRIANGLE`, `SND_SAW`, `SND_KICK`, `SND_HIHAT`, `SND_SNARE`, `SND_DRUMKIT`, `SND_OFF`
-- **RAM:** `RAM_ALLOC`, `RAM_FREE`, `RAM_FREEALL`, `RAM_INFO`
+- **RAM:** `RAM_ALLOC`, `RAM_FREE`, `RAM_FREEALL`, `RAM_INFO`, *(v18)* `RAM_TIENDA` con `TND_TAKE`, `TND_FREE`, `TND_OWNER`, `TND_GIVE`
 - **Tareas:** `TASK_NEW`, `TASK_YIELD`, `TASK_SLEEP`, `TASK_EXIT`, `TASK_KILL`, `TASK_KILLRANGE`, `TASK_SELF`, `TASK_COUNT`
 - **FS:** `FSOP_WRITE`, `FSOP_MKDIR`, `FSOP_REMOVE`, `FSOP_RENAME`, `FSOP_SPACE`, `FSOP_KIND`, `FSOP_FORMAT`
 - **Ratón:** `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`
 - **Teclas:** `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`, `KEY_RIGHT`, *(v12)* `KEY_HOME`, `KEY_END`, `KEY_PGUP`, `KEY_PGDN`, `KEY_DEL`
+- **Núcleos (v21):** `CPU_COUNT`, `CPU_MODE`, `CPU_SELF`, `CPU_RUN`; modos `SMP_UNO`, `SMP_AYUDANTES`, `SMP_TODO`
 - **Otros:** `FONT_ADDR` (fuente 8×16), `KAPI_VER`
 
 ---

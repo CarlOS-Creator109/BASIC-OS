@@ -156,6 +156,9 @@ Probado en QEMU: SUDO en BASIC (clave mala y buena, BASIC de root), `whoami`/`id
 * Los descriptores de archivo de `fd.c` son 8 para todo el sistema (compartidos entre padre e hijo como en Unix).
 * Mientras hay procesos de ring 3, la terminal que los lanzo espera (RUN3 vuelve cuando terminan todos).
 * NetSurf, COSMOS, MPLAY y los .BIN de la tienda siguen en ring 0.
+* Con varios nucleos (ver docs/NUCLEOS.md), todos los procesos de ring 3 corren en el nucleo 0, tambien en modo SMP.
+  Al entrar a ring 3 el kernel suelta su candado grande (las tareas de los otros nucleos siguen) y lo vuelve a tomar
+  en cada syscall; probado con BusyBox, `nslookup` y `wget` en modo SMP.
 * La consola de BASIC escribe MAYUSCULAS sin Shift (con Shift o Bloq Mayus, minusculas). `BUSYBOX` baja cada palabra
   salvo las rutas (llevan `/` o `:`); en una URL baja el esquema y el servidor y deja la ruta como se escribio, asi
   que `BUSYBOX "wget http://ejemplo.com/"` funciona sin Shift. Una opcion en mayuscula va con Shift o entre comillas

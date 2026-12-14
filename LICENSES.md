@@ -65,6 +65,7 @@ Este repo incluye o usa:
 | Linux (BZIMAGE) y Tiny Core (INITRD) para BASHTERM/TINYCORE | `tools/linux/` | GPL-2.0 y las de cada paquete |
 | FTTS (motor de voz de `sys/say.c`) y los formantes de espeak-ng (es-419) incrustados en su tabla `OV[]` | `sys/say.c` | codigo de FTTS: del autor; los valores de formantes vienen de espeak-ng (GPL-3.0-or-later), asi que `SAY.APP` se distribuye bajo GPL-3.0-or-later |
 | Tux, el pingüino de Linux (en el fondo COMPUTADORA del escritorio, ya pasado a la paleta en `sys/deskart.h`) | `tools/deskart/Tux.svg` | Larry Ewing (lewing@isc.tamu.edu) lo dibujó con The GIMP; versión SVG de Simon Budig y Garrett LeSage. Se permite usarlo y modificarlo siempre que se dé crédito a Larry Ewing y a The GIMP. |
+| Open ROMs de MEGA65 (BASIC, KERNAL y juego de caracteres libres para el C64), commit ad178dbe | `tools/c64/roms/` (van a `/C64/ABIERTAS` de la imagen) | LGPL-3.0-or-later (`tools/c64/roms/COPYING.LESSER`, aviso en `LICENCIA.TXT`). El emulador (`tools/c64/c64.c`, `sys/c64app.c`) es codigo propio y no los enlaza: los lee de disco, y se pueden cambiar por otros. |
 | stb_image (Sean Barrett) para los fondos con imagen del escritorio (`sys/guiimg.c`) | `tools/netsurf/stb_image.h` | dominio público / MIT (a elegir) |
 
 BCC (`tools/bcc/`, `store/BCC.BIN`) es codigo propio del proyecto (GPL-2.0-or-later). Su analizador sigue la forma de

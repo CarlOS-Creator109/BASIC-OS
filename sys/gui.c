@@ -95,6 +95,7 @@ static const struct item items[] = {
     { "COSMOS",      "COSMOS.ICB","COSMOS.APP",'N' },
     { "EDITOR",      "EDITOR.ICB","EDITOR.APP",'E' },
     { "MEZCLA",      "MEZCLA.ICB","MEZCLA.APP",'M' },
+    { "C64",         "C64.ICB",   "C64.APP",   'K' },
 };
 #define NITEMS ((int)(sizeof items / sizeof items[0]))
 static struct icon icons[NITEMS];
@@ -1485,7 +1486,7 @@ static int win_new(int term, const struct wapp *app, const char *appname)
         }
         K->con_putc(id, 147);
         {
-            const char *b = "PC BASIC " PCB_NOMBRE "  -  TERMINAL EN VENTANA\n\nREADY.\n";
+            const char *b = "PC BASIC " PCB_NOMBRE_TERM "  -  TERMINAL EN VENTANA\n\nREADY.\n";
             while (*b)
                 K->con_putc(id, *b++);
         }

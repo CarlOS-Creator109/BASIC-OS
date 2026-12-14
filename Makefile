@@ -93,7 +93,7 @@ entry32.o: entry32.asm thunk32.bin
 entry.o: entry.asm thunk.bin smpt.bin
 	$(NASM) -f elf64 $< -o $@
 
-%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h
+%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h version.h
 	$(CC) $(CFLAGS) $(if $(filter $@,$(KOS)),$(KOSFLAGS)) -c $< -o $@
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
@@ -213,12 +213,12 @@ MODLDPIE := $(LD) -m $(LDEMU) -pie --no-dynamic-linker -T modpie.ld -nostdlib -z
 MODCFLAGS_PIE := $(filter-out -fno-pic -fno-pie -O2,$(CFLAGS)) -fPIE -DMOD_ELF -Os
 SYSDIR := sys
 SYSFILES := GUI.SYS=$(SYSDIR)/GUI.SYS PONG.APP=$(SYSDIR)/PONG.APP CALC.APP=$(SYSDIR)/CALC.APP \
-            FONDOFX.ELF=$(SYSDIR)/FONDOFX.ELF FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
+            FONDOFX.ELF=$(SYSDIR)/FONDOFX.ELF FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP C64.APP=$(SYSDIR)/C64.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
             $(foreach i,$(wildcard icons/*.icb),$(shell echo $(notdir $(i)) | tr a-z A-Z)=$(i))
 
 # ARCH=32: estas apps dependen del modo largo (arrancan Linux de 64 bits, iPXE de 64 bits o el motor DOOM de 64 bits)
 ifeq ($(ARCH),32)
-NO32 := BASHTERM TINYCORE NET BN DOOM COSMOS
+NO32 := BASHTERM TINYCORE NET BN DOOM COSMOS C64
 SYSFILES := $(filter-out $(addsuffix .APP=%,$(NO32)) FONDOFX.ELF=%,$(SYSFILES))
 endif
 SYSPATHS := $(foreach f,$(SYSFILES),$(lastword $(subst =, ,$(f))))
@@ -242,7 +242,7 @@ lib.pie.o: lib.c
 LIBO_PIE := lib.pie.o
 
 # el escritorio: gui.c (con gui_fx.h, gui_wall.h y el arte de deskart.h) + guiimg.c (stb_image para los fondos con foto)
-GUIDEPS := $(SYSDIR)/gui_fx.h $(SYSDIR)/gui_wall.h $(SYSDIR)/gui_plug.h $(SYSDIR)/deskart.h
+GUIDEPS := version.h $(SYSDIR)/gui_fx.h $(SYSDIR)/gui_wall.h $(SYSDIR)/gui_plug.h $(SYSDIR)/deskart.h
 # FONDOFX.ELF: los fondos animados con gcc normal (-O2, SSE2) para que el escritorio los pinte en todos los nucleos.
 # Solo SSE2 (el piso de x86-64): corre en cualquier PC de 64 bits, la Turion II incluida. -mstackrealign por si el
 # kernel llama con la pila alineada a 8.
@@ -302,6 +302,7 @@ $(eval $(call APP,COSMOS,cosmosapp,0x540000))
 $(eval $(call APP,BN,bnapp,0x550000))
 $(eval $(call APP,EDITOR,editor,0x560000))
 $(eval $(call APP,MEZCLA,mezcla,0x580000))
+$(eval $(call APP,C64,c64launch,0x590000))
 # TECLA.APP: comprobador de teclado (scancodes de pulsar y soltar). No viaja en la imagen;
 # para meterlo, anade TECLA.APP=$(SYSDIR)/TECLA.APP a SYSFILES.
 $(eval $(call APP,TECLA,tecla,0x5A0000))
@@ -337,6 +338,24 @@ $(SYSDIR)/doom.pie.o: $(SYSDIR)/doom.c kapi.h mod_head.h $(DOOMDIR)/PureDOOM.h
 DOOM.ELF: $(SYSDIR)/doom.pie.o $(LIBO_PIE) modpie.ld
 	$(MODLDPIE) $(SYSDIR)/doom.pie.o $(LIBO_PIE) -o $@
 	@ls -l $@ | awk '{print "DOOM.ELF: " $$5 " bytes (ELF64 PIE)"}'
+
+# ---- C64: emulador de Commodore 64. El nucleo (tools/c64/c64.c) se prueba en Linux con tools/c64/c64test.c.
+#      C64.ELF va en la particion (como DOOM.ELF) y C64.APP, el lanzador, en /SYS. ROMs y .PRG en /C64:
+#      /C64/ABIERTAS = Open ROMs de MEGA65 (LGPL-3.0+); si pones los originales en /C64 se usan esos. Solo 64 bits. ----
+C64DIR := tools/c64
+C64ROMS := $(C64DIR)/roms/BASIC.ROM $(C64DIR)/roms/KERNAL.ROM $(C64DIR)/roms/CHARGEN.ROM
+$(SYSDIR)/c64app.pie.o: $(SYSDIR)/c64app.c $(C64DIR)/c64.c $(C64DIR)/c64.h kapi.h mod_head.h
+	$(CC) $(filter-out -Os,$(MODCFLAGS_PIE)) -O2 -I. -c $< -o $@
+C64.ELF: $(SYSDIR)/c64app.pie.o $(LIBO_PIE) modpie.ld
+	$(MODLDPIE) $(SYSDIR)/c64app.pie.o $(LIBO_PIE) -o $@
+	@ls -l $@ | awk '{print "C64.ELF: " $$5 " bytes (ELF64 PIE)"}'
+# lo que va a cada imagen BFS: el ELF, los ROMs libres, su licencia y los .PRG de ejemplo
+C64FILES := C64.ELF $(C64ROMS) $(wildcard $(C64DIR)/prg/*.PRG)
+define C64_METER
+tools/mkbfs meter $@ C64.ELF / > /dev/null && tools/mkbfs mkdir $@ /C64 && tools/mkbfs mkdir $@ /C64/ABIERTAS && \
+	for f in $(C64ROMS) $(C64DIR)/roms/LICENCIA.TXT; do tools/mkbfs meter $@ $$f /C64/ABIERTAS > /dev/null; done && \
+	for f in $(wildcard $(C64DIR)/prg/*.PRG); do tools/mkbfs meter $@ $$f /C64 > /dev/null; done
+endef
 
 DOOM.BIN: $(SYSDIR)/doom.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x4000000 $(SYSDIR)/doom.o $(LIBO) -o $(SYSDIR)/doom.elf
@@ -578,11 +597,12 @@ roots: ROOTS.DER
 # con la etiqueta que vas a publicar, se ve antes de subir nada.
 PCBVER := $(shell sed -n 's/^.define PCB_VERSION *"\(.*\)".*/\1/p' version.h) $(shell sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h)
 BFS_MB ?= 1024
-basic-os-bfs.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
+basic-os-bfs.img: pc-basic.img $(C64FILES) DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
 	tools/mkbfs nuevo $@ $(BFS_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ; do tools/mkbfs meter $@ $$f / > /dev/null; done
+	$(C64_METER)
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
 	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
@@ -607,12 +627,13 @@ bfs: basic-os-bfs.img
 # se pueda escribir. Nada se guarda al apagar; INSTALL la pasa a un disco. Necesita xorriso (Arch: libisoburn).
 LIVE_MB ?= 160
 LIVEDIR := build-live
-$(LIVEDIR)/BASICOS.IMG: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(wildcard user/bin/*.ELF) Makefile
+$(LIVEDIR)/BASICOS.IMG: pc-basic.img $(C64FILES) DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(wildcard user/bin/*.ELF) Makefile
 	@echo "   BASIC-OS $(PCBVER) live  ->  $@"
 	mkdir -p $(LIVEDIR)
 	rm -f $@
 	tools/mkbfs nuevo $@ $(LIVE_MB) --arranque pc-basic.img --etiqueta "BASIC-OS Live"
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD); do tools/mkbfs meter $@ $$f / > /dev/null; done
+	$(C64_METER)
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
 	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
@@ -685,12 +706,13 @@ SUPER_FS ?= bfs
 SUPER_BASE ?= 1024
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
-build-super/completo64.img: pc-basic.img DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
+build-super/completo64.img: pc-basic.img $(C64FILES) DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	mkdir -p build-super
 	rm -f $@
 	tools/mkbfs nuevo $@ $(SUPER_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ $(wildcard $(VIDEO)); do tools/mkbfs meter $@ $$f / > /dev/null; done
+	$(C64_METER)
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
 	$(if $(wildcard $(VIDEO)),tools/mkbfs mv $@ /$(notdir $(VIDEO)) /$(shell echo $(notdir $(VIDEO)) | tr a-z A-Z))
@@ -726,7 +748,7 @@ super: super-basicos.img
 # /HOME. El BOS completo (con BASIC en el kernel, escritorio, DOOM, COSMOS...) sigue siendo super-basicos.img.
 MINIDIR  := build-mini
 MINIOBJS := entry.o $(addprefix $(MINIDIR)/,$(filter-out entry.o basic.o store.o,$(OBJS)) nobasic.o)
-$(MINIDIR)/%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h
+$(MINIDIR)/%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h version.h
 	@mkdir -p $(MINIDIR)
 	$(CC) $(CFLAGS) -Os -DBOS_MINI -I. -c $< -o $@
 $(MINIDIR)/kernel.bin: $(MINIOBJS) linker.ld
@@ -777,7 +799,7 @@ test:
 
 clean:
 	rm -rf build32 build-mini bos-kernel.img pc-basic32.img build-super super-basicos.img $(SUPERDIR)/*.bin
-	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN DOOM.ELF COSMOS.ELF ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
+	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN DOOM.ELF COSMOS.ELF C64.ELF ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
 	rm -f $(CMDIR)/*.o $(CMDIR)/cosmos.elf COSMOS.BIN
 	rm -f $(B2B)/*.o $(B2B)/*.elf $(B2B)/*.bin $(B2B)/b2b_blobs.h $(B2B)/bas2bin
 	rm -f *.o *.elf *.bin pc-basic.img pc-basic-doom.img $(SYSDIR)/*.o $(SYSDIR)/*.elf $(SYSDIR)/*.SYS $(SYSDIR)/*.APP apps/*.o apps/*.elf

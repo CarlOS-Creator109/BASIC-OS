@@ -81,5 +81,5 @@ build.log
 
 # lo que arma tools/release.sh
 release/
-DOOM1.WAD
-NET.BIN
+# emulador de C64 (se compila en un segundo)
+C64.ELF

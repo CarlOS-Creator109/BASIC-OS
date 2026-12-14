@@ -6,6 +6,9 @@ de TLS) e INSTALL. Todo lo demas se baja con PKG. Cabe de sobra en un CD de 700 
     make live HUB_URL=https://basic-os.onrender.com HUB_KEY=$(cat ~/BASIC-OS/hub.key)
     qemu-system-x86_64 -cdrom basicos-live.iso -m 1024 -nic user,model=e1000
 
+En los releases de GitHub va comprimida (`basic-os-VERSION-live.iso.xz`, unos 2.5 MB): `xz -d` antes de grabarla o de
+usarla con Ventoy.
+
 Necesita `xorriso` (Arch: `sudo pacman -S libisoburn`). `LIVE_MB=256` cambia el tamano del disco del sistema (lo que
 quede libre es para lo que bajes con PKG mientras corre).
 

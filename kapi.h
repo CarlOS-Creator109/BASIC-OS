@@ -254,7 +254,7 @@ struct kapi {
     long (*binload)(int op, const char *spec, const void *buf, unsigned len, const char *owner, unsigned long long *out);
     /* v14: forma del puntero del raton: 0 flecha, 1 <-> (borde derecho), 2 ^v (borde de abajo), 3 esquina (diagonal) */
     void (*cursor_shape)(int shape);
-    /* v15: teclas CRUDAS para la ventana. El callback key() de una ventana solo recibe caracteres, y un
+    /* v16: teclas CRUDAS para la ventana. El callback key() de una ventana solo recibe caracteres, y un
      * caracter no dice cuando sueltas la tecla: con eso un juego no puede ni andar, porque no sabe cuanto
      * rato tienes pulsada la W. Un programa que las quiera lo pide con wm_keys(1) (normalmente en su
      * start()) y, MIENTRAS TENGA EL FOCO, su key() recibe ademas scancodes marcados con WK_RAW:
