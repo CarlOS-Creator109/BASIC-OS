@@ -1,10 +1,10 @@
 /* c64.h - emulador de Commodore 64 de BASIC-OS (C64.BIN). Nucleo portable: no usa libc ni el kernel, asi que se
- * prueba igual en Linux (tools/c64/c64test.c) que dentro de BOS (tools/c64/c64bos.c).
+ * prueba igual en Linux (tools/c64/c64test.c) que dentro de BOS (sys/c64app.c).
  *
  * Que emula: CPU 6510 (todos los opcodes oficiales, modo decimal y los ilegales comunes), la memoria con sus bancos
  * (puerto $01), VIC-II PAL por lineas (texto, bitmap, multicolor, ECM, sprites con prioridad y choques, IRQ de raster,
- * lineas malas), las dos CIA (teclado, joystick, timers, TOD, IRQ y NMI) y el SID (registros; el sonido lo hace
- * c64sid.c). La salida es una imagen de 384x272 con los 16 colores del C64 (los mismos indices que la paleta de BOS).
+ * lineas malas), las dos CIA (teclado, joystick, timers, TOD, IRQ y NMI) y el SID (c64sid.c: 3 voces con sus 4
+ * ondas y combinaciones, ADSR como el chip, sync, ring, filtro de 12 dB; todo con enteros). La salida es una imagen de 384x272 con los 16 colores del C64 (los mismos indices que la paleta de BOS).
  *
  * ROMs: las de MEGA65 Open ROMs (LGPL-3.0, tools/c64/roms) de serie; las originales si el usuario las pone. */
 #ifndef C64_EMU_H
@@ -18,6 +18,7 @@ typedef unsigned int   c64u32;
 #define C64_H 272                       /* 200 + bordes de 36 */
 #define C64_LINES 312                   /* PAL */
 #define C64_CYCLES 63                   /* ciclos por linea */
+#define C64_FRAME_CYC (C64_LINES * C64_CYCLES)
 
 struct c64cia {
     c64u8 pra, prb, ddra, ddrb;
@@ -57,9 +58,18 @@ struct c64 {
     /* salida */
     c64u8 *fb;                          /* C64_W * C64_H, indices 0-15 */
     int frame;
-    /* sonido: c64sid.c pone esto */
-    void (*sid_write)(void *u, int reg, int val, long long cyc);
-    void *sid_user;
+    /* sonido (c64sid.c): las escrituras al SID de este cuadro, con su ciclo, para sonar en su momento */
+    struct c64sid_voz {
+        unsigned long long acc;         /* acumulador de 24 bits, con 16 de fraccion */
+        unsigned lfsr;                  /* ruido */
+        int env, estado, cnt, expcnt;   /* ADSR: nivel 0-255, 0 ataque / 1 decaimiento / 2 relajacion */
+        int gate, msb_sube;
+    } sv[3];
+    int sf_lp, sf_bp;                   /* filtro */
+    c64u8 sreg[32];                     /* registros tal como los ve el sintetizador */
+    struct { unsigned cyc; c64u8 reg, val; } slog[4096];
+    int slog_n, slog_pend;
+    long long frame_cyc0;
 };
 
 void c64_init(struct c64 *c, const c64u8 *basic, const c64u8 *kernal, const c64u8 *chargen, c64u8 *fb);
@@ -70,6 +80,9 @@ int  c64_key_ascii(int ch, int *col, int *row, int *shift); /* tecla para un car
 int  c64_load_prg(struct c64 *c, const c64u8 *d, int n); /* mete un .PRG en memoria (como LOAD"X",8,1) */
 c64u8 c64_peek(struct c64 *c, int a);
 void c64_poke(struct c64 *c, int a, int v);
+/* sonido del ultimo cuadro: n muestras mono (n = muestras por segundo / 50, p. ej. 882 a 44100 Hz). Llamarla
+ * despues de cada c64_frame; si no se llama, el SID sigue igual (mudo) sin perder el estado. */
+void c64_sid_render(struct c64 *c, short *out, int n);
 
 /* matriz: columnas (PA0-7) x filas (PB0-7) */
 #define C64K(col, row) ((col) * 8 + (row))

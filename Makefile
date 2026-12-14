@@ -344,17 +344,17 @@ DOOM.ELF: $(SYSDIR)/doom.pie.o $(LIBO_PIE) modpie.ld
 #      /C64/ABIERTAS = Open ROMs de MEGA65 (LGPL-3.0+); si pones los originales en /C64 se usan esos. Solo 64 bits. ----
 C64DIR := tools/c64
 C64ROMS := $(C64DIR)/roms/BASIC.ROM $(C64DIR)/roms/KERNAL.ROM $(C64DIR)/roms/CHARGEN.ROM
-$(SYSDIR)/c64app.pie.o: $(SYSDIR)/c64app.c $(C64DIR)/c64.c $(C64DIR)/c64.h kapi.h mod_head.h
+$(SYSDIR)/c64app.pie.o: $(SYSDIR)/c64app.c $(C64DIR)/c64.c $(C64DIR)/c64sid.c $(C64DIR)/c64.h kapi.h mod_head.h
 	$(CC) $(filter-out -Os,$(MODCFLAGS_PIE)) -O2 -I. -c $< -o $@
 C64.ELF: $(SYSDIR)/c64app.pie.o $(LIBO_PIE) modpie.ld
 	$(MODLDPIE) $(SYSDIR)/c64app.pie.o $(LIBO_PIE) -o $@
 	@ls -l $@ | awk '{print "C64.ELF: " $$5 " bytes (ELF64 PIE)"}'
 # lo que va a cada imagen BFS: el ELF, los ROMs libres, su licencia y los .PRG de ejemplo
-C64FILES := C64.ELF $(C64ROMS) $(wildcard $(C64DIR)/prg/*.PRG)
+C64FILES := C64.ELF $(C64ROMS) $(wildcard $(C64DIR)/prg/*.PRG $(C64DIR)/prg/*.SID)
 define C64_METER
 tools/mkbfs meter $@ C64.ELF / > /dev/null && tools/mkbfs mkdir $@ /C64 && tools/mkbfs mkdir $@ /C64/ABIERTAS && \
 	for f in $(C64ROMS) $(C64DIR)/roms/LICENCIA.TXT; do tools/mkbfs meter $@ $$f /C64/ABIERTAS > /dev/null; done && \
-	for f in $(wildcard $(C64DIR)/prg/*.PRG); do tools/mkbfs meter $@ $$f /C64 > /dev/null; done
+	for f in $(wildcard $(C64DIR)/prg/*.PRG $(C64DIR)/prg/*.SID); do tools/mkbfs meter $@ $$f /C64 > /dev/null; done
 endef
 
 DOOM.BIN: $(SYSDIR)/doom.o $(LIBO) mod.ld

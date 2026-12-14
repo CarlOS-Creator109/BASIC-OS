@@ -1,5 +1,6 @@
 /* c64.c - nucleo del emulador de C64 (ver c64.h). Sin libc: corre igual en Linux y en BOS. */
 #include "c64.h"
+#include "c64sid.c"
 
 #define FC 0x01
 #define FZ 0x02
@@ -26,8 +27,7 @@ static c64u8 io_read(struct c64 *c, int a)
     if (a < 0xD800) {                               /* SID: casi todo es solo de escritura */
         int r = a & 31;
         if (r == 0x19 || r == 0x1A) return 0xFF;    /* paletas */
-        if (r == 0x1B) { static c64u32 s = 1; s = s * 1103515245u + 12345u; return (c64u8)(s >> 16); }
-        return 0;
+        return (c64u8)sid_leer(c, r);
     }
     if (a < 0xDC00) return (c64u8)(c->color[a & 0x3FF] | 0xF0);
     if (a < 0xDD00) return cia_read(c, &c->cia1, a & 15, 1);
@@ -40,7 +40,7 @@ static void io_write(struct c64 *c, int a, int v)
     if (a < 0xD400) { vic_write(c, a & 63, v); return; }
     if (a < 0xD800) {
         c->sid[a & 31] = (c64u8)v;
-        if (c->sid_write) c->sid_write(c->sid_user, a & 31, v, c->cycles);
+        sid_anotar(c, a & 31, v);
         return;
     }
     if (a < 0xDC00) { c->color[a & 0x3FF] = (c64u8)(v & 15); return; }
@@ -715,6 +715,7 @@ void c64_frame(struct c64 *c)
 {
     static c64u8 fgmask[C64_W + 16];
     int line, den = 0;
+    sid_nuevo_cuadro(c);
     c->vcbase = 0;
     c->display = 0;
     for (line = 0; line < C64_LINES; line++) {
@@ -758,6 +759,7 @@ void c64_reset(struct c64 *c)
     mset(&c->cia1, 0, sizeof c->cia1);
     mset(&c->cia2, 0, sizeof c->cia2);
     mset(c->sid, 0, sizeof c->sid);
+    sid_reset(c);
     c->cia1.ta = c->cia1.tb = c->cia1.la = c->cia1.lb = 0xFFFF;
     c->cia2.ta = c->cia2.tb = c->cia2.la = c->cia2.lb = 0xFFFF;
     c->cia1.tod[3] = 1;

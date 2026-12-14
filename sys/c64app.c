@@ -1,7 +1,8 @@
 /* c64app.c - C64.ELF: emulador de Commodore 64 en una ventana del escritorio.
  *
  * El nucleo (CPU 6510, VIC-II, CIAs) es tools/c64/c64.c, sin libc: el mismo que se prueba en Linux con c64test.
- * Este archivo solo pone la ventana, el teclado, los ROMs y el menu de programas.
+ * Este archivo solo pone la ventana, el teclado, los ROMs, el menu de programas y el sonido (el SID de c64sid.c, por
+ * el flujo de audio del kernel a 44100 Hz; en MEZCLA sale como "C64").
  *
  * ROMs: si en /C64 de algun disco estan BASIC.ROM, KERNAL.ROM y CHARGEN.ROM (los originales, tuyos) se usan esos.
  * Si no, los de /C64/ABIERTAS: las Open ROMs de MEGA65 (LGPL-3.0+), libres pero aun incompletas (su BASIC todavia no
@@ -19,6 +20,9 @@
 #include "mod_head.h"
 #include "../tools/c64/c64.c"
 
+#define SND_HZ 44100
+#define SND_N  (SND_HZ / 50)                /* muestras por cuadro PAL */
+
 typedef unsigned char u8;
 void *memset(void *dst, int c, unsigned long n);
 void *memcpy(void *dst, const void *src, unsigned long n);
@@ -29,6 +33,20 @@ static u8 rom_b[8192], rom_k[8192], rom_c[4096];
 static u8 fb[C64_W * C64_H];
 static u8 prg[65538];
 static int romsrc;                          /* 0 = sin ROMs, 1 = abiertas, 2 = originales */
+static int snd_on;
+static short snd_m[SND_N], snd_st[SND_N * 2];
+
+/* un cuadro del C64 y su sonido (el SID suena por el flujo de audio del kernel, como Doom) */
+static void un_cuadro(void)
+{
+    int i;
+    c64_frame(&C);
+    if (!snd_on) return;
+    c64_sid_render(&C, snd_m, SND_N);
+    if (K->stream(3, 0, 0) > SND_HZ / 6) return;     /* mas de ~170 ms en cola: este cuadro no (que no se atrase) */
+    for (i = 0; i < SND_N; i++) snd_st[i * 2] = snd_st[i * 2 + 1] = snd_m[i];
+    K->stream(1, snd_st, SND_N);
+}
 
 static const char *const discos[] = { "HD0.1:", "HD1.1:", "HD2.1:", "HD3.1:", "HD0:", "HD1:", "USB0.1:", "USB1.1:",
                                       "USB0:", "CD0:", 0 };
@@ -256,7 +274,7 @@ static void cargar_prg(int i)
     int n = K->read(rutas[i], (char *)prg, (int)sizeof prg, &total), a;
     if (n < 3 || (unsigned)n != total) { avisar("NO SE PUDO LEER"); return; }
     c64_reset(&C);                          /* desde cero, como al encender */
-    for (a = 0; a < 200; a++) { armar_matriz(); c64_frame(&C); }
+    for (a = 0; a < 200; a++) { armar_matriz(); c64_frame(&C); }     /* (mudo: el arranque no suena) */
     a = c64_load_prg(&C, prg, n);
     if (a == 0x0801) teclear("RUN\r");
     else if (a >= 0) {                      /* lenguaje maquina suelto: SYS a su direccion */
@@ -344,7 +362,7 @@ static void w_frame(struct wctx *c)
     if (!c->focus) soltar_todo();
     due = t0 + cuadro * 20u;                /* PAL: 50 cuadros por segundo */
     while (now >= due && n < 3) {           /* si nos atrasamos, hasta 3 cuadros de golpe */
-        if (!menu_on) { armar_matriz(); c64_frame(&C); }
+        if (!menu_on) { armar_matriz(); un_cuadro(); }
         cuadro++; n++;
         due = t0 + cuadro * 20u;
     }
@@ -435,6 +453,7 @@ static void w_stop(struct wctx *c)
     (void)c;
     if (K->wm_keys) K->wm_keys(0);
     soltar_todo();
+    if (snd_on) { K->stream(2, 0, 0); snd_on = 0; }
 }
 
 static const struct wapp c64_win = {
@@ -455,6 +474,10 @@ int mod_main(const struct kapi *api)
     }
     c64_init(&C, rom_b, rom_k, rom_c, fb);
     soltar_todo();
+    snd_on = K->stream ? K->stream(0, 0, 0) : 0;
+    if (snd_on) {                           /* ganancia x1: el SID ya sale a nivel completo (la de serie, x6, es para Doom) */
+        K->stream(4, 0, SND_HZ); K->stream(5, 0, 1); K->stream(6, "C64", 0);
+    }
     menu_on = 0;
     K->wm_publish(&c64_win);
     return MOD_WINAPP;

@@ -1,8 +1,10 @@
 # Después de la Pre-Release 2 (en desarrollo)
 
 * **Emulador de Commodore 64** (icono C64, tecla K): CPU 6510, VIC-II con sprites y raster, CIAs, teclado y joystick, en
-  una ventana. Open ROMs de MEGA65 de serie, o tus ROMs originales en /C64. F9 carga los .PRG de /C64. Sin sonido todavía
-  (el SID va después). Ver README, sección Commodore 64.
+  una ventana. Open ROMs de MEGA65 de serie, o tus ROMs originales en /C64. F9 carga los .PRG de /C64.
+* **SID con sonido** (c64sid.c): 3 voces, 4 ondas, ADSR, sync, ring y filtro; suena por el flujo de audio (MEZCLA: C64).
+* **rbsong2prg.py**: una cancion .rbsong pasa a un .PRG (y .SID) con reproductor propio y la letra en pantalla. De
+  ejemplo, DRUNKEN.PRG / DRUNKEN.SID (The Drunken Sailor). Ver README, seccion Commodore 64.
 
 # 0654 Pre-Release 2: varios nucleos, escritorio nuevo, ISO live, sockets y todo reubicable
 

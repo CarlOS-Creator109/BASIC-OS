@@ -857,14 +857,25 @@ deformar). Igual que DOOM, el motor vive en la partición como `C64.ELF` (~29 KB
 - **Núcleo** (`tools/c64/c64.c`, sin libc): CPU 6510 completa (pasa la prueba funcional de Klaus Dormann, también con los opcodes
   ilegales comunes y el modo decimal), bancos por el puerto $01, VIC-II por línea (PAL, 312 líneas: badlines, modos texto/multicolor/
   bitmap/ECM, sprites con expansión, multicolor, prioridad y choques, IRQ de raster, bordes de 38/40 columnas), las dos CIAs
-  (teclado, joystick, temporizadores, reloj TOD, NMI y RESTORE). El SID guarda sus registros pero todavía **no suena** (es lo siguiente).
-  Se prueba en Linux sin BOS: `cc -O2 tools/c64/c64.c tools/c64/c64test.c` (saca capturas .ppm).
+  (teclado, joystick, temporizadores, reloj TOD, NMI y RESTORE).
+- **SID** (`tools/c64/c64sid.c`, solo enteros): 3 voces con triángulo, sierra, pulso, ruido y sus combinaciones, sync, ring,
+  bit TEST, ADSR con los tiempos del chip y su curva exponencial, filtro de 12 dB (pasa-bajos, banda, altos, resonancia),
+  voz 3 apagable y volumen. Cada escritura suena en el ciclo en que se hizo. Sale por el flujo de audio del kernel a
+  44100 Hz (en MEZCLA aparece como **C64**).
+- Se prueba en Linux sin BOS: `cc -O2 tools/c64/c64.c tools/c64/c64test.c -o c64test && ./c64test PRG "run\n" 100`
+  (capturas `.ppm` y el sonido en `/tmp/c64.wav`).
+- **Música propia para el SID:** `tools/c64/rbsong2prg.py CANCION.rbsong SALIDA.PRG [--sid SALIDA.SID] [--voces a,b,c]` pasa una
+  canción de GemTunes/CTTS/FTTS a un programa de C64 con su propio reproductor (200 pasos por segundo con la CIA2, sin
+  depender del KERNAL) y, si se pide, a un `.SID` (PSID v2). square → pulso, triangle → triángulo, saw → sierra, ruido y
+  tambores → ruido, y `voz_<idioma>_<sílaba>` → sierra por el filtro con la letra en pantalla (karaoke). Ensambla con
+  `tools/c64/asm6502.py`, un ensamblador de 6502 mínimo en Python. De ejemplo: `DRUNKEN.PRG` y `DRUNKEN.SID`
+  (*What shall we do with the drunken sailor*, `tools/c64/canciones/`).
 - **ROMs:** `/C64/ABIERTAS` trae las [Open ROMs de MEGA65](https://github.com/MEGA65/open-roms) (libres, LGPL). Ojo: su BASIC
   todavía está incompleto (no tiene FOR ni cuentas con operadores: sale `?NOT IMPLEMENTED ERROR`). Los juegos en código máquina
   van bien. Si copias los **originales** a `/C64` como `BASIC.ROM` (8 KB), `KERNAL.ROM` (8 KB) y `CHARGEN.ROM` (4 KB), se usan
   esos y el título de la ventana deja de decir OPEN ROMS.
 - **Programas:** los `.PRG` de `/C64` de cualquier disco. **F9** los lista: Enter carga y teclea `RUN` solo (o `SYS dirección` si no es
-  BASIC). Trae `BARRAS.PRG` de ejemplo (`tools/c64/mkbarras.py`).
+  BASIC). Trae `BARRAS.PRG` (`tools/c64/mkbarras.py`) y `DRUNKEN.PRG` de ejemplo.
 - **Teclas:** posicionales como en VICE (letras, números, Enter, Retroceso = DEL); los símbolos se escriben como en tu teclado (ES/LA/US)
   y se traducen. Flechas = cursores · **Esc** RUN/STOP · **Tab** C= · **Ctrl** izq. CTRL · **Inicio** CLR/HOME · **RePág** RESTORE ·
   **F1-F8** las del C64 · teclado numérico **8 4 6 2** + **0**/**5**/**Ctrl der.** = joystick · **F10** puerto 1/2 · **F11** reset.
