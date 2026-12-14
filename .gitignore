@@ -81,3 +81,5 @@ build.log
 
 # lo que arma tools/release.sh
 release/
+DOOM1.WAD
+NET.BIN
