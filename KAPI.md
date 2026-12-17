@@ -200,6 +200,18 @@ Desde una ventana basta `c->launch("C64.APP HD0:C64/DRUNKEN.SID")`: el escritori
 abre (o trae al frente) `C64.APP`. Como la aplicación puede estar ya abierta, lo normal es mirar `app_arg(0)` en cada
 `frame()`, no solo al arrancar. ARCHIVOS lo usa para abrir `.SID` y `.PRG` con el emulador de C64.
 
+## Configuración del sistema: `K->tema`, `K->monitor`, `K->vgpu` *(v23)*
+
+```c
+int (*tema)(int n, char *nombre, int max);  /* n >= 0: pone el tema n y lo guarda; -1: solo pregunta. -> cuantos hay */
+int (*monitor)(const char *arg);            /* "1280,720", "AUTO" o "BIOS": pedir otra resolucion; (0) -> 1 si hay pedido */
+int (*vgpu)(void);                          /* 0 = no hay virtio-gpu, 1 = hay pero se usa VBE, 2 = activa */
+```
+
+La resolución no se puede cambiar con el escritorio abierto (todas sus capas son del tamaño de la pantalla). Por eso
+`monitor(arg)` solo deja el pedido: el escritorio lo ve, se cierra, `DESKTOP` aplica `MONITOR arg` y lo vuelve a abrir.
+Es lo que usa CONFIG. El escritorio también entiende `c->launch("!FONDO n")` para cambiar el fondo.
+
 ## Códigos de retorno de `mod_main`
 
 | Valor | Significado |

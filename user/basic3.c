@@ -306,6 +306,7 @@ int  plat_keyb(const char *a)                                 /* KEYB [ES|LA|US]
 }
 void plat_lag(void)                 {}
 int  plat_monitor(const char *a)    { return (int)syscall(410, 0, a); }
+int  plat_desk_monitor(char *o)     { (void)o; return 0; }
 int  plat_font(const char *a)       { return (int)syscall(410, 1, a); }
 
 /* RUN3 dentro de este BASIC: fork + exec + wait, como una shell */

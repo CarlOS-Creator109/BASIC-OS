@@ -211,6 +211,7 @@ struct blk {
     blk_scsi_fn scsi;                   /* comandos SCSI (lectoras de CD); NULL = no */
     void *priv;
     u8  *ram;                           /* ISO live: el disco entero copiado a RAM (lee y escribe aqui) */
+    blk_read_fn nat;                    /* lectura nativa (ahci.c) en vez de la BIOS; NULL = BIOS. Escribe por BIOS */
 };
 int  blk_count(void);
 struct blk *blk_get(int i);
@@ -221,6 +222,8 @@ int  blk_live(void (*prog)(int pct));
 struct blk *blk_boot_ram(void);          /* la de arranque si esta en RAM (live), si no 0 */   /* arranque desde la ISO live: copia el disco a RAM. 1 = si */
 int  blk_api(const char *name, int op, u64 lba, unsigned n, void *buf);
 int  blk_cache(int op, char *out);       /* CACHE: 0 estado, 1 vaciar, 2 apagar, 3 encender -> linea en out */
+int  blk_read_bios(struct blk *b, u64 lba, int n, void *buf);   /* siempre por la BIOS (ahci.c compara con esto) */
+u8  *blk_cache_zona(void);               /* 128 KB al final del banco de la cache (para ahci.c, que aun no entra) */
 void blk_add(struct blk *b);            /* alta de un dispositivo (USB) */
 int  blk_line(int i, char *out);
 
@@ -257,6 +260,7 @@ void ram_init(void);
 #define RAM_BANK_BASE 0x9000000ull      /* ram.c reparte de aqui al final de la RAM */
 
 u64  ram_api(int op, u64 a, unsigned n, const char *who);
+u64  ram_alloc_alto(unsigned n, const char *who);   /* RAM_ALLOC desde arriba: deja los bancos bajos para DMA */
 int  ram_line(int i, char *out);
 /* perf.c: PERFIL */
 void perf_tick(u64 rip, u64 cs, int cpu);

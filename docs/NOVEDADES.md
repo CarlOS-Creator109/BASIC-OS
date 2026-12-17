@@ -1,4 +1,4 @@
-# Después de la Pre-Release 2 (en desarrollo)
+# 0654 Release final (17 de diciembre de 2026): C64 con SID, rendimiento, ~/DESKTOP y CONFIG
 
 * **Emulador de Commodore 64** (icono C64, tecla K): CPU 6510, VIC-II con sprites y raster, CIAs, teclado y joystick, en
   una ventana. Open ROMs de MEGA65 de serie, o tus ROMs originales en /C64. F9 carga los .PRG de /C64.
@@ -10,6 +10,20 @@
 * **Rendimiento** (ver docs/RENDIMIENTO.md): `PERFIL` (perfilador por muestreo, con nombres de funcion de
   KSYMS.TXT), `MEDIR` (disco, memoria y BASIC), `TIMER` en el BASIC y **cache de disco** de 32 MB (`CACHE`): leer
   otra vez lo mismo pasa de ~430 ms a ~3 ms en QEMU.
+* **BASIC 3 veces mas rapido**: las variables y asignaciones ya no se comparan contra todas las palabras clave, y
+  GOTO/GOSUB buscan la linea con busqueda binaria (el FOR de MEDIR: de 870 a 290 ms).
+* `super-basicos.img` y `basic-os-bfs.img` pasan de 1 GB a **512 MB** (la particion usa ~12 MB; se puede agrandar con
+  `make super SUPER_BASE=1024`).
+* **Arreglado: COSMOS y NetSurf no podian bajar del hub** ("no hay tarjeta e1000" / "maximo 32 MB") desde la parte 1 de
+  rendimiento: la cache de disco tomaba un banco de RAM bajo, y BN necesita dos seguidos debajo de 1 GB para la tarjeta.
+  Ahora la cache, PERFIL y MEDIR piden sus bancos desde arriba de la RAM.
+* **`~` es la raiz del disco del sistema** y **`~/DESKTOP`** es el escritorio: lo que crees ahi (`MKDIR JUEGOS` en
+  `~/DESKTOP`, o con ARCHIVOS) sale como icono, y un clic lo abre. `CD`, `LS`, `MKDIR` y `RMDIR` ya entienden rutas
+  relativas y `..`; los listados (LS/DIR y ARCHIVOS) empiezan con `..`.
+* **La terminal del escritorio es la del sistema** (TTY1/TTY2): mismo interprete, misma carpeta y mismo prompt.
+* **CONFIG** (icono del engrane, tecla O): tema de colores, fondo y resolucion con virtio-gpu (cierra el escritorio,
+  cambia la pantalla y lo vuelve a abrir). El tema ya se guarda en el disco (tambien con `TEMA n`).
+* **kapi 23**: `K->tema`, `K->monitor`, `K->vgpu`.
 * **kapi 22, `K->app_arg`**: abrir un archivo con una aplicacion. ARCHIVOS abre .SID y .PRG en el C64.
 * Arreglos: en el C64 las CIA se paraban en las lineas malas del VIC (todo lo que va con timers, incluida la musica de
   los juegos, iba un 5% lento); el reproductor de rbsong2prg perdia pasos al escribir la letra (ahora los cuenta el

@@ -27,5 +27,6 @@ cp pc-basic32.img "release/basic-os-$TAG-disquete-32.img"
 ls -l release
 echo
 echo "Etiqueta: $TAG"
+FLAG=--latest; [ -n "$E" ] && FLAG=--prerelease     # la final sale como la ultima version, no como pre-release
 echo "Subir con gh (desde el repo):"
-echo "  gh release create $TAG --prerelease --title \"BASIC-OS $V ${E:+($(sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h))}\" --notes-file docs/RELEASE-$TAG.md $(pwd)/release/*"
+echo "  gh release create $TAG $FLAG --title \"BASIC-OS $V${E:+ ($(sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h))}\" --notes-file docs/RELEASE-$TAG.md $(pwd)/release/*"

@@ -143,6 +143,8 @@ static void skip_ws(void)
 static int kw(const char *w)
 {
     const char *p = tp;
+    if ((*p & 0xDF) != *w)                      /* la primera letra descarta casi todas sin mas (mayus o minus) */
+        return 0;
     while (*w) {
         if (up(*p) != *w)
             return 0;
@@ -460,6 +462,11 @@ static int primary(void)
     skip_ws();
     c = *tp;
 
+    /* una letra sola es una variable: ninguna funcion tiene una letra, asi que no hace falta probarlas todas */
+    if (is_alpha(c) && !is_alpha(tp[1]) && tp[1] != '$') {
+        tp++;
+        return vars[up(c) - 'A'];
+    }
     if (is_digit(c)) {
         v = 0;
         while (is_digit(*tp)) {
@@ -670,8 +677,13 @@ static int expr(void)
 
 static int find_line(int n)
 {
-    int i;
-    for (i = 0; i < nlines; i++)
+    int lo = 0, hi = nlines - 1, i;
+    while (lo <= hi) {                          /* store_line las guarda ordenadas: busqueda binaria */
+        int m = (lo + hi) / 2;
+        if (prog[m].num == n) return m;
+        if (prog[m].num < n) lo = m + 1; else hi = m - 1;
+    }
+    for (i = 0; i < nlines; i++)                /* por si algo las dejo desordenadas: como antes */
         if (prog[i].num == n)
             return i;
     return -1;
@@ -1708,6 +1720,43 @@ static void dir_cb(const char *name, unsigned int size, int isdir)
     puts_("\"\n");
 }
 
+/* ~ = la raiz del disco del sistema (la primera unidad que contesta). Las rutas sin unidad ("X", "/BIN", "..") de
+ * LS/DIR, CD, MKDIR y RMDIR se resuelven desde la carpeta actual en esa unidad. */
+static char sysdrv[8];
+static void scopy_(char *d, const char *o) { while ((*d++ = *o++)) ; }
+static void nada_cb(const char *n, unsigned int s, int d) { (void)n; (void)s; (void)d; }
+static int sys_drive(void)
+{
+    static const char *const u[] = { "HD0.1:", "HD0:", "HD1.1:", "HD2.1:", "USB0.1:", 0 };
+    char t[10];
+    int i, k;
+    for (i = 0; !sysdrv[0] && u[i]; i++) {
+        for (k = 0; u[i][k]; k++) t[k] = u[i][k];
+        t[k] = '/'; t[k + 1] = 0;
+        if (fs_dir(t, nada_cb) == 0) { t[k] = 0; scopy_(sysdrv, t); }
+    }
+    return sysdrv[0] != 0;
+}
+
+static int rel_spec(char *s)                    /* "X" -> "HD0:/CARPETA/ACTUAL/X" (si ya trae unidad, igual) */
+{
+    char p[96];
+    int k = 0, j;
+    if (has_colon(s) || !sys_drive())
+        return 0;
+    if (s[0] != '/')
+        for (j = 0; cwd[j]; j++) p[k++] = cwd[j];
+    if (k && p[k - 1] != '/') p[k++] = '/';
+    for (j = 0; s[j] && k < 94; j++) p[k++] = s[j];
+    p[k] = 0;
+    cwd_norm(p);
+    scopy_(s, sysdrv);
+    for (k = 0; s[k]; k++) ;
+    for (j = 0; p[j] && k < STR_MAX; j++) s[k++] = p[j];
+    s[k] = 0;
+    return 1;
+}
+
 static void st_drives(void)
 {
     char ln[64];
@@ -1720,16 +1769,21 @@ static void st_drives(void)
         puts_("NO DRIVES\n");
 }
 
-static void st_dir(void)
+static void st_dir(int ls)
 {
     char name[17];
     int i, len, count = 0;
 
     skip_ws();
-    if (*tp && *tp != ':') {                    /* DIR "HD0:" : listado de una unidad */
+    if ((*tp && *tp != ':') || (ls && sys_drive())) {   /* DIR "HD0:" : una carpeta; LS solo: la actual */
         int r;
-        if (!get_spec())
-            return;
+        if (*tp && *tp != ':') {
+            if (!get_spec())
+                return;
+        } else
+            spec[0] = 0;
+        rel_spec(spec);
+        puts_("  DIR \"..\"\n");
         r = fs_dir(spec, dir_cb);
         if (r)
             fs_fail(r);
@@ -1791,6 +1845,7 @@ static void st_mkdir(void)
     int r;
     if (!get_spec())
         return;
+    rel_spec(spec);
     if ((r = fs_mkdir(spec)))
         fs_fail(r);
 }
@@ -1946,19 +2001,23 @@ static int unix_word(void)                       /* comandos de UNIX que no exis
 
 static void st_unix_table(void)
 {
+#ifndef __x86_64__                               /* 32 bits va al limite: la tabla completa esta en el README */
+    puts_("LS=DIR  CAT=TYPE  RM=SCRATCH  CP MV MKDIR RMDIR CD PWD  CLEAR=CLS  MAN=HELP  DF=DRIVES\n");
+#else
     puts_("UNIX/LINUX        PC BASIC\n");
-    puts_("LS [DISCO:]       DIR [\"HD0.1:\"]\n");
+    puts_("LS [CARPETA]      DIR [\"HD0.1:\"]   (LS SOLO: LA CARPETA ACTUAL)\n");
     puts_("CAT ARCHIVO       TYPE \"HD0.1:ARCHIVO\"\n");
     puts_("RM NOMBRE         SCRATCH \"NOMBRE\" (SAVE) O \"HD0.1:/ARCHIVO\" (BFS)\n");
     puts_("CP A B            CP \"HD0.1:/A\",\"HD0.1:/B\"\n");
     puts_("MV A B            MV \"HD0.1:/A\",\"HD0.1:/B\"\n");
-    puts_("MKDIR X           MKDIR \"HD0.1:/X\"   (RMDIR PARA BORRARLA)\n");
+    puts_("MKDIR X           MKDIR X  (EN LA CARPETA ACTUAL; RMDIR PARA BORRARLA)\n");
     puts_("CLEAR             CLS\n");
     puts_("MAN               HELP\n");
     puts_("./PROG.BAS        LOAD \"HD0.1:PROG.BAS\" Y LUEGO RUN\n");
     puts_("LSBLK / DF        DRIVES\n");
     puts_("LSPCI             PCI\n");
-    puts_("CD                TODAVIA NO: LA RUTA VA COMPLETA, O USA BASHTERM\n");
+    puts_("CD X / CD ..      CD X  (~ = LA RAIZ DEL DISCO DEL SISTEMA, ~/DESKTOP = EL ESCRITORIO)\n");
+#endif
 }
 
 static void exec_statement(void)
@@ -1967,7 +2026,9 @@ static void exec_statement(void)
     if (*tp == 0 || *tp == ':')
         return;
 
-    if (up(tp[0]) == 'R' && up(tp[1]) == 'E' && up(tp[2]) == 'M') {
+    if (is_alpha(tp[0]) && !is_alpha(tp[1])) {
+        st_let();                           /* A=..., A$=...: una letra sola nunca es un comando */
+    } else if (up(tp[0]) == 'R' && up(tp[1]) == 'E' && up(tp[2]) == 'M') {
         skip_rest();                        /* REM (tambien REMARK, etc.) */
     } else if (*tp == '\'') {
         skip_rest();
@@ -2068,12 +2129,12 @@ static void exec_statement(void)
     } else if (kw("LOAD")) {
         st_load();
     } else if (kw("DIR") || kw("DIRECTORY") || kw("CATALOG")) {
-        st_dir();
+        st_dir(0);
     } else if (kw("TYPE")) {
         st_type();
     } else if (kw("LS")) {
         const char *rest = alias_quote();
-        st_dir();
+        st_dir(1);
         if (rest && !err) tp = rest;
     } else if (kw("CAT") || kw("MORE") || kw("LESS")) {
         const char *rest = alias_quote();
@@ -2109,6 +2170,12 @@ static void exec_statement(void)
                 nueva[k] = 0;
             }
             cwd_norm(nueva);
+            if (sys_drive()) {                          /* que exista: la busca en el disco del sistema */
+                char t[STR_MAX + 1];
+                scopy_(t, nueva);
+                rel_spec(t);
+                if (fs_dir(t, nada_cb)) { fail("?NO EXISTE ESA CARPETA"); return; }
+            }
             { int k = 0; while (nueva[k]) { cwd[k] = nueva[k]; k++; } cwd[k] = 0; }
             tp = arg + i + (*tp == '"' ? 1 : 0);
         }
@@ -2158,7 +2225,12 @@ static void exec_statement(void)
         if (rest && !err) tp = rest;
     } else if (kw("RMDIR")) {
         const char *rest = alias_quote();
-        st_scratch();
+        if (*tp == '"' && !has_colon(tp)) {     /* RMDIR X: relativa a la carpeta actual */
+            if (!get_spec()) return;
+            rel_spec(spec);
+            if (fs_remove(spec)) fail("?NO SE PUDO BORRAR (TIENE QUE ESTAR VACIA)");
+        } else
+            st_scratch();
         if (rest && !err) tp = rest;
     } else if (kw("MV") || kw("RENAME")) {
         st_mv_cp(0);
@@ -2425,7 +2497,12 @@ static void exec_statement(void)
             plat_putc('\n');
         }
     } else if (kw("DESKTOP")) {
+        char mon[24];
         int r = plat_exec("GUI.SYS");
+        while (r >= 0 && plat_desk_monitor(mon)) {     /* CONFIG pidio otra resolucion: aplicarla y volver a abrirlo */
+            plat_monitor(mon);
+            r = plat_exec("GUI.SYS");
+        }
         if (r < 0)
             exec_fail(r);
     } else if (kw("NET")) {

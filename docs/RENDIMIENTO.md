@@ -27,7 +27,7 @@ todo va mucho más rápido; lo que importa es la proporción.
 | Disco, DOOM1.WAD (4 MB), primera vez | 430 ms (≈ 9,5 MB/s) | 446 ms (igual: la primera siempre va al disco) |
 | Disco, la misma otra vez | 433 ms | **2-5 ms (≈ 90 veces más rápido)** |
 | Memoria (128 MB) | ≈ 200 MB/s | igual |
-| BASIC, `FOR` de 100000 vueltas | ≈ 870 ms | igual (es lo siguiente) |
+| BASIC, `FOR` de 100000 vueltas | ≈ 870 ms | **≈ 290 ms** (con los atajos del intérprete) |
 
 ## Qué se hizo
 
@@ -36,13 +36,24 @@ todo va mucho más rápido; lo que importa es la proporción.
    entera). Solo para discos fijos por BIOS (HD*) con sectores de 512: los USB, CD y disquetes se pueden cambiar sin
    avisar. Se enciende sola si hay 12 bancos o más (~400 MB de RAM).
 
+2. **Intérprete de BASIC 3 veces más rápido** (`basic.c`), sin cambiar cómo se guardan los programas. Medido con
+   callgrind en Linux: el 56% del tiempo se iba en `kw()`, comparando el texto con las ~130 palabras clave. Una
+   asignación (`Y=...`) recorría todas antes de llegar al caso "es una variable", y cada variable de una expresión se
+   probaba contra todas las funciones. Ahora: una letra sola es siempre una variable (ninguna palabra clave tiene una
+   letra), `kw()` descarta por la primera letra sin llamar a nada, y `GOTO`/`GOSUB` buscan la línea con búsqueda
+   binaria. De 5850 a ~2070 instrucciones por vuelta del bucle de prueba; un programa de regresión da la misma salida
+   con el intérprete viejo y el nuevo.
+
 ## Qué sigue (de más a menos impacto)
 
-1. **Tokenizar el BASIC.** Hoy cada sentencia se busca comparando el texto con hasta 137 palabras clave (`kw()`), y
-   `GOTO` recorre el programa desde el principio. En el perfil de `MEDIR`, `kw`, `exec_statement` y `skip_ws` se llevan
-   la mayor parte del tiempo del BASIC.
+1. **Tokenizar el BASIC** del todo (cada palabra clave a un byte al guardar la línea): lo que queda es repartido
+   (`skip_ws`, `primary`, las expresiones), así que ya rinde menos que los atajos.
 2. **Driver de disco propio (IDE y AHCI con DMA).** Cada lectura por la BIOS baja a modo real, reprograma el PIC y el
    PIT, pasa por un búfer de 64 KB y para a todos los núcleos (el candado del kernel). La caché lo esconde para lo que se
    repite; la primera lectura sigue igual de lenta.
+   *Estado en 0654:* `ahci.c` ya está escrito (IDENTIFY y lectura por DMA funcionan) pero **no se compila**. La imagen
+   super engancha la INT 13h y le presenta al sistema una imagen interior como HD0, desplazada dentro del disco real; el
+   driver lee el disco crudo y no sabe ese desplazamiento, así que los datos no cuadran. Falta que la super le pase el
+   desplazamiento al kernel. Queda para después de 0654.
 3. **Candados por subsistema** en vez del candado grande, cuando el disco ya no dependa de la BIOS.
 4. **`-O2` en los caminos calientes** que hoy van con `-Os` para caber.

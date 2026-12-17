@@ -213,7 +213,7 @@ MODLDPIE := $(LD) -m $(LDEMU) -pie --no-dynamic-linker -T modpie.ld -nostdlib -z
 MODCFLAGS_PIE := $(filter-out -fno-pic -fno-pie -O2,$(CFLAGS)) -fPIE -DMOD_ELF -Os
 SYSDIR := sys
 SYSFILES := GUI.SYS=$(SYSDIR)/GUI.SYS PONG.APP=$(SYSDIR)/PONG.APP CALC.APP=$(SYSDIR)/CALC.APP \
-            FONDOFX.ELF=$(SYSDIR)/FONDOFX.ELF FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP C64.APP=$(SYSDIR)/C64.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
+            FONDOFX.ELF=$(SYSDIR)/FONDOFX.ELF FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP C64.APP=$(SYSDIR)/C64.APP CONFIG.APP=$(SYSDIR)/CONFIG.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
             $(foreach i,$(wildcard icons/*.icb),$(shell echo $(notdir $(i)) | tr a-z A-Z)=$(i))
 
 # ARCH=32: estas apps dependen del modo largo (arrancan Linux de 64 bits, iPXE de 64 bits o el motor DOOM de 64 bits)
@@ -303,6 +303,7 @@ $(eval $(call APP,BN,bnapp,0x550000))
 $(eval $(call APP,EDITOR,editor,0x560000))
 $(eval $(call APP,MEZCLA,mezcla,0x580000))
 $(eval $(call APP,C64,c64launch,0x590000))
+$(eval $(call APP,CONFIG,config,0x5B0000))
 # TECLA.APP: comprobador de teclado (scancodes de pulsar y soltar). No viaja en la imagen;
 # para meterlo, anade TECLA.APP=$(SYSDIR)/TECLA.APP a SYSFILES.
 $(eval $(call APP,TECLA,tecla,0x5A0000))
@@ -558,7 +559,7 @@ tools/bvcplay: tools/bvcplay.c
 # ---- BFS (el sistema de archivos de BASIC-OS): herramienta de Linux, prueba y disco de arranque con BFS ----
 #   tools/mkbfs nuevo/meter/sacar/ls/mkdir/rm/mv/info/revisar (ver tools/mkbfs.c)
 #   make bfs-test       operaciones al azar + apagones simulados a media escritura, con fsck
-#   make bfs            basic-os-bfs.img: disco que arranca con todo en una particion BFS (BFS_MB, por defecto 1024)
+#   make bfs            basic-os-bfs.img: disco que arranca con todo en una particion BFS (BFS_MB, por defecto 512)
 tools/mkbfs: tools/mkbfs.c bfs.c bfs.h
 	$(HOSTCC) -O2 -Wall -I. -DBFS_HOST -o $@ tools/mkbfs.c bfs.c
 tools/bfstest: tools/bfstest.c bfs.c bfs.h
@@ -600,7 +601,7 @@ roots: ROOTS.DER
 # V1.3 porque nadie la toco al etiquetar. Ahora cada imagen la dice en voz alta al construirse: si no cuadra
 # con la etiqueta que vas a publicar, se ve antes de subir nada.
 PCBVER := $(shell sed -n 's/^.define PCB_VERSION *"\(.*\)".*/\1/p' version.h) $(shell sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h)
-BFS_MB ?= 1024
+BFS_MB ?= 512
 basic-os-bfs.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
@@ -618,7 +619,7 @@ basic-os-bfs.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BI
 	tools/mkbfs mkdir $@ /FONDOS && for f in tools/deskart/FONDOS/*; do tools/mkbfs meter $@ $$f /FONDOS > /dev/null; done
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
-	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
+	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /DESKTOP
 	$(if $(RUBYEJ),$(foreach f,$(RUBYEJ),tools/mkbfs meter $@ $(f) /HOME/BOS > /dev/null &&) true)
 	tools/mkbfs revisar $@
 	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 512 -nic user,model=e1000)"
@@ -647,7 +648,7 @@ $(LIVEDIR)/BASICOS.IMG: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COS
 	tools/mkbfs mkdir $@ /APPS$(foreach f,$(APPSPRE), && tools/mkbfs meter $@ $(f) /APPS > /dev/null)
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
-	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /VIDEOS
+	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /DESKTOP && tools/mkbfs mkdir $@ /VIDEOS
 	tools/mkbfs revisar $@
 basicos-live.iso: $(LIVEDIR)/BASICOS.IMG
 	@command -v xorriso > /dev/null || { echo "falta xorriso (Arch: sudo pacman -S libisoburn; Debian: apt install xorriso)"; exit 1; }
@@ -709,7 +710,8 @@ $(SUPERDIR)/super.bin: $(SUPERDIR)/super.asm $(SUPERDIR)/hook.bin
 # SUPER_FS=bfs (por defecto): la particion es BFS (tipo 0xB0). SUPER_FS=fat: FAT16 como antes (Linux/BASHTERM la puede
 # montar en /mnt; con BFS, BASHTERM arranca igual pero no ve esos archivos).
 SUPER_FS ?= bfs
-SUPER_BASE ?= 1024
+# MB de la particion BFS (se usan ~12): 512 sobra
+SUPER_BASE ?= 512
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
 build-super/completo64.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
@@ -731,7 +733,7 @@ build-super/completo64.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF
 	tools/mkbfs mkdir $@ /FONDOS && for f in tools/deskart/FONDOS/*; do tools/mkbfs meter $@ $$f /FONDOS > /dev/null; done
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
-	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP
+	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /DESKTOP
 	$(if $(RUBYEJ),$(foreach f,$(RUBYEJ),tools/mkbfs meter $@ $(f) /HOME/BOS > /dev/null &&) true)
 	tools/mkbfs revisar $@
 else
@@ -776,7 +778,7 @@ bos-kernel.img: $(MINIDIR)/boot.img BN.BIN tools/mkbfs ROOTS.DER $(wildcard user
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
-	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /APPS
+	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /DESKTOP && tools/mkbfs mkdir $@ /APPS
 	tools/mkbfs revisar $@
 	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 512 -nic user,model=e1000)"
 boskernel: bos-kernel.img

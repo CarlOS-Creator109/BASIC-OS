@@ -28,6 +28,7 @@ const char  *plat_eegs_msg(int i);    /* el mensaje i, o 0 cuando se acaban */
 int          plat_capa(int op, int r, int c, int g);   /* el siguiente plat_run3 escribe en esta consola, sin cambiar de pantalla */
 void         plat_color(int fg, int bg);
 int          plat_readline(char *buf, int max);
+int          plat_desk_monitor(char *out);                     /* resolucion pedida por CONFIG (kapi 23) */
 int          plat_break(void);        /* 1 si el usuario pulso ESC */
 void         plat_reboot(void);
 int          plat_peek(unsigned int addr);

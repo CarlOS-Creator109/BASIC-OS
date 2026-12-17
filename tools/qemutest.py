@@ -43,7 +43,7 @@ def keys(s):
 class Q:
     def __init__(self, img, mem="512", extra=None):
         if os.path.exists(SOCK): os.unlink(SOCK)
-        cmd = ["qemu-system-x86_64","-drive","format=raw,file="+img,"-m",mem,
+        cmd = ["qemu-system-x86_64"] + (["-drive","format=raw,file="+img] if img else []) + ["-m",mem,
                "-display","none","-qmp","unix:%s,server,nowait"%SOCK,"-no-reboot"]
         if extra: cmd += extra
         self.p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

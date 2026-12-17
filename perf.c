@@ -48,7 +48,7 @@ void perf_bios(u64 ms)
 int perf_start(void)
 {
     if (!buf) {
-        u64 a = ram_api(RAM_ALLOC, 0, 1, "PERFIL");
+        u64 a = ram_alloc_alto(1, "PERFIL");
         if (!a) return -1;
         buf = (u64 *)(unsigned long)a;
         cap = 0x2000000u / 8;

@@ -14,7 +14,7 @@ BIOS -> boot.asm (512 B) -> stage2.asm (modo real) -> entry.asm (32 -> 64 bits) 
 Al arrancar muestra los datos reales de la máquina:
 
 ```
-PC BASIC 0654 PRE-RELEASE 2 (64-BIT)
+PC BASIC 0654 (64-BIT)
 
 CPU:   AMD TURION(TM) II P520 DUAL-CORE MOBILE @ 2300 MHZ
 RAM:   7616 MB
@@ -28,6 +28,25 @@ READY.
 ```
 
 ## Novedades de la 0654
+
+La **0654** es la release final (17 de diciembre de 2026), después de dos pre-releases. Lleva tres versiones en el
+nombre (la 4, la 5 y la 6) porque se comió las tres de golpe. Notas para descargar y probar:
+[`docs/RELEASE-0654.md`](docs/RELEASE-0654.md).
+
+**Release final (desde la Pre-Release 2):**
+
+- **Commodore 64** (icono C64, tecla K): emulador con CPU 6510, VIC-II, CIAs y **SID con sonido**; carga `.PRG` y
+  reproduce `.SID` (con voces y osciloscopio). `rbsong2prg.py` convierte canciones `.rbsong` a `.PRG`/`.SID`. Ver
+  [Commodore 64](#commodore-64-c64).
+- **Rendimiento**: el BASIC va unas 3 veces más rápido, **caché de disco** de 32 MB (`CACHE`), y `PERFIL`, `MEDIR` y
+  `TIMER` para medir. Ver [`docs/RENDIMIENTO.md`](docs/RENDIMIENTO.md).
+- **`~` y `~/DESKTOP`**: `~` es la raíz del disco del sistema; `CD`, `LS`, `MKDIR` y `RMDIR` entienden rutas relativas y
+  `..`, y lo que hay en `~/DESKTOP` sale como icono en el escritorio. Ver [`~`, la carpeta actual y
+  `~/DESKTOP`](#-la-carpeta-actual-y-desktop).
+- **La terminal del escritorio es la del sistema** (TTY1/TTY2: mismo intérprete, misma carpeta, mismo prompt).
+- **CONFIG**: tema de colores (ya se guarda), fondo y **resolución con virtio-gpu** sin salir del escritorio.
+- `super-basicos.img` mide **512 MB** (antes 1 GB). Arreglado: COSMOS y NetSurf volvieron a bajar del hub.
+- Kapi 23 ([`KAPI.md`](KAPI.md)).
 
 **Pre-Release 2:**
 
@@ -65,7 +84,7 @@ sudo pacman -S --needed nasm gcc make python qemu-system-x86
 make            # genera pc-basic.img (disquete de 1.44 MB) y la de 32 bits
 make run        # la arranca en QEMU (qemu-system-x86_64)
 make test       # prueba el intérprete en el host (con sanitizers), sin arrancar el SO
-make super      # super-basicos.img: el BOS completo (64 y 32 bits, BFS de 1 GB con /APPS, /BIN, /FONDOS...)
+make super      # super-basicos.img: el BOS completo (64 y 32 bits, BFS de 512 MB con /APPS, /BIN, /FONDOS...)
 make boskernel  # bos-kernel.img: el kernel solo, con init en ring 3
 make live       # basicos-live.iso: arranca desde CD/USB y corre en RAM
 tools/release.sh   # deja en release/ lo que se sube a GitHub (con la version de version.h)
@@ -273,7 +292,7 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
 `DESKTOP` abre el escritorio **encima** de la consola (no la reemplaza; `SALIR`/ESC regresa con el texto intacto).
 
 - Ventanas movibles, **redimensionables** (bordes/esquina), maximizar y cerrar.
-- **Barra de tareas (0654 PRE2):** botón **INICIO** con la B (todos los programas, FONDO DE PANTALLA, ORDENAR ICONOS, SALIR DEL
+- **Barra de tareas (0654):** botón **INICIO** con la B (todos los programas, FONDO DE PANTALLA, ORDENAR ICONOS, SALIR DEL
   ESCRITORIO), programas **anclados** (clic derecho en la barra para anclar o quitar), un botón por ventana, el **icono de red**
   (verde = con IP, amarillo = tarjeta sin IP, gris = sin tarjeta) y la hora.
 - **Iconos:** se arrastran a donde quieras (un clic sin moverlos los abre); clic derecho para abrir o anclar. Clic derecho en el
@@ -283,10 +302,15 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
 - **Teclas crudas (kapi 16):** una ventana que llama `K->wm_keys(1)` (o `wt_keys(1)` con WTK) recibe, mientras tiene el foco, cada
   tecla al pulsarla y al soltarla (`WK_RAW | scancode`, con `WK_UP` y `WK_E0`), además de los caracteres de siempre. Es lo que
   necesita un juego para saber cuánto tiempo tienes apretada una tecla.
-- **Terminal en ventana**: mini consola real (hasta 2), ejecuta BASIC (PRINT, PLOT, LINE…). El WM sigue vivo mientras corre el programa.
+- **Terminal en ventana** (TTY1 y TTY2): es el mismo intérprete que la consola del sistema, con la misma carpeta actual y
+  el mismo prompt (`~` / `basic@os READY #:`), como una terminal de Linux sobre la misma shell. El WM sigue vivo mientras
+  corre el programa.
+- **CONFIG** (icono del engrane, tecla O): **tema** de colores (se pone al momento y queda guardado en el disco; también
+  con `TEMA n`), **fondo** del escritorio y **resolución** con virtio-gpu (QEMU `-vga virtio`): al aplicar, el escritorio
+  se cierra, el kernel hace `MONITOR` (también se guarda) y el escritorio vuelve a abrirse solo con la pantalla nueva.
 - Apps (módulos `.APP` en /SYS): PONG, CALC, FILES. Atajos sin ventana enfocada: T/P/C/F/B.
 - **Fondos** (INICIO → FONDO DE PANTALLA, clic derecho en el escritorio, o tecla B): liso (la terminal de abajo nunca se ve),
-  azul, plasma, estrellas, barras, fuego, cubo, y desde la PRE2 **B 3D** (el de serie: el cubo con la B del sistema y estrellas),
+  azul, plasma, estrellas, barras, fuego, cubo, y desde la 0654 **B 3D** (el de serie: el cubo con la B del sistema y estrellas),
   **MAR** (atardecer con un barquito) y **COMPUTADORA** (una compu de los 80 que se prende y muestra el escritorio, la B y a Tux).
   Estos tres salen de `/SYS/FONDOFX.ELF` (gcc -O2 con SSE2), se pintan por franjas en todos los núcleos y solo se repinta lo que
   se mueve; sin el ELF (o en 32 bits) se usa la copia de GUI.SYS.
@@ -491,7 +515,7 @@ tools/mkbfs meter disco.img ../video-prueba /VIDEOS         # una carpeta entera
 tools/mkbfs ls disco.img /VIDEOS
 tools/mkbfs sacar disco.img /JUEGOS/MI\ JUEGO.BAS .          # sacar archivos o carpetas
 tools/mkbfs mkdir | rm | mv | info | revisar disco.img ...
-make bfs HUB_URL=https://... HUB_KEY=...                    # basic-os-bfs.img (BFS_MB=1024) con DOOM, COSMOS, Linux, NET...
+make bfs HUB_URL=https://... HUB_KEY=...                    # basic-os-bfs.img (BFS_MB=512) con DOOM, COSMOS, Linux, NET...
 ```
 
 Lo que todavía no se puede: Linux (BASHTERM) arranca desde un disco BFS pero no lo monta en `/mnt` (sigue buscando una
@@ -522,7 +546,18 @@ BFS es el de siempre de BASIC-OS (INSTALL y `make super` lo usan por defecto), p
 ## Atajos para gente de UNIX/Linux
 `LS` = `DIR`, `CAT`/`MORE`/`LESS` = `TYPE`, `RM` = `SCRATCH`, `CLEAR` = `CLS`, `MAN` = `HELP`, `LSBLK`/`DF` = `DRIVES`,
 `LSPCI` = `PCI`, `PS` = `TAREAS`, `CPUS` = `NUCLEOS`. Aceptan el argumento sin comillas: `LS HD0.1:`, `CAT HD0.1:LEEME.TXT`, `RM JUEGO`. `UNIX` muestra la
-tabla de equivalencias; `CP`, `MV`, `MKDIR`, `CD`... avisan que no existen todavia (para bash de verdad: `BASHTERM`).
+tabla de equivalencias (para bash de verdad: `BASHTERM`).
+
+### `~`, la carpeta actual y `~/DESKTOP`
+`~` es la raíz del **disco del sistema** (la primera unidad que contesta: `HD0.1:`, `HD0:`, `HD1.1:`...). Ahí están
+`APPS`, `BIN`, `HOME`... y **`DESKTOP`**. `CD`, `LS`, `MKDIR` y `RMDIR` entienden rutas sin unidad, desde la carpeta
+actual: `CD DESKTOP`, `CD ..`, `CD /HOME/BOS`, `MKDIR JUEGOS`, `LS` (la carpeta actual; `LS HD1.1:` sigue igual).
+`CD` a una carpeta que no existe da `?NO EXISTE ESA CARPETA`. Los listados empiezan con `..` (subir). `DIR` sin nada
+sigue listando los programas guardados con `SAVE "NOMBRE"`.
+
+**Lo que hay en `~/DESKTOP` sale en el escritorio**, como en Linux: una carpeta o un archivo nuevo ahí aparece como
+icono (se vuelve a mirar cada 2 segundos) y un clic lo abre en ARCHIVOS (los `.SID` y `.PRG`, en el C64). Si el disco
+no la tiene, el escritorio la crea.
 
 ## Compilar BASIC a .BIN (bas2bin)
 `tools/bas2bin` convierte un programa de PC BASIC en un `.BIN` de la tienda (módulo enlazado a 0x9000000) que PKG
@@ -652,7 +687,7 @@ BASIC-OS todavía no tiene procesos completos (cada programa con su memoria), pe
 - **En C con BCC:** `bos_tarea(funcion, arg, "NOMBRE")` (la función lleva `__callback`), `bos_ceder()`, `bos_dormir(ms)`,
   `bos_tarea_matar(n)`, `bos_tarea_actual()`. Con la preempción, una tarea que da vueltas sin ceder ya no traba a las demás
   (prueba: tres bucles que nunca ceden reciben 20 turnos cada uno en un segundo).
-- **Varios núcleos (0654 PRE2):** `NUCLEOS` lista los núcleos y elige el modo (se aplica al reiniciar). En AYUDANTES (de serie)
+- **Varios núcleos (0654):** `NUCLEOS` lista los núcleos y elige el modo (se aplica al reiniciar). En AYUDANTES (de serie)
   los demás núcleos hacen cálculos repartidos (`K->cpu(CPU_RUN, ...)`); en SMP las tareas corren en cualquier núcleo a la vez, con
   un candado grande para el código del kernel, y `TAREAS` dice en qué núcleo va cada una. Ver [`docs/NUCLEOS.md`](docs/NUCLEOS.md).
 - **Lo que sigue:** que los procesos de ring 3 corran también en los demás núcleos.

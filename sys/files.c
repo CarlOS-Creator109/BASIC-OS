@@ -73,6 +73,14 @@ static void list(void)
     }
     status_err = K->dir(path, dircb);
     sort_dirs_first();
+    if (!status_err && nents < MAXE) {          /* ".." arriba de todo: subir un nivel */
+        int i;
+        for (i = nents; i > 0; i--) ents[i] = ents[i - 1];
+        scopy(ents[0].name, "..", NAMEL);
+        ents[0].size = 0;
+        ents[0].kind = 3;
+        nents++;
+    }
 }
 
 static void go_up(void)
@@ -106,7 +114,7 @@ static const struct icon *icon_for(const struct ent *e)
 {
     if (e->kind == 2)
         return (e->name[0] == 'C' && e->name[1] == 'D') ? &ic_cd : &ic_drive;
-    if (e->kind == 1)
+    if (e->kind == 1 || e->kind == 3)
         return &ic_dir;
     return ends_with(e->name, ".BAS") ? &ic_bas : &ic_file;
 }
@@ -143,13 +151,14 @@ static void refrescar(void)
         o += slen(o);
         if (e->kind == 0) { *o++ = '\t'; utoa(o, e->size); }
         else if (e->kind == 1) scopy(o, "\t<CARPETA>", 12);
+        else if (e->kind == 3) scopy(o, "\t<ARRIBA>", 12);
         items[i] = itxt[i];
     }
     if (status_err) { items[0] = "NO SE PUDO LEER (SIN DISCO / FORMATO)"; nents = 0; }
     sel = -1;
     wt_items(c_list, items, status_err ? 1 : nents);
     if (msg) scopy(estado, msg, (int)sizeof estado);
-    else { char *o = utoa(estado, (unsigned)nents); scopy(o, nents == 1 ? " ELEMENTO" : " ELEMENTOS", 12); }
+    else { char *o = utoa(estado, (unsigned)(nents && ents[0].kind == 3 ? nents - 1 : nents)); scopy(o, nents == 1 ? " ELEMENTO" : " ELEMENTOS", 12); }
     wt_text(c_est, estado);
     wt_color(c_est, msg ? C_RED : C_T_TEXTO_DIS, -1);
 }
@@ -177,6 +186,10 @@ static void open_entry(int i)
     int n;
 
     msg = 0;
+    if (e->kind == 3) {
+        go_up();
+        return;
+    }
     if (e->kind == 2) {
         scopy(path, e->name, 90);
         n = slen(path);
@@ -264,6 +277,37 @@ static int on_key(int k)
     return 0;
 }
 
+static int seqs(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+/* kapi 22: ARCHIVOS abierto con una ruta (un icono de ~/DESKTOP): si es carpeta se entra; si es archivo, se va a su
+ * carpeta y se abre como con doble clic. Se mira tambien despues, por si ya estaba abierto. */
+static void abrir_arg(void)
+{
+    const char *a;
+    char p[100];
+    int n, i;
+    if (K->ver < 22 || !K->app_arg || !(a = K->app_arg(0)))
+        return;
+    scopy(p, a, 100);
+    n = slen(p);
+    while (n > 0 && p[n - 1] != '/' && p[n - 1] != ':') n--;
+    if (n <= 0) return;
+    msg = 0;
+    scopy(path, p, 100);                        /* primero como carpeta */
+    list();
+    if (status_err) {                           /* no: es un archivo, a su carpeta */
+        path[p[n - 1] == '/' ? n - 1 : n] = 0;
+        list();
+        for (i = 0; i < nents; i++)
+            if (seqs(ents[i].name, p + n)) { if (view != V_LIST) ver(V_LIST); open_entry(i); break; }
+    }
+    if (view == V_LIST) { refrescar(); ver(V_LIST); }
+}
+
 static void build(void)
 {
     icon_load(&ic_dir, "DIR.ICB");
@@ -289,10 +333,12 @@ static void build(void)
     c_est = wt_label(84, 8, "");
     wt_anchor(c_est, WT_BOTTOM);
     wt_on_key(on_key);
+    wt_on_tick(abrir_arg);
     path[0] = 0;
     list();
     refrescar();
     ver(V_LIST);
+    abrir_arg();
 }
 
 int mod_main(const struct kapi *api)

@@ -96,6 +96,7 @@ static const struct item items[] = {
     { "EDITOR",      "EDITOR.ICB","EDITOR.APP",'E' },
     { "MEZCLA",      "MEZCLA.ICB","MEZCLA.APP",'M' },
     { "C64",         "C64.ICB",   "C64.APP",   'K' },
+    { "CONFIG",      "CONFIG.ICB","CONFIG.APP",'O' },
 };
 #define NITEMS ((int)(sizeof items / sizeof items[0]))
 static struct icon icons[NITEMS];
@@ -107,8 +108,32 @@ static struct xitem xitems[MAXX];
 static struct icon xicons[MAXX];
 static int nx;
 #define NALL (NITEMS + nx)
-static const struct icon *icon_of(int i) { return i < NITEMS ? &icons[i] : &xicons[i - NITEMS]; }
-static const char *label_of(int i) { return i < NITEMS ? items[i].label : xitems[i - NITEMS].label; }
+
+/* lo que hay en ~/DESKTOP (carpetas y archivos) sale en el escritorio, despues de los programas. No va en los menus:
+ * NALL son los programas, NDESK todo lo que se dibuja. Se vuelve a leer cada 2 segundos (scan_desk). */
+#define MAXD 16
+struct ditem { char label[16]; char spec[64]; char dir; };
+static struct ditem ditems[MAXD];
+static int nd;
+static struct icon ic_ddir, ic_dfile, ic_dbas;
+#define NDESK (NALL + nd)
+static int ends_bas(const char *n)
+{
+    int l = 0;
+    while (n[l]) l++;
+    return l > 4 && n[l - 4] == '.' && (n[l - 3] & 0xDF) == 'B' && (n[l - 2] & 0xDF) == 'A' && (n[l - 1] & 0xDF) == 'S';
+}
+static const struct icon *icon_of(int i)
+{
+    if (i < NITEMS) return &icons[i];
+    if (i < NALL) return &xicons[i - NITEMS];
+    i -= NALL;
+    return ditems[i].dir ? &ic_ddir : ends_bas(ditems[i].label) ? &ic_dbas : &ic_dfile;
+}
+static const char *label_of(int i)
+{
+    return i < NITEMS ? items[i].label : i < NALL ? xitems[i - NITEMS].label : ditems[i - NALL].label;
+}
 
 /* ---- zona sucia ---- */
 
@@ -622,6 +647,20 @@ static int prog_find(const char *label)
 
 static void prog_open(int i)
 {
+    if (i >= NALL && i < NDESK) {                       /* de ~/DESKTOP: carpeta o archivo, con ARCHIVOS (o el C64) */
+        const struct ditem *d = &ditems[i - NALL];
+        const char *nm = d->label;
+        char ln[96];
+        int l = 0, k = 0, c64;
+        while (nm[l]) l++;
+        c64 = !d->dir && l > 4 && nm[l - 4] == '.' &&
+              (((nm[l - 3] & 0xDF) == 'S' && (nm[l - 2] & 0xDF) == 'I') || ((nm[l - 3] & 0xDF) == 'P' && (nm[l - 2] & 0xDF) == 'R'));
+        scopy(ln, c64 ? "C64.APP " : "FILES.APP ", 20);
+        while (ln[k]) k++;
+        scopy(ln + k, d->spec, (int)sizeof ln - k);
+        launch(ln);
+        return;
+    }
     if (i >= NITEMS && i < NALL)
         launch_bin(xitems[i - NITEMS].spec);
     else if (i >= 0 && i < NITEMS)
@@ -671,7 +710,7 @@ static void icon_set(int i, int x, int y)
 static int icon_at(int px, int py)                   /* el de mas arriba (el ultimo que se dibuja) */
 {
     int k, x, y;
-    for (k = NALL - 1; k >= 0; k--) {
+    for (k = NDESK - 1; k >= 0; k--) {
         icon_pos(k, &x, &y);
         if (inside(px, py, x, y, ICON_W, ICON_H))
             return k;
@@ -708,7 +747,7 @@ static int drag_icon = -1, drag_moved, drag_sx, drag_sy;
 static void icons_draw(void)
 {
     int i, x, y;
-    for (i = 0; i < NALL; i++) {
+    for (i = 0; i < NDESK; i++) {
         int hot = i == hover_icon || i == drag_icon, len = 0;
         icon_pos(i, &x, &y);
         if (x >= cl_x1 || x + ICON_W <= cl_x0 || y >= cl_y1 || y + ICON_H <= cl_y0)
@@ -1485,10 +1524,19 @@ static int win_new(int term, const struct wapp *app, const char *appname)
             return -1;
         }
         K->con_putc(id, 147);
-        {
-            const char *b = "PC BASIC " PCB_NOMBRE_TERM "  -  TERMINAL EN VENTANA\n\nREADY.\n";
+        {   /* como la consola del sistema (es el mismo interprete, con la misma carpeta actual): su prompt */
+            const char *b = id == 1 ? "PC BASIC " PCB_NOMBRE_TERM "  -  TTY1\n\n" : "PC BASIC " PCB_NOMBRE_TERM "  -  TTY2\n\n";
             while (*b)
                 K->con_putc(id, *b++);
+            if (!K->basic_busy()) {
+                K->con_select(id);
+                K->basic_run("REM");
+                K->con_select(0);
+            } else {
+                b = "READY.\n";
+                while (*b)
+                    K->con_putc(id, *b++);
+            }
         }
     } else {
         scopy(w->title, app->title, (int)sizeof w->title);
@@ -1531,6 +1579,15 @@ static void launch(const char *name)
     if (name[i] == ' ') {                       /* "C64.APP HD0.1:/C64/X.SID": abrir ese archivo con la app (kapi 22) */
         if (K->ver >= 22 && K->app_arg) K->app_arg(name + i + 1);
         name = base;
+    }
+    if (name[0] == '!') {                       /* ordenes del escritorio (CONFIG): "!FONDO 3" */
+        if (name[1] == 'F' && K->ver >= 22 && K->app_arg) {
+            const char *a = K->app_arg(0);
+            int n = 0;
+            while (a && *a >= '0' && *a <= '9') n = n * 10 + *a++ - '0';
+            if (n >= 0 && n < NBG && (n != BG_IMG || wall_n)) { bg_set(n); cfg_save(); }
+        }
+        return;
     }
     if (name[0] == 'T' && name[1] == 'E' && name[2] == 'R') {      /* TERMINAL */
         for (i = 0; i < MAXW; i++)
@@ -1841,6 +1898,58 @@ static void scan_apps(void)
         desk_dirty(0, 0, SW, SH);
 }
 
+/* ---- ~/DESKTOP: lo que haya en esa carpeta del disco del sistema sale como icono en el escritorio ---- */
+static const char *const ddirs[] = { "HD0.1:/DESKTOP", "HD0:/DESKTOP", "HD1.1:/DESKTOP", "HD2.1:/DESKTOP",
+                                     "USB0.1:/DESKTOP", 0 };
+static char desk_dir[20];
+static struct ditem dnew[MAXD];
+static int nnew;
+
+static void dscan_cb(const char *name, unsigned size, int isdir)
+{
+    struct ditem *d;
+    int k;
+    (void)size;
+    if (nnew >= MAXD || name[0] == '.' || !name[0])
+        return;
+    d = &dnew[nnew++];
+    scopy(d->label, name, 16);
+    scopy(d->spec, desk_dir, (int)sizeof d->spec);
+    k = slen(d->spec);
+    d->spec[k++] = '/';
+    scopy(d->spec + k, name, (int)sizeof d->spec - k);
+    d->dir = (char)(isdir != 0);
+}
+
+static void scan_desk(void)
+{
+    int d, i, cambio;
+    nnew = 0;
+    for (d = 0; ddirs[d]; d++) {
+        scopy(desk_dir, ddirs[d], (int)sizeof desk_dir);
+        nnew = 0;
+        if (K->dir(desk_dir, dscan_cb) == 0)
+            break;
+    }
+    if (!ddirs[d]) {                                /* no hay ~/DESKTOP en ningun disco: se crea en el primero que deje */
+        nnew = 0;
+        for (d = 0; ddirs[d]; d++)
+            if (K->ver >= 9 && K->fsop && K->fsop(FSOP_MKDIR, ddirs[d], 0, 0, 0) == 0)
+                break;
+    }
+    cambio = nnew != nd;
+    for (i = 0; i < nnew && !cambio; i++)
+        cambio = !seq(dnew[i].spec, ditems[i].spec) || dnew[i].dir != ditems[i].dir;
+    if (!cambio)
+        return;
+    for (i = 0; i < nnew; i++)
+        ditems[i] = dnew[i];
+    nd = nnew;
+    if (hover_icon >= NDESK) hover_icon = -1;
+    if (drag_icon >= NDESK) drag_icon = -1;
+    desk_dirty(0, 0, SW, SH);
+}
+
 /* ---- terminal en ventana ---- */
 
 static struct win *term_win(void)
@@ -2061,7 +2170,7 @@ static void wm_mouse(void)
         int ic = my < SH - TBAR ? icon_at(mx, my) : -1;
         if (my >= SH - TBAR)
             menu_barra(mx);
-        else if (ic >= 0)
+        else if (ic >= 0 && ic < NALL)
             menu_icono(ic, mx, my);
         else
             menu_escritorio(mx, my);
@@ -2484,6 +2593,11 @@ int mod_main(const struct kapi *api)
     for (i = 0; i < NITEMS; i++)
         icon_load(&icons[i], items[i].icon);
     scan_apps();
+    icon_load(&ic_ddir, "FILES.ICB");                 /* la carpeta grande, como ARCHIVOS */
+    icon_load(&ic_dfile, "FILE.ICB");
+    icon_load(&ic_dbas, "BAS.ICB");
+    nd = 0;
+    scan_desk();
     pal_init();
     wall_luts();
     fx_setup();
@@ -2503,8 +2617,15 @@ int mod_main(const struct kapi *api)
     }
 
     while (!quit) {
+        static unsigned last_desk;
         k = K->poll();
         service();
+        if (K->ms() - last_desk > 2000u && !K->basic_busy()) {   /* alguien creo o borro algo en ~/DESKTOP */
+            last_desk = K->ms();
+            scan_desk();
+        }
+        if (K->ver >= 23 && K->monitor && K->monitor(0))
+            break;                       /* CONFIG pidio otra resolucion: DESKTOP la pone y nos vuelve a abrir */
         keys_tap_sync();                 /* el espia del teclado solo mientras lo quiera quien tiene el foco */
         keys_pump();                     /* scancodes (pulsar y soltar) a esa ventana */
         if (K->esc()) {

@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 22
+#define KAPI_VER 23
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -285,6 +285,14 @@ struct kapi {
      * aplicacion lo recoge con set = 0, que lo devuelve y lo borra (0 si no habia). launch("C64.APP HD0.1:/C64/X.SID")
      * del escritorio hace las dos cosas: guarda lo que va despues del espacio y abre C64.APP. */
     const char *(*app_arg)(const char *set);
+    /* v23 (CONFIG): tema(n, nombre, max) pone el tema n (y queda guardado en el disco); n = -1 solo pregunta. Devuelve
+     * cuantos temas hay (-1 si n no existe) y deja en nombre el del tema puesto.
+     * monitor(arg) con arg = "1280,720", "AUTO" o "BIOS": pide cambiar la resolucion. El escritorio lo ve con
+     * monitor(0) != 0 y se cierra; el kernel aplica MONITOR (se guarda en el disco) y vuelve a abrir el escritorio.
+     * vgpu(): 0 = no hay virtio-gpu (la resolucion la elige la BIOS), 1 = hay pero se usa VBE, 2 = activa. */
+    int (*tema)(int n, char *nombre, int max);
+    int (*monitor)(const char *arg);
+    int (*vgpu)(void);
 };
 
 /* teclas crudas de una ventana (ver wm_keys) */

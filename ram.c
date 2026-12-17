@@ -145,6 +145,23 @@ static int bank_of(u64 addr)
  *   RAM_FREE   a = direccion que dio RAM_ALLOC -> 0 bien, -1 no era un prestamo
  *   RAM_FREEALL who = nombre: devuelve todo lo de ese dueno -> bancos devueltos
  *   RAM_INFO   n = 0 total de bancos, 1 libres, 2 tamano de banco, 3 final de la RAM, 4 primer banco */
+/* lo mismo que RAM_ALLOC, pero desde el final de la RAM hacia abajo. Para lo del kernel que no necesita estar
+ * abajo (la cache de disco, PERFIL, MEDIR): los bancos de debajo de 1 GB quedan para quien hace DMA de 32 bits o
+ * con identidad (BN pide dos seguidos ahi para la tarjeta de red; con la cache abajo, ya no le cabian). */
+u64 ram_alloc_alto(unsigned n, const char *who)
+{
+    int i, k;
+    if (!n || n > MAXBANKS) return 0;
+    for (i = nbanks - (int)n; i >= 0; i--) {
+        for (k = 0; k < (int)n && state[i + k] == B_FREE; k++) ;
+        if (k < (int)n) continue;
+        for (k = 0; k < (int)n; k++) { state[i + k] = k ? B_CONT : B_USED; set_owner(i + k, who ? who : "?"); }
+        count[i] = (u16)n;
+        return BANK_BASE + (u64)i * BANK_SIZE;
+    }
+    return 0;
+}
+
 u64 ram_api(int op, u64 a, unsigned n, const char *who)
 {
     int i, k;

@@ -21,12 +21,18 @@ void plat_putc(char c)                    { vga_putc(c); }
 int  plat_col(void)                       { return vga_col(); }
 void plat_clear(void)                     { vga_clear(); bmg_api(8, 0, 0, 0, 0); }
 
+static int cfg_tema;                       /* sector de ajustes [15]: tema + 1 (0 = el de fabrica) */
+static int keyb_save(int l);
 int plat_tema(int n, char *nombre, int max)
 {
     const char *s;
     int i;
-    if (n >= 0 && vga_tema(n) < 0)
-        return -1;
+    if (n >= 0) {
+        if (vga_tema(n) < 0)
+            return -1;
+        cfg_tema = n + 1;
+        keyb_save(kbd_get_layout());
+    }
     s = vga_tema_nombre(vga_tema_n());
     for (i = 0; i < max - 1 && s[i]; i++)
         nombre[i] = s[i];
@@ -87,7 +93,7 @@ static char *med_num(char *o, u64 v)
 static char *med_txt(char *o, const char *s) { while (*s) *o++ = *s++; return o; }
 int plat_medir(int prueba, const char *arg, char *out)
 {
-    u64 bank = ram_api(RAM_ALLOC, 0, 1, "MEDIR");
+    u64 bank = ram_alloc_alto(1, "MEDIR");
     char *o = out;
     u8 *b;
     if (!bank) { med_txt(out, "MEDIR: NO HAY UN BANCO DE RAM LIBRE")[0] = 0; return -1; }
@@ -114,6 +120,9 @@ int plat_medir(int prueba, const char *arg, char *out)
             o = med_num(o, (u64)(t2 - t1)); o = med_txt(o, " MS = ");
             o = med_num(o, (u64)r * 1000 / 1024 / ((t2 - t1) ? (t2 - t1) : 1)); o = med_txt(o, " KB/S");
             o = med_txt(o, i == r ? "  (IGUALES)" : "  (DISTINTOS! LA CACHE FALLA)");
+            {   u32 suma = 0; int q;                /* para comparar con el archivo de verdad: SUMA = sum(byte*(i%251+1)) */
+                for (q = 0; q < r; q++) suma += (u32)b[q] * (u32)(q % 251 + 1);
+                o = med_txt(o, " SUMA "); o = med_num(o, suma); }
         }
     } else {                                    /* memoria: 16 MB de un lado al otro, 8 veces */
         unsigned t0, t1;
@@ -404,6 +413,27 @@ static const char *api_app_arg(const char *set)
     return arg_out;
 }
 
+/* kapi 23: CONFIG pide otra resolucion; el escritorio se cierra y DESKTOP (basic.c) la aplica y lo vuelve a abrir */
+static char mon_pend[24];
+static int api_monitor(const char *arg)
+{
+    int i;
+    if (!arg) return mon_pend[0] != 0;
+    for (i = 0; arg[i] && i < 23; i++) mon_pend[i] = arg[i];
+    mon_pend[i] = 0;
+    return 0;
+}
+int plat_desk_monitor(char *out)                        /* lo pendiente (y lo borra); 0 si no hay */
+{
+    int i;
+    if (!mon_pend[0]) return 0;
+    for (i = 0; mon_pend[i]; i++) out[i] = mon_pend[i];
+    out[i] = 0;
+    mon_pend[0] = 0;
+    return 1;
+}
+static int api_vgpu(void) { return vgpu_active() ? 2 : vgpu_present() ? 1 : 0; }
+
 extern const struct wtk_api wtk_core;    /* wtkcore.c */
 const struct kapi kernel_api = {
     KAPI_VER, api_scr_w, api_scr_h, api_poll, api_mouse, api_ms, api_sleep, api_sound, blk_line,
@@ -421,7 +451,8 @@ const struct kapi kernel_api = {
     fb_overlay, ram_api, task_api, api_fsop,
     fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again,
     bin_api, fb_cursor_shape, api_wm_keys, api_handoff_prep, &wtk_core, vga_gui_active,
-    vga_pal_set, net_state, cpu_api, api_app_arg
+    vga_pal_set, net_state, cpu_api, api_app_arg,
+    plat_tema, api_monitor, api_vgpu
 };
 
 static int is_gui(const char *n)
@@ -649,6 +680,7 @@ static int keyb_load(void)
     cfg_mw = sec[10] | sec[11] << 8;
     cfg_mh = sec[12] | sec[13] << 8;
     cfg_cpu = sec[14] <= SMP_TODO ? sec[14] : 0;  /* NUCLEOS (0 = no se eligio: ayudantes) */
+    cfg_tema = sec[15];
     return sec[8] < KB_COUNT ? sec[8] : -1;
 }
 
@@ -665,6 +697,7 @@ static int keyb_save(int l)
     sec[10] = (u8)cfg_mw; sec[11] = (u8)(cfg_mw >> 8);
     sec[12] = (u8)cfg_mh; sec[13] = (u8)(cfg_mh >> 8);
     sec[14] = (u8)cfg_cpu;
+    sec[15] = (u8)cfg_tema;
     return plat_disk_write(KEYB_LBA, sec);
 }
 
@@ -763,6 +796,8 @@ static void keyb_boot(void)
     int saved = keyb_load(), r, moved = 0;
     if (saved >= 0)
         kbd_set_layout(saved);
+    if (cfg_tema)                                       /* tema guardado con TEMA o CONFIG */
+        vga_tema(cfg_tema - 1);
     if (cfg_mw && vgpu_present())                       /* resolucion guardada con MONITOR (virtio-gpu) */
         moved = monitor_apply(cfg_mw, cfg_mh) == 0;
     if (moved && !cfg_font) {

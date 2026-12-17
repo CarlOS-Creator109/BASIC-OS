@@ -220,6 +220,17 @@ static int bios_xfer(struct blk *b, u64 lba, int n, void *buf, int wr)
     return 0;
 }
 
+/* lectura de un disco de la BIOS: nativa (AHCI) si esta enganchada; si falla, ese disco vuelve a la BIOS */
+int blk_read_bios(struct blk *b, u64 lba, int n, void *buf) { return bios_xfer(b, lba, n, buf, 0); }
+static int dev_leer(struct blk *b, u64 lba, int n, void *buf)
+{
+    if (b->nat) {
+        if (!b->nat(b, lba, n, buf)) return 0;
+        b->nat = 0;                             /* fallo: de aqui en adelante, la BIOS (que siempre ha funcionado) */
+    }
+    return bios_xfer(b, lba, n, buf, 0);
+}
+
 /* ---- cache de bloques (64 bits) ----
  * Los discos que se leen por la BIOS van lentos: cada lectura baja a modo real y pasa por un bufer de 64 KB. Lo que se
  * lee seguido (carpetas, la FAT, los ICB, los modulos de /SYS) se guarda en un banco de RAM de 32 MB: lineas de 4 KB
@@ -247,7 +258,7 @@ static int cl_lista(void)
     cl_estado = -1;
     if (ram_api(RAM_INFO, 0, 0, 0) < 12)          /* con poca RAM (menos de ~400 MB) no vale la pena */
         return 0;
-    bank = ram_api(RAM_ALLOC, 0, 1, "CACHE");
+    bank = ram_alloc_alto(1, "CACHE");
     if (!bank) return 0;
     cl_dat = (u8 *)(unsigned long)bank;
     cl_meta = (struct cl_meta *)(cl_dat + (u64)CL_N * CL_BYTES);
@@ -304,7 +315,7 @@ static int cl_leer(struct blk *b, u64 lba, int n, u8 *buf)
             u64 m = l, i;
             while (m + 1 <= l1 && m + 1 - l < 16 && cl_busca(cl_clave(b, m + 1)) < 0) m++;
             if ((m + 1) * CL_SEC > b->sectors) return -1;      /* la ultima linea del disco no esta entera */
-            if (bios_xfer(b, l * CL_SEC, (int)((m - l + 1) * CL_SEC), cl_tmp, 0)) return 1;
+            if (dev_leer(b, l * CL_SEC, (int)((m - l + 1) * CL_SEC), cl_tmp)) return 1;
             for (i = l; i <= m; i++) {
                 int d = cl_hueco(cl_clave(b, i));
                 u64 a = i * CL_SEC > lba ? i * CL_SEC : lba, z = (i + 1) * CL_SEC < lba + (u64)n ? (i + 1) * CL_SEC : lba + (u64)n;
@@ -329,6 +340,15 @@ static void cl_escrito(struct blk *b, u64 lba, int n, const u8 *buf)   /* lo esc
         z = (l + 1) * CL_SEC < lba + (u64)n ? (l + 1) * CL_SEC : lba + (u64)n;
         memcpy(cl_dat + (u64)k * CL_BYTES + (a - l * CL_SEC) * 512, buf + (a - lba) * 512, (size_t)(z - a) * 512);
     }
+}
+
+u8 *blk_cache_zona(void)                        /* los ultimos 128 KB del banco (despues de la tabla y cl_tmp) */
+{
+    u8 *z;
+    if (!cl_lista()) return 0;
+    z = cl_dat + 0x2000000 - 0x20000;
+    if ((u64)(unsigned long)z + 0x20000 > 0x100000000ull) return 0;   /* el DMA de 32 bits no llega */
+    return z;
 }
 
 /* CACHE: 0 = estado en una linea, 1 = vaciar, 2 = apagar, 3 = encender */
@@ -367,6 +387,7 @@ int blk_cache(int op, char *out)
     return cl_estado;
 }
 #else
+u8 *blk_cache_zona(void) { return 0; }
 int blk_cache(int op, char *out) { const char *t = "CACHE DE DISCO: SOLO EN 64 BITS"; (void)op; while (*t) *out++ = *t++; *out = 0; return -1; }
 #endif
 
@@ -387,7 +408,7 @@ int blk_read(struct blk *b, u64 lba, int n, void *buf)
         if (r >= 0) return r;                   /* -1: el final del disco no llena una linea; directo */
     }
 #endif
-    return bios_xfer(b, lba, n, buf, 0);
+    return dev_leer(b, lba, n, buf);
 }
 
 /* escritura por BIOS (solo discos que ve la BIOS: no USB nativo ni CD) */
