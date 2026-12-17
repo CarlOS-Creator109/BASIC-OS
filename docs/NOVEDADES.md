@@ -7,6 +7,9 @@
   ejemplo, DRUNKEN.PRG / DRUNKEN.SID (The Drunken Sailor). Ver README, seccion Commodore 64.
 * **Reproductor de .SID** dentro del C64 (F9 o doble clic en ARCHIVOS): titulo, autor, voces y osciloscopio; sale en
   MEZCLA como "C64".
+* **Rendimiento** (ver docs/RENDIMIENTO.md): `PERFIL` (perfilador por muestreo, con nombres de funcion de
+  KSYMS.TXT), `MEDIR` (disco, memoria y BASIC), `TIMER` en el BASIC y **cache de disco** de 32 MB (`CACHE`): leer
+  otra vez lo mismo pasa de ~430 ms a ~3 ms en QEMU.
 * **kapi 22, `K->app_arg`**: abrir un archivo con una aplicacion. ARCHIVOS abre .SID y .PRG en el C64.
 * Arreglos: en el C64 las CIA se paraban en las lineas malas del VIC (todo lo que va con timers, incluida la musica de
   los juegos, iba un 5% lento); el reproductor de rbsong2prg perdia pasos al escribir la letra (ahora los cuenta el

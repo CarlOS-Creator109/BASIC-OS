@@ -220,6 +220,7 @@ int  blk_write(struct blk *b, u64 lba, int n, const void *buf);
 int  blk_live(void (*prog)(int pct));
 struct blk *blk_boot_ram(void);          /* la de arranque si esta en RAM (live), si no 0 */   /* arranque desde la ISO live: copia el disco a RAM. 1 = si */
 int  blk_api(const char *name, int op, u64 lba, unsigned n, void *buf);
+int  blk_cache(int op, char *out);       /* CACHE: 0 estado, 1 vaciar, 2 apagar, 3 encender -> linea en out */
 void blk_add(struct blk *b);            /* alta de un dispositivo (USB) */
 int  blk_line(int i, char *out);
 
@@ -257,6 +258,11 @@ void ram_init(void);
 
 u64  ram_api(int op, u64 a, unsigned n, const char *who);
 int  ram_line(int i, char *out);
+/* perf.c: PERFIL */
+void perf_tick(u64 rip, u64 cs, int cpu);
+void perf_bios(u64 ms);
+int  perf_start(void);
+int  perf_line(int i, int n_top, char *out);
 int  ram_ok(u64 addr);
 
 /* fd.c - descriptores de archivo (ver kapi.h: O_*, SEEK_*, FDERR_*) */

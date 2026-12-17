@@ -493,6 +493,7 @@ static int primary(void)
     if (kw("SGN")) { v = paren_arg(); return v > 0 ? 1 : (v < 0 ? -1 : 0); }
     if (kw("SQR")) { v = paren_arg(); return isqrt(v); }
     if (kw("RND")) { v = paren_arg(); return v > 0 ? (int)(rnd32() % (unsigned int)v) : 0; }
+    if (kw("TIMER")) return (int)plat_ms();     /* milisegundos desde el arranque */
     if (kw("FRE")) { (void)paren_arg(); return basic_bytes_free(); }
     if (kw("PEEK")) { v = paren_arg(); return plat_peek((unsigned int)v); }
     if (kw("LEN"))  return str_numfn(0);
@@ -2172,6 +2173,52 @@ static void exec_statement(void)
         a[n] = 0;
         if (plat_nucleos(a) < 0)
             fail("USE NUCLEOS, NUCLEOS SMP, NUCLEOS AYUDANTES O NUCLEOS UNO");
+#ifdef __x86_64__                             /* PERFIL, MEDIR y CACHE: solo 64 bits (el de 32 va al limite) */
+    } else if (kw("CACHE")) {              /* CACHE, CACHE VACIAR, CACHE OFF, CACHE ON */
+        char ln[128];
+        int op = 0;
+        skip_ws();
+        if (kw("VACIAR")) op = 1;
+        else if (kw("OFF")) op = 2;
+        else if (kw("ON")) op = 3;
+        plat_cache(op, ln);
+        puts_(ln);
+        plat_putc('\n');
+    } else if (kw("MEDIR")) {               /* MEDIR ["archivo"]: disco, memoria y el propio BASIC */
+        char ln[160], arg[100];
+        int n = 0;
+        unsigned t0, t1;
+        skip_ws();
+        if (*tp == '"') {
+            tp++;
+            while (*tp && *tp != '"' && n < 99) arg[n++] = *tp++;
+            if (*tp == '"') tp++;
+        }
+        arg[n] = 0;
+        puts_("MIDIENDO...\n");
+        plat_medir(0, arg, ln); puts_(ln); plat_putc('\n');
+        plat_medir(1, 0, ln); puts_(ln); plat_putc('\n');
+        t0 = plat_ms();
+        basic_do("FOR Z=1 TO 100000:Y=Z*3-Z/2+Y/7:NEXT");   /* (usa Y y Z) */
+        t1 = plat_ms();
+        puts_("BASIC: FOR DE 100000 VUELTAS EN ");
+        print_int((int)(t1 - t0));
+        puts_(" MS\n");
+    } else if (kw("PERFIL")) {             /* PERFIL ON empieza a muestrear; PERFIL [n] para y muestra el top */
+        char ln[96];
+        int i, t = 0;
+        skip_ws();
+        if (kw("ON")) {
+            if (plat_perfil_on() < 0) fail("PERFIL: NO HAY UN BANCO DE RAM LIBRE");
+            else puts_("PERFIL: MIDIENDO (PERFIL PARA VER EL RESULTADO)\n");
+        } else {
+            if (*tp >= '0' && *tp <= '9') t = (int)expr();
+            for (i = 0; plat_perfil_line(i, t, ln); i++) {
+                puts_(ln);
+                plat_putc('\n');
+            }
+        }
+#endif
     } else if (kw("TAREAS") || kw("PS")) {
         char ln[96];
         int i;

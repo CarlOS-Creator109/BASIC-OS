@@ -315,6 +315,7 @@ void irq_bios_leave(u64 st)
     t1 = bda_ticks();
     counts = (u64)(t1 - bios_t0) * 65536ull + (c ? 65536u - c : 0) + bios_rem;
     irq_ticks += counts / 1193;                 /* 1193 cuentas = 1 ms */
+    perf_bios(counts / 1193);                   /* PERFIL: ese tiempo se fue en la BIOS */
     bios_rem = counts % 1193;
     irq_kernel_mode();
     smp_fix_gs();                               /* la BIOS recargo GS: otra vez la del nucleo 0 */
@@ -335,6 +336,7 @@ void irq_shutdown(void)
 u64 irq0_handler(struct frame *f)
 {
     irq_ticks++;
+    perf_tick(f->rip, f->cs, 0);
     outb(0x20, 0x20);
     if (smp_mode_now() == SMP_TODO) {
         /* SMP: lo de abajo es codigo del kernel. Si el candado lo tiene otro nucleo, este tic se salta (el contador
@@ -435,6 +437,7 @@ u64 ap_timer_handler(struct frame *f)
     static unsigned n[16];
     int me = cpu_self();
     lapic_eoi();
+    perf_tick(f->rip, f->cs, me);
     if (++n[me & 15] % SLICE || f->cs != 0x08 || f->rip < 0x9000000ull)
         return 0;
     if (!bkl_try())

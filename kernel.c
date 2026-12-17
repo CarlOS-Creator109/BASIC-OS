@@ -69,6 +69,77 @@ const char *plat_audio_info(void)         { return audio_info(); }
 int  plat_pci_line(int i, char *out)      { return pci_line(i, out); }
 int  plat_ram_line(int i, char *out)      { return ram_line(i, out); }
 int  plat_task_line(int i, char *out)     { return task_line(i, out); }
+static unsigned int api_ms(void);
+int  plat_perfil_on(void)                 { return perf_start(); }
+int  plat_cache(int op, char *out)        { return blk_cache(op, out); }
+unsigned int plat_ms(void)                { return api_ms(); }
+
+#ifdef __x86_64__
+/* MEDIR: pruebas fijas para comparar antes y despues de optimizar. Usan un banco de RAM prestado. */
+static char *med_num(char *o, u64 v)
+{
+    char t[24];
+    int k = 0;
+    do { t[k++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (k) *o++ = t[--k];
+    return o;
+}
+static char *med_txt(char *o, const char *s) { while (*s) *o++ = *s++; return o; }
+int plat_medir(int prueba, const char *arg, char *out)
+{
+    u64 bank = ram_api(RAM_ALLOC, 0, 1, "MEDIR");
+    char *o = out;
+    u8 *b;
+    if (!bank) { med_txt(out, "MEDIR: NO HAY UN BANCO DE RAM LIBRE")[0] = 0; return -1; }
+    b = (u8 *)(unsigned long)bank;
+    if (prueba == 0) {                          /* disco: el mismo archivo dos veces (la segunda ve la cache) */
+        static const char *const def[] = { "HD0.1:DOOM1.WAD", "HD1.1:DOOM1.WAD", "HD0:DOOM1.WAD", "USB0.1:DOOM1.WAD",
+                                           "HD0.1:BZIMAGE", "HD0:BZIMAGE", 0 };
+        unsigned tot = 0, t0, t1, t2;
+        int r = -1, i;
+        const char *usado = arg;
+        char tmp[128];
+        if (arg && *arg) r = fs_read(arg, (char *)b, 0xF00000, &tot);
+        else for (i = 0; def[i] && r < 0; i++) { usado = def[i]; r = fs_read(def[i], (char *)b, 0xF00000, &tot); }
+        if (r <= 0) { o = med_txt(o, "DISCO: NO PUDE LEER "); o = med_txt(o, arg && *arg ? arg : "(NINGUN ARCHIVO DE PRUEBA)"); }
+        else {
+            blk_cache(1, tmp);                  /* la primera, en frio de verdad: sin nada en la cache */
+            t0 = api_ms(); fs_read(usado, (char *)b, 0xF00000, &tot); t1 = api_ms();
+            fs_read(usado, (char *)b + 0x1000000, 0xF00000, &tot); t2 = api_ms();
+            for (i = 0; i < r && b[i] == b[0x1000000 + i]; i++) { }
+            o = med_txt(o, "DISCO: "); o = med_txt(o, usado); o = med_txt(o, " ");
+            o = med_num(o, (u64)r / 1024); o = med_txt(o, " KB  ");
+            o = med_num(o, (u64)(t1 - t0)); o = med_txt(o, " MS = ");
+            o = med_num(o, (u64)r * 1000 / 1024 / ((t1 - t0) ? (t1 - t0) : 1)); o = med_txt(o, " KB/S  OTRA VEZ: ");
+            o = med_num(o, (u64)(t2 - t1)); o = med_txt(o, " MS = ");
+            o = med_num(o, (u64)r * 1000 / 1024 / ((t2 - t1) ? (t2 - t1) : 1)); o = med_txt(o, " KB/S");
+            o = med_txt(o, i == r ? "  (IGUALES)" : "  (DISTINTOS! LA CACHE FALLA)");
+        }
+    } else {                                    /* memoria: 16 MB de un lado al otro, 8 veces */
+        unsigned t0, t1;
+        int i;
+        t0 = api_ms();
+        for (i = 0; i < 8; i++) memcpy(b + (i & 1 ? 0 : 0x1000000), b + (i & 1 ? 0x1000000 : 0), 0x1000000);
+        t1 = api_ms();
+        o = med_txt(o, "MEMORIA: 128 MB COPIADOS EN "); o = med_num(o, (u64)(t1 - t0)); o = med_txt(o, " MS = ");
+        o = med_num(o, (u64)128 * 1000 / ((t1 - t0) ? (t1 - t0) : 1)); o = med_txt(o, " MB/S");
+    }
+    *o = 0;
+    ram_api(RAM_FREE, bank, 0, 0);
+    return 0;
+}
+#else
+int plat_medir(int prueba, const char *arg, char *out)      /* 32 bits: no cabe */
+{
+    const char *m = prueba ? "" : "MEDIR: DISCO Y MEMORIA SOLO EN 64 BITS";
+    int k;
+    (void)arg;
+    for (k = 0; m[k]; k++) out[k] = m[k];
+    out[k] = 0;
+    return 0;
+}
+#endif
+int  plat_perfil_line(int i, int t, char *o) { return perf_line(i, t, o); }
 int  plat_gfx_w(void)                     { return vga_gfx_w(); }
 int  plat_gfx_h(void)                     { return vga_gfx_h(); }
 void plat_plot(int x, int y, int c)       { vga_plot(x, y, c); }

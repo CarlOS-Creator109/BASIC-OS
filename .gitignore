@@ -83,3 +83,4 @@ build.log
 release/
 # emulador de C64 (se compila en un segundo)
 C64.ELF
+KSYMS.TXT

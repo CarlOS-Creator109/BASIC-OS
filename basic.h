@@ -41,6 +41,11 @@ int          plat_ring3(void);        /* RING 3: abre o retoma el BASIC de anill
 int          plat_ring_state(void);   /* 1 = hay un BASIC de anillo 3 en pausa */
 int          plat_task_line(int i, char *out);  /* linea i del comando TAREAS, 0 = no hay mas */
 int          plat_nucleos(const char *arg);     /* NUCLEOS [SMP|AYUDANTES|UNO] */
+unsigned int plat_ms(void);                     /* TIMER: milisegundos desde el arranque */
+int          plat_medir(int prueba, const char *arg, char *out);   /* MEDIR: 0 disco, 1 memoria -> una linea */
+int          plat_cache(int op, char *out);     /* CACHE [VACIAR|OFF|ON] */
+int          plat_perfil_on(void);              /* PERFIL ON: 0 bien, -1 no hay RAM */
+int          plat_perfil_line(int i, int top, char *out);   /* PERFIL [n]: linea i del informe, 0 = no hay mas */
 int          plat_drive_line(int i, char *out);  /* linea de DRIVES, 0 = no hay mas */
 const char  *plat_audio_info(void);             /* estado del audio (texto) */
 int          plat_mouse(int what);              /* 0 = x, 1 = y (coordenadas de PLOT), 2 = botones */

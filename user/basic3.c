@@ -230,6 +230,33 @@ int  plat_nucleos(const char *a)                             /* NUCLEOS: en ring
     return 0;
 }
 int  plat_drive_line(int i, char *o){ return (int)syscall(409, 2, i, o); }
+int  plat_perfil_on(void)           { return -1; }
+int  plat_cache(int op, char *o)    { (void)op; o[0] = 0; return -1; }
+unsigned int plat_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+int  plat_medir(int p, const char *a, char *o)
+{
+    const char *m = p ? "" : "MEDIR: DISCO Y MEMORIA SOLO EN EL BASIC DEL KERNEL";
+    int k;
+    (void)a;
+    for (k = 0; m[k]; k++) o[k] = m[k];
+    o[k] = 0;
+    return 0;
+}               /* PERFIL: solo en el BASIC del kernel */
+int  plat_perfil_line(int i, int t, char *o)
+{
+    const char *m = "PERFIL: SOLO EN EL BASIC DEL KERNEL";
+    int k;
+    (void)t;
+    if (i) return 0;
+    for (k = 0; m[k]; k++) o[k] = m[k];
+    o[k] = 0;
+    return 1;
+}
 const char *plat_audio_info(void)   { return "AUDIO: POR EL KERNEL (SYSCALL)"; }
 int  plat_mouse(int w)              { return (int)syscall(408, w, 0); }
 void plat_beep(int ms, int hz)      { syscall(406, 0, hz, 0, ms); }

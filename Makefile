@@ -59,7 +59,7 @@ endif
 LDFLAGS := -m $(LDEMU) -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
 OBJS := $(ENTRYO) kernel.o wtkcore.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
-        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o smp.o
+        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o smp.o perf.o
 
 # todas las versiones; la de video solo si hay un .BVC (make VIDEO=mi.bvc)
 VIDEO ?= VIDEO.BVC
@@ -98,7 +98,7 @@ entry.o: entry.asm thunk.bin smpt.bin
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
 # de Arch, hacen el codigo mas grande con -O2). basic.o paso a -Os con ring 3 (ahorra ~11 KB). VGA y audio siguen en -O2.
-KOS      := smp.o fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
+KOS      := smp.o perf.o fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
 ifeq ($(ARCH),32)
 KOS      += audio.o      # el de 32 bits (v86 en la web) tiene solo 306 sectores: con WTK en el kernel no cabia
@@ -357,6 +357,10 @@ tools/mkbfs meter $@ C64.ELF / > /dev/null && tools/mkbfs mkdir $@ /C64 && tools
 	for f in $(wildcard $(C64DIR)/prg/*.PRG $(C64DIR)/prg/*.SID); do tools/mkbfs meter $@ $$f /C64 > /dev/null; done
 endef
 
+# ---- PERFIL: los nombres de las funciones (kernel + modulos de /SYS en su ranura) van a la particion ----
+KSYMS.TXT: kernel.elf $(filter %.APP %.SYS,$(foreach f,$(SYSFILES),$(word 2,$(subst =, ,$(f))))) tools/ksyms.py module.c
+	python3 tools/ksyms.py kernel.elf $(SYSDIR) $@
+
 DOOM.BIN: $(SYSDIR)/doom.o $(LIBO) mod.ld
 	$(MODLD) --defsym=MODBASE=0x4000000 $(SYSDIR)/doom.o $(LIBO) -o $(SYSDIR)/doom.elf
 	$(OBJCOPY) -O binary $(SYSDIR)/doom.elf $@
@@ -597,12 +601,13 @@ roots: ROOTS.DER
 # con la etiqueta que vas a publicar, se ve antes de subir nada.
 PCBVER := $(shell sed -n 's/^.define PCB_VERSION *"\(.*\)".*/\1/p' version.h) $(shell sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h)
 BFS_MB ?= 1024
-basic-os-bfs.img: pc-basic.img $(C64FILES) DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
+basic-os-bfs.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
 	tools/mkbfs nuevo $@ $(BFS_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ; do tools/mkbfs meter $@ $$f / > /dev/null; done
 	$(C64_METER)
+	tools/mkbfs meter $@ KSYMS.TXT / > /dev/null
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
 	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
@@ -627,13 +632,14 @@ bfs: basic-os-bfs.img
 # se pueda escribir. Nada se guarda al apagar; INSTALL la pasa a un disco. Necesita xorriso (Arch: libisoburn).
 LIVE_MB ?= 160
 LIVEDIR := build-live
-$(LIVEDIR)/BASICOS.IMG: pc-basic.img $(C64FILES) DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(wildcard user/bin/*.ELF) Makefile
+$(LIVEDIR)/BASICOS.IMG: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(wildcard user/bin/*.ELF) Makefile
 	@echo "   BASIC-OS $(PCBVER) live  ->  $@"
 	mkdir -p $(LIVEDIR)
 	rm -f $@
 	tools/mkbfs nuevo $@ $(LIVE_MB) --arranque pc-basic.img --etiqueta "BASIC-OS Live"
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD); do tools/mkbfs meter $@ $$f / > /dev/null; done
 	$(C64_METER)
+	tools/mkbfs meter $@ KSYMS.TXT / > /dev/null
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
 	[ ! -f tools/net/NET.BIN ] || tools/mkbfs meter $@ tools/net/NET.BIN / > /dev/null
@@ -706,13 +712,14 @@ SUPER_FS ?= bfs
 SUPER_BASE ?= 1024
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
-build-super/completo64.img: pc-basic.img $(C64FILES) DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
+build-super/completo64.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	mkdir -p build-super
 	rm -f $@
 	tools/mkbfs nuevo $@ $(SUPER_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ $(wildcard $(VIDEO)); do tools/mkbfs meter $@ $$f / > /dev/null; done
 	$(C64_METER)
+	tools/mkbfs meter $@ KSYMS.TXT / > /dev/null
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mv $@ /$(notdir $(WAD)) /$(shell echo $(notdir $(WAD)) | tr a-z A-Z)
 	$(if $(wildcard $(VIDEO)),tools/mkbfs mv $@ /$(notdir $(VIDEO)) /$(shell echo $(notdir $(VIDEO)) | tr a-z A-Z))
@@ -799,7 +806,7 @@ test:
 
 clean:
 	rm -rf build32 build-mini bos-kernel.img pc-basic32.img build-super super-basicos.img $(SUPERDIR)/*.bin
-	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN DOOM.ELF COSMOS.ELF C64.ELF ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
+	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN DOOM.ELF COSMOS.ELF C64.ELF KSYMS.TXT ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
 	rm -f $(CMDIR)/*.o $(CMDIR)/cosmos.elf COSMOS.BIN
 	rm -f $(B2B)/*.o $(B2B)/*.elf $(B2B)/*.bin $(B2B)/b2b_blobs.h $(B2B)/bas2bin
 	rm -f *.o *.elf *.bin pc-basic.img pc-basic-doom.img $(SYSDIR)/*.o $(SYSDIR)/*.elf $(SYSDIR)/*.SYS $(SYSDIR)/*.APP apps/*.o apps/*.elf

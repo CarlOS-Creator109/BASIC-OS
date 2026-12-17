@@ -595,6 +595,16 @@ Efectos: NetSurf, un juego y PKG pueden estar abiertos a la vez; al cerrar la ve
 el nombre del programa y la dirección para `addr2line`. Un `.BIN` viejo (sin cola) y un sistema viejo (que ignora la cola, está dentro del bss) siguen funcionando.
 Para tus programas: `make store/NOMBRE.BIN` ya lo hace; para NetSurf, `tools/netsurf/build.sh`. Uso desde C: ver `K->binload` en [`KAPI.md`](KAPI.md).
 
+## Rendimiento: PERFIL, MEDIR y la caché de disco
+Para optimizar con números y no a ojo (64 bits). Todo explicado en [docs/RENDIMIENTO.md](docs/RENDIMIENTO.md).
+- `PERFIL ON` … `PERFIL [n]`: perfilador por muestreo (1000 muestras por segundo y por núcleo). Dice en qué funciones
+  se va el tiempo, cuánto dentro de la BIOS y cuánto en cada programa. Los nombres salen de `KSYMS.TXT`, que se arma al
+  compilar (`tools/ksyms.py`).
+- `MEDIR ["archivo"]`: disco (en frío y otra vez, comprobando que los datos sean iguales), memoria y BASIC.
+- `CACHE [VACIAR|OFF|ON]`: la caché de disco. 32 MB de RAM para los discos fijos (HD*): lo que se lee seguido (carpetas,
+  la FAT, los módulos) sale de la RAM. Escribe al disco al momento, así que nunca guarda algo distinto de él.
+- `TIMER`: milisegundos desde el arranque, para medir tus programas (`T=TIMER: ... : PRINT TIMER-T`).
+
 ## Bancos de RAM ("salto de RAM", comando RAM)
 La memoria alta se reparte en **bancos de 32 MB** a partir de `0x9000000`. Un programa pide N bancos seguidos y el kernel le da
 los primeros que estén libres; si ya están ocupados salta a los siguientes, hasta que se acabe la RAM. Al terminar los devuelve.

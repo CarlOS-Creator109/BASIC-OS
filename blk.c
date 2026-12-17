@@ -220,6 +220,156 @@ static int bios_xfer(struct blk *b, u64 lba, int n, void *buf, int wr)
     return 0;
 }
 
+/* ---- cache de bloques (64 bits) ----
+ * Los discos que se leen por la BIOS van lentos: cada lectura baja a modo real y pasa por un bufer de 64 KB. Lo que se
+ * lee seguido (carpetas, la FAT, los ICB, los modulos de /SYS) se guarda en un banco de RAM de 32 MB: lineas de 4 KB
+ * (8 sectores), asociativa de 4 vias y la menos usada sale. Las escrituras van al disco al momento (write-through) y
+ * actualizan las lineas que pisan, asi que la cache nunca tiene algo distinto del disco.
+ * Solo discos fijos por BIOS (HD*), con sectores de 512: los USB, CD y disquetes se pueden cambiar sin que lo sepamos. */
+#ifdef __x86_64__
+#define CL_SEC   8                              /* sectores por linea */
+#define CL_BYTES (CL_SEC * 512)
+#define CL_VIAS  4
+#define CL_N     7936                           /* lineas de datos (31 MB); el resto del banco es la tabla */
+#define CL_SETS  (CL_N / CL_VIAS)
+struct cl_meta { u64 clave; u32 uso; u32 ok; };   /* clave = (dispositivo + 1) << 48 | linea */
+static u8 *cl_dat;
+static struct cl_meta *cl_meta;
+static u8 *cl_tmp;                              /* 64 KB para leer los huecos de una vez */
+static u32 cl_reloj;
+static int cl_estado;                           /* 0 sin probar, 1 activa, -1 no hay / apagada */
+static u64 cl_hits, cl_miss;
+
+static int cl_lista(void)
+{
+    u64 bank;
+    if (cl_estado) return cl_estado > 0;
+    cl_estado = -1;
+    if (ram_api(RAM_INFO, 0, 0, 0) < 12)          /* con poca RAM (menos de ~400 MB) no vale la pena */
+        return 0;
+    bank = ram_api(RAM_ALLOC, 0, 1, "CACHE");
+    if (!bank) return 0;
+    cl_dat = (u8 *)(unsigned long)bank;
+    cl_meta = (struct cl_meta *)(cl_dat + (u64)CL_N * CL_BYTES);
+    cl_tmp = (u8 *)(cl_meta + CL_N);
+    memset(cl_meta, 0, sizeof(struct cl_meta) * CL_N);
+    cl_estado = 1;
+    return 1;
+}
+
+static int cl_sirve(struct blk *b)
+{
+    return b >= devs && b < devs + ndev && !b->ram && !b->rd && b->bps == 512 && b->bios >= 0x80 && cl_lista();
+}
+
+static u64 cl_clave(struct blk *b, u64 linea) { return (u64)(b - devs + 1) << 48 | linea; }
+
+static int cl_busca(u64 clave)                  /* indice de la linea o -1 */
+{
+    u32 set = (u32)((clave * 0x9E3779B97F4A7C15ull) >> 40) % CL_SETS, i;
+    for (i = 0; i < CL_VIAS; i++) {
+        struct cl_meta *m = &cl_meta[set * CL_VIAS + i];
+        if (m->ok && m->clave == clave) { m->uso = ++cl_reloj; return (int)(set * CL_VIAS + i); }
+    }
+    return -1;
+}
+
+static int cl_hueco(u64 clave)                  /* donde poner una linea nueva (la libre o la menos usada) */
+{
+    u32 set = (u32)((clave * 0x9E3779B97F4A7C15ull) >> 40) % CL_SETS, i, mejor = set * CL_VIAS;
+    for (i = 0; i < CL_VIAS; i++) {
+        struct cl_meta *m = &cl_meta[set * CL_VIAS + i];
+        if (!m->ok) { mejor = set * CL_VIAS + i; break; }
+        if (m->uso < cl_meta[mejor].uso) mejor = set * CL_VIAS + i;
+    }
+    cl_meta[mejor].clave = clave;
+    cl_meta[mejor].ok = 1;
+    cl_meta[mejor].uso = ++cl_reloj;
+    return (int)mejor;
+}
+
+static int cl_leer(struct blk *b, u64 lba, int n, u8 *buf)
+{
+    u64 l0 = lba / CL_SEC, l1 = (lba + (u64)n - 1) / CL_SEC, l;
+    for (l = l0; l <= l1; ) {
+        int k = cl_busca(cl_clave(b, l));
+        if (k >= 0) {                           /* esta: copiar lo que toca de esta linea */
+            u64 a = l * CL_SEC > lba ? l * CL_SEC : lba, z = (l + 1) * CL_SEC < lba + (u64)n ? (l + 1) * CL_SEC : lba + (u64)n;
+            memcpy(buf + (a - lba) * 512, cl_dat + (u64)k * CL_BYTES + (a - l * CL_SEC) * 512, (size_t)(z - a) * 512);
+            cl_hits++;
+            l++;
+            continue;
+        }
+        {   /* un hueco: las lineas seguidas que faltan (hasta 64 KB) de una sola vez */
+            u64 m = l, i;
+            while (m + 1 <= l1 && m + 1 - l < 16 && cl_busca(cl_clave(b, m + 1)) < 0) m++;
+            if ((m + 1) * CL_SEC > b->sectors) return -1;      /* la ultima linea del disco no esta entera */
+            if (bios_xfer(b, l * CL_SEC, (int)((m - l + 1) * CL_SEC), cl_tmp, 0)) return 1;
+            for (i = l; i <= m; i++) {
+                int d = cl_hueco(cl_clave(b, i));
+                u64 a = i * CL_SEC > lba ? i * CL_SEC : lba, z = (i + 1) * CL_SEC < lba + (u64)n ? (i + 1) * CL_SEC : lba + (u64)n;
+                memcpy(cl_dat + (u64)d * CL_BYTES, cl_tmp + (i - l) * CL_BYTES, CL_BYTES);
+                memcpy(buf + (a - lba) * 512, cl_tmp + (i - l) * CL_BYTES + (a - i * CL_SEC) * 512, (size_t)(z - a) * 512);
+                cl_miss++;
+            }
+            l = m + 1;
+        }
+    }
+    return 0;
+}
+
+static void cl_escrito(struct blk *b, u64 lba, int n, const u8 *buf)   /* lo escrito pisa las lineas que esten */
+{
+    u64 l0 = lba / CL_SEC, l1 = (lba + (u64)n - 1) / CL_SEC, l;
+    for (l = l0; l <= l1; l++) {
+        int k = cl_busca(cl_clave(b, l));
+        u64 a, z;
+        if (k < 0) continue;
+        a = l * CL_SEC > lba ? l * CL_SEC : lba;
+        z = (l + 1) * CL_SEC < lba + (u64)n ? (l + 1) * CL_SEC : lba + (u64)n;
+        memcpy(cl_dat + (u64)k * CL_BYTES + (a - l * CL_SEC) * 512, buf + (a - lba) * 512, (size_t)(z - a) * 512);
+    }
+}
+
+/* CACHE: 0 = estado en una linea, 1 = vaciar, 2 = apagar, 3 = encender */
+int blk_cache(int op, char *out)
+{
+    static const char *const est[] = { "SIN USAR TODAVIA", "ACTIVA", "APAGADA O SIN RAM" };
+    char *o = out;
+    u64 usadas = 0, i, tot = cl_hits + cl_miss;
+    if (op == 1 && cl_estado > 0) { memset(cl_meta, 0, sizeof(struct cl_meta) * CL_N); cl_hits = cl_miss = 0; }
+    if (op == 2 && cl_estado > 0) { memset(cl_meta, 0, sizeof(struct cl_meta) * CL_N); cl_estado = -2; }
+    if (op == 3 && cl_estado == -2) cl_estado = 1;
+    if (cl_estado > 0) for (i = 0; i < CL_N; i++) usadas += cl_meta[i].ok;
+    {
+        const char *t = "CACHE DE DISCO: ";
+        while (*t) *o++ = *t++;
+        t = est[cl_estado > 0 ? 1 : cl_estado == 0 ? 0 : 2];
+        while (*t) *o++ = *t++;
+    }
+    if (cl_estado > 0) {                        /* "  4124/31744 KB  2080 ACIERTOS (66%)" */
+        u64 v[4] = { usadas * CL_BYTES / 1024, (u64)CL_N * CL_BYTES / 1024, cl_hits, tot ? cl_hits * 100 / tot : 0 };
+        const char *et[5] = { "  ", "/", " KB  ", " ACIERTOS (", "%)" };
+        int k;
+        for (k = 0; k < 5; k++) {
+            const char *t = et[k];
+            while (*t) *o++ = *t++;
+            if (k < 4) {
+                char n[24];
+                int j = 0;
+                u64 x = v[k];
+                do { n[j++] = (char)('0' + x % 10); x /= 10; } while (x);
+                while (j) *o++ = n[--j];
+            }
+        }
+    }
+    *o = 0;
+    return cl_estado;
+}
+#else
+int blk_cache(int op, char *out) { const char *t = "CACHE DE DISCO: SOLO EN 64 BITS"; (void)op; while (*t) *out++ = *t++; *out = 0; return -1; }
+#endif
+
 int blk_read(struct blk *b, u64 lba, int n, void *buf)
 {
     if (!b || n <= 0)
@@ -231,6 +381,12 @@ int blk_read(struct blk *b, u64 lba, int n, void *buf)
     }
     if (b->rd)
         return b->rd(b, lba, n, buf);
+#ifdef __x86_64__
+    if (cl_sirve(b)) {
+        int r = cl_leer(b, lba, n, (u8 *)buf);
+        if (r >= 0) return r;                   /* -1: el final del disco no llena una linea; directo */
+    }
+#endif
     return bios_xfer(b, lba, n, buf, 0);
 }
 
@@ -244,6 +400,14 @@ int blk_write(struct blk *b, u64 lba, int n, const void *buf)
     }
     if (!b || n <= 0 || b->rd || b->scsi || b->bps != 512)
         return 1;
+#ifdef __x86_64__
+    if (cl_estado > 0 && b >= devs && b < devs + ndev) {
+        int r = bios_xfer(b, lba, n, (void *)buf, 1);
+        if (!r) cl_escrito(b, lba, n, (const u8 *)buf);
+        else memset(cl_meta, 0, sizeof(struct cl_meta) * CL_N);   /* fallo: no se sabe que quedo en el disco */
+        return r;
+    }
+#endif
     return bios_xfer(b, lba, n, (void *)buf, 1);
 }
 
