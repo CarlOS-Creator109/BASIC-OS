@@ -38,6 +38,7 @@ algo de una versión nueva.
 | 19 | `K->wtk` (WTK en el kernel) y `K->gui_active` |
 | 20 | `K->pal_set` (colores 67-254) y `K->net_state` |
 | 21 | `K->cpu`: varios núcleos |
+| 22 | `K->app_arg`: abrir un archivo con una aplicación |
 
 **Varios núcleos (v21).** Con el modo SMP (`NUCLEOS SMP`), las tareas de un programa pueden correr al mismo tiempo en
 núcleos distintos. Las llamadas a `K` son seguras desde cualquier núcleo (pasan por el candado del kernel), pero los datos
@@ -186,6 +187,18 @@ else for (i = 0; i < j.n; i++) franja(&j, i);
 En modo SMP, además, las tareas (`K->task(TASK_NEW, ...)`) corren en cualquier núcleo a la vez; cada llamada a
 `K->...` pasa por el candado del kernel, así que un programa no tiene que hacer nada especial. Lo que sí: dos tareas
 tuyas que tocan los mismos datos ahora pueden correr al mismo tiempo de verdad.
+
+## Abrir un archivo con una aplicación: `K->app_arg` *(v22)*
+
+```c
+const char *(*app_arg)(const char *set);
+K->app_arg("HD0:C64/DRUNKEN.SID")   /* quien lanza: deja el argumento (hasta 127 letras) */
+const char *a = K->app_arg(0);      /* la aplicación: lo recoge y lo borra; 0 si no había */
+```
+
+Desde una ventana basta `c->launch("C64.APP HD0:C64/DRUNKEN.SID")`: el escritorio guarda lo que va después del espacio y
+abre (o trae al frente) `C64.APP`. Como la aplicación puede estar ya abierta, lo normal es mirar `app_arg(0)` en cada
+`frame()`, no solo al arrancar. ARCHIVOS lo usa para abrir `.SID` y `.PRG` con el emulador de C64.
 
 ## Códigos de retorno de `mod_main`
 

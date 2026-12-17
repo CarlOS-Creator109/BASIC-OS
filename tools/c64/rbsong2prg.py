@@ -11,7 +11,8 @@ con la misma musica, para reproductores de SID. El SID tiene 3 voces: se toman l
                              escribe en pantalla cuando suena (karaoke)
 El volumen de cada nota (0-255) va al nivel de sostenido del ADSR. Los acordes (a+b) tocan la primera nota.
 El reproductor corre a 200 pasos por segundo con el timer A de la CIA2 (sin interrupciones: no depende del KERNAL),
-asi que $0.08 de una base de 0.25 s son justo 4 pasos. Cualquier tecla lo para y vuelve al BASIC.
+asi que $0.08 de una base de 0.25 s son justo 4 pasos; el timer B cuenta los pasos, y si escribir la letra tarda mas
+de uno, el bucle se pone al dia en vez de atrasarse. Cualquier tecla lo para y vuelve al BASIC.
 """
 import argparse
 import os
@@ -202,19 +203,26 @@ def build(song, out_prg, out_sid, voces, titulo):
     a.label('msg'); a.op('lda', 'cabecera,x'); a.op('beq', 'msgfin'); a.op('jsr', '$ffd2'); a.op('inx'); a.op('bne', 'msg')
     a.label('msgfin')
     a.op('jsr', 'init')
-    # CIA2 timer A continuo, sin NMI: se mira su bandera
+    # CIA2: el timer A da los pasos (200 por segundo) y el timer B los cuenta. Asi, si algo tarda mas de un paso
+    # (escribir una silaba que desplaza la pantalla), el bucle se pone al dia en vez de perder pasos y atrasarse.
     a.op('lda', '#$7f'); a.op('sta', '$dd0d')
     a.op('lda', '#<%d' % TIMER); a.op('sta', '$dd04'); a.op('lda', '#>%d' % TIMER); a.op('sta', '$dd05')
-    a.op('lda', '#$11'); a.op('sta', '$dd0e')
-    a.op('lda', '$dd0d')
+    a.op('lda', '#$ff'); a.op('sta', '$dd06'); a.op('sta', '$dd07')
+    a.op('lda', '#$51'); a.op('sta', '$dd0f')           # B: cuenta los pasos de A, desde $FFFF
+    a.op('lda', '#$11'); a.op('sta', '$dd0e')           # A: continuo
+    a.op('lda', '$dd06'); a.op('sta', 'ultimo')
     a.op('lda', '#0'); a.op('sta', '$dc00')
     a.label('suelta'); a.op('lda', '$dc01'); a.op('cmp', '#$ff'); a.op('bne', 'suelta')   # esperar a que suelten RETURN
     a.label('bucle')
-    a.op('lda', '$dd0d'); a.op('and', '#1'); a.op('beq', 'bucle')
-    a.op('jsr', 'play')
+    a.op('lda', '$dd06'); a.op('cmp', 'ultimo'); a.op('beq', 'bucle')          # todavia no hay paso nuevo
+    a.op('sta', 'ahora')
+    a.op('sec'); a.op('lda', 'ultimo'); a.op('sbc', 'ahora'); a.op('sta', 'pasos')   # B baja: los que pasaron
+    a.op('lda', 'ahora'); a.op('sta', 'ultimo')
+    a.label('ponte')
+    a.op('jsr', 'play'); a.op('dec', 'pasos'); a.op('bne', 'ponte')
     a.op('lda', '$dc01'); a.op('cmp', '#$ff'); a.op('beq', 'bucle')
     # salir: silencio, CIA2 parada, devolver el teclado al KERNAL
-    a.op('lda', '#0'); a.op('sta', '$d418'); a.op('sta', '$dd0e')
+    a.op('lda', '#0'); a.op('sta', '$d418'); a.op('sta', '$dd0e'); a.op('sta', '$dd0f')
     a.op('ldx', '#0')
     a.label('call'); a.op('lda', 'adios,x'); a.op('beq', 'callfin'); a.op('jsr', '$ffd2'); a.op('inx'); a.op('bne', 'call')
     a.label('callfin')
@@ -302,7 +310,7 @@ def build(song, out_prg, out_sid, voces, titulo):
     a.label('onda'); a.byte(*[d[2] for d in datos])
     for nm in ('plo', 'phi', 'rem', 'flg'):
         a.label(nm); a.byte(0, 0, 0)
-    for nm in ('t0', 't1', 'tsil', 'tx', 'ty', 'letras'):
+    for nm in ('t0', 't1', 'tsil', 'tx', 'ty', 'letras', 'ultimo', 'ahora', 'pasos'):
         a.label(nm); a.byte(0)
     nombres = ' / '.join(d[0].upper() for d in datos[:len(pistas)])
     a.label('cabecera')

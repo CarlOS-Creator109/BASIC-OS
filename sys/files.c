@@ -213,6 +213,17 @@ static void open_entry(int i)
         msg = "EJECUTANDO EN LA TERMINAL (RING 3)";
         return;
     }
+    if ((ends_with(e->name, ".SID") || ends_with(e->name, ".PRG")) && K->ver >= 22) {   /* al emulador de C64 */
+        char ln[140];
+        int k = 0;
+        const char *p = "C64.APP ";
+        while (*p) ln[k++] = *p++;
+        for (p = full; *p && k < 138; p++) ln[k++] = *p;
+        ln[k] = 0;
+        if (c) c->launch(ln);
+        msg = ends_with(e->name, ".SID") ? "SONANDO EN EL C64" : "CARGADO EN EL C64";
+        return;
+    }
     if (ends_with(e->name, ".APP") && full[0] == 'S' && full[1] == 'Y' && full[2] == 'S') {
         if (c) c->launch(e->name);
         return;

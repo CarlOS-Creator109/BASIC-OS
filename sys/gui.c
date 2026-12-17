@@ -1525,6 +1525,13 @@ static void launch(const char *name)
 {
     int r, i;
     const struct wapp *a;
+    char base[32];
+    for (i = 0; name[i] && name[i] != ' ' && i < 31; i++) base[i] = name[i];
+    base[i] = 0;
+    if (name[i] == ' ') {                       /* "C64.APP HD0.1:/C64/X.SID": abrir ese archivo con la app (kapi 22) */
+        if (K->ver >= 22 && K->app_arg) K->app_arg(name + i + 1);
+        name = base;
+    }
     if (name[0] == 'T' && name[1] == 'E' && name[2] == 'R') {      /* TERMINAL */
         for (i = 0; i < MAXW; i++)
             if (wins[i].used && wins[i].term && !wins[i].busy) {
@@ -2500,8 +2507,12 @@ int mod_main(const struct kapi *api)
         service();
         keys_tap_sync();                 /* el espia del teclado solo mientras lo quiera quien tiene el foco */
         keys_pump();                     /* scancodes (pulsar y soltar) a esa ventana */
-        if (K->esc())
-            break;
+        if (K->esc()) {
+            /* Esc cierra el escritorio, salvo si la ventana activa recibe las teclas crudas (C64, Doom...): ahi Esc es
+             * una tecla del programa (RUN/STOP, el menu de Doom) y ya le llega por scancode en keys_pump(). */
+            if (!(focus_w >= 0 && wins[focus_w].used && wins[focus_w].rawkeys))
+                break;
+        }
         if (k)
             dispatch_key(k);
         if (b2b_entry)

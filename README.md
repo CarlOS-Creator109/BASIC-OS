@@ -875,7 +875,11 @@ deformar). Igual que DOOM, el motor vive en la partición como `C64.ELF` (~29 KB
   van bien. Si copias los **originales** a `/C64` como `BASIC.ROM` (8 KB), `KERNAL.ROM` (8 KB) y `CHARGEN.ROM` (4 KB), se usan
   esos y el título de la ventana deja de decir OPEN ROMS.
 - **Programas:** los `.PRG` de `/C64` de cualquier disco. **F9** los lista: Enter carga y teclea `RUN` solo (o `SYS dirección` si no es
-  BASIC). Trae `BARRAS.PRG` (`tools/c64/mkbarras.py`) y `DRUNKEN.PRG` de ejemplo.
+  BASIC). Trae `BARRAS.PRG` (`tools/c64/mkbarras.py`) y `DRUNKEN.PRG` de ejemplo. Doble clic en ARCHIVOS también los abre.
+- **Reproductor de .SID** (`tools/c64/c64psid.c`): PSID v1-v4 y RSID. Con F9 (o doble clic en un `.SID` en ARCHIVOS) la ventana
+  pasa a reproductor: título, autor, canción, tiempo, las tres voces (onda, nota, envolvente) y un osciloscopio. **←/→**
+  canción, **Espacio** pausa, **Esc** vuelve al C64. Las PSID llaman a `play` a 50 Hz o al ritmo que dejó su `init` en la CIA1;
+  las que van por interrupción (play = 0 y RSID) corren en el C64 entero. En Linux: `./c64test X.SID [canción] [segundos]`.
 - **Teclas:** posicionales como en VICE (letras, números, Enter, Retroceso = DEL); los símbolos se escriben como en tu teclado (ES/LA/US)
   y se traducen. Flechas = cursores · **Esc** RUN/STOP · **Tab** C= · **Ctrl** izq. CTRL · **Inicio** CLR/HOME · **RePág** RESTORE ·
   **F1-F8** las del C64 · teclado numérico **8 4 6 2** + **0**/**5**/**Ctrl der.** = joystick · **F10** puerto 1/2 · **F11** reset.

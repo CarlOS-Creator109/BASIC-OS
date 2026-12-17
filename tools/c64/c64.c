@@ -735,6 +735,11 @@ void c64_frame(struct c64 *c)
             c->display = 1;
             c->rc = 0;
             cyc -= 40;
+            /* la CPU se para 40 ciclos mientras el VIC lee la pantalla, pero el reloj sigue: las CIA cuentan y el
+             * tiempo del SID avanza (si no, todo lo que va con timers iba un 5% lento con la pantalla encendida) */
+            c->cycles += 40;
+            cia_tick(&c->cia1, 40);
+            cia_tick(&c->cia2, 40);
         }
         cpu_run(c, cyc);
         if (line >= FIRST_LINE && line < FIRST_LINE + C64_H) {
@@ -843,3 +848,5 @@ int c64_load_prg(struct c64 *c, const c64u8 *d, int n)
     }
     return a;
 }
+
+#include "c64psid.c"

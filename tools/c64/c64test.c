@@ -1,6 +1,7 @@
 /* c64test.c - prueba del nucleo en Linux, sin BOS:
  *   cc -O2 c64.c c64test.c -o /tmp/c64test
  *   /tmp/c64test [PRG] ["texto a teclear"] [segundos]
+ *   /tmp/c64test X.SID [cancion] [segundos]          (reproductor de .SID: solo el sonido)
  * Arranca con las ROMs de roms/, carga el PRG (si hay), teclea el texto y corre el tiempo pedido (de serie 10 s).
  * Deja capturas en /tmp/c64_0.ppm (arranque), c64_1.ppm (tras teclear), c64_2.ppm (al final) y el sonido del SID en
  * /tmp/c64.wav (44100 Hz mono). */
@@ -56,10 +57,32 @@ static void w32(unsigned v) { fputc(v, wav); fputc(v >> 8, wav); fputc(v >> 16, 
 int main(int argc, char **argv)
 {
     double segs = argc > 3 ? atof(argv[3]) : 10;
+    int l = argc > 1 ? (int)strlen(argv[1]) : 0;
     rd("roms/BASIC.ROM", rb, 8192); rd("roms/KERNAL.ROM", rk, 8192); rd("roms/CHARGEN.ROM", rc, 4096);
     wav = fopen("/tmp/c64.wav", "wb");
     fseek(wav, 44, SEEK_SET);
     c64_init(&C, rb, rk, rc, fb);
+    if (l > 4 && (!strcmp(argv[1] + l - 4, ".SID") || !strcmp(argv[1] + l - 4, ".sid"))) {
+        static unsigned char d[70000];
+        struct c64psid P;
+        FILE *f = fopen(argv[1], "rb");
+        int n = (int)fread(d, 1, sizeof d, f);
+        fclose(f);
+        if (c64_psid_open(d, n, &P)) { printf("no es un .SID\n"); return 1; }
+        c64_psid_cancion(&C, &P, argc > 2 ? atoi(argv[2]) : 0);
+        printf("%s \"%s\" de %s (%s)  cargado en $%04X, init $%04X, play $%04X, cancion %d/%d, %s\n",
+               P.rsid ? "RSID" : "PSID", P.nombre, P.autor, P.publicado, P.carga, P.init, P.play, P.cancion,
+               P.canciones, P.cia ? "CIA" : "50 Hz");
+        for (int i = 0; i < (int)(segs * 50); i++) {
+            short s[882];
+            c64_psid_cuadro(&C, &P);
+            c64_sid_render(&C, s, 882);
+            fwrite(s, 2, 882, wav);
+            nwav += 882;
+        }
+        if (P.cia) printf("la CIA1 quedo a %u ciclos = %.1f llamadas por segundo\n", C.cia1.la + 1, 985248.0 / (C.cia1.la + 1));
+        goto fin;
+    }
     for (int i = 0; i < 150; i++) cuadro();
     dump(0);
     if (argc > 1 && argv[1][0]) {
@@ -73,6 +96,7 @@ int main(int argc, char **argv)
     dump(1);
     for (int i = 0; i < (int)(segs * 50); i++) cuadro();
     dump(2);
+fin:
     fseek(wav, 0, SEEK_SET);
     fwrite("RIFF", 1, 4, wav); w32(36 + nwav * 2); fwrite("WAVEfmt ", 1, 8, wav);
     w32(16); fputc(1, wav); fputc(0, wav); fputc(1, wav); fputc(0, wav); w32(44100); w32(88200);

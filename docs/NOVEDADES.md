@@ -5,6 +5,12 @@
 * **SID con sonido** (c64sid.c): 3 voces, 4 ondas, ADSR, sync, ring y filtro; suena por el flujo de audio (MEZCLA: C64).
 * **rbsong2prg.py**: una cancion .rbsong pasa a un .PRG (y .SID) con reproductor propio y la letra en pantalla. De
   ejemplo, DRUNKEN.PRG / DRUNKEN.SID (The Drunken Sailor). Ver README, seccion Commodore 64.
+* **Reproductor de .SID** dentro del C64 (F9 o doble clic en ARCHIVOS): titulo, autor, voces y osciloscopio; sale en
+  MEZCLA como "C64".
+* **kapi 22, `K->app_arg`**: abrir un archivo con una aplicacion. ARCHIVOS abre .SID y .PRG en el C64.
+* Arreglos: en el C64 las CIA se paraban en las lineas malas del VIC (todo lo que va con timers, incluida la musica de
+  los juegos, iba un 5% lento); el reproductor de rbsong2prg perdia pasos al escribir la letra (ahora los cuenta el
+  timer B); Esc ya no cierra el escritorio si la ventana activa recibe teclas crudas (C64, Doom).
 
 # 0654 Pre-Release 2: varios nucleos, escritorio nuevo, ISO live, sockets y todo reubicable
 

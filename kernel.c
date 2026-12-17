@@ -314,6 +314,25 @@ static void api_con_size(int *c, int *r)          /* kapi 12 */
     if (r) *r = vga_rows();
 }
 
+/* kapi 22: el argumento con el que se abre una aplicacion (un archivo, normalmente) */
+static char arg_buf[128], arg_out[128];
+static int arg_hay;
+static const char *api_app_arg(const char *set)
+{
+    int i;
+    if (set) {
+        for (i = 0; set[i] && i < 127; i++) arg_buf[i] = set[i];
+        arg_buf[i] = 0;
+        arg_hay = i > 0;
+        return arg_buf;
+    }
+    if (!arg_hay) return 0;
+    for (i = 0; arg_buf[i]; i++) arg_out[i] = arg_buf[i];
+    arg_out[i] = 0;
+    arg_hay = 0;
+    return arg_out;
+}
+
 extern const struct wtk_api wtk_core;    /* wtkcore.c */
 const struct kapi kernel_api = {
     KAPI_VER, api_scr_w, api_scr_h, api_poll, api_mouse, api_ms, api_sleep, api_sound, blk_line,
@@ -331,7 +350,7 @@ const struct kapi kernel_api = {
     fb_overlay, ram_api, task_api, api_fsop,
     fd_open, fd_read, fd_write, fd_seek, fd_close, api_con_size, kbd_esc_again,
     bin_api, fb_cursor_shape, api_wm_keys, api_handoff_prep, &wtk_core, vga_gui_active,
-    vga_pal_set, net_state, cpu_api
+    vga_pal_set, net_state, cpu_api, api_app_arg
 };
 
 static int is_gui(const char *n)

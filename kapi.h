@@ -18,7 +18,7 @@
 #ifndef KAPI_H
 #define KAPI_H
 
-#define KAPI_VER 21
+#define KAPI_VER 22
 #define FONT_ADDR 0x6800            /* fuente 8x16: 16 bytes por caracter, 256 caracteres */
 
 /* tipos de SOUND (los usa tambien el kernel) */
@@ -281,6 +281,10 @@ struct kapi {
     /* v21: varios nucleos. CPU_RUN reparte fn(arg, i), i = 0..n-1, entre todos los nucleos (tambien el que llama) y
      * vuelve cuando se acabaron todos. fn SOLO calcula: no debe llamar a K ni esperar nada. Ver KAPI.md. */
     long (*cpu)(int op, void (*fn)(void *, int), void *arg, int n);
+    /* v22: abrir un archivo con una aplicacion. Quien lanza deja el argumento (set = la ruta, hasta 127 letras) y la
+     * aplicacion lo recoge con set = 0, que lo devuelve y lo borra (0 si no habia). launch("C64.APP HD0.1:/C64/X.SID")
+     * del escritorio hace las dos cosas: guarda lo que va despues del espacio y abre C64.APP. */
+    const char *(*app_arg)(const char *set);
 };
 
 /* teclas crudas de una ventana (ver wm_keys) */

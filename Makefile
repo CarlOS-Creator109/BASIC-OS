@@ -344,7 +344,7 @@ DOOM.ELF: $(SYSDIR)/doom.pie.o $(LIBO_PIE) modpie.ld
 #      /C64/ABIERTAS = Open ROMs de MEGA65 (LGPL-3.0+); si pones los originales en /C64 se usan esos. Solo 64 bits. ----
 C64DIR := tools/c64
 C64ROMS := $(C64DIR)/roms/BASIC.ROM $(C64DIR)/roms/KERNAL.ROM $(C64DIR)/roms/CHARGEN.ROM
-$(SYSDIR)/c64app.pie.o: $(SYSDIR)/c64app.c $(C64DIR)/c64.c $(C64DIR)/c64sid.c $(C64DIR)/c64.h kapi.h mod_head.h
+$(SYSDIR)/c64app.pie.o: $(SYSDIR)/c64app.c $(C64DIR)/c64.c $(C64DIR)/c64sid.c $(C64DIR)/c64psid.c $(C64DIR)/c64.h kapi.h mod_head.h
 	$(CC) $(filter-out -Os,$(MODCFLAGS_PIE)) -O2 -I. -c $< -o $@
 C64.ELF: $(SYSDIR)/c64app.pie.o $(LIBO_PIE) modpie.ld
 	$(MODLDPIE) $(SYSDIR)/c64app.pie.o $(LIBO_PIE) -o $@

@@ -80,6 +80,26 @@ int  c64_key_ascii(int ch, int *col, int *row, int *shift); /* tecla para un car
 int  c64_load_prg(struct c64 *c, const c64u8 *d, int n); /* mete un .PRG en memoria (como LOAD"X",8,1) */
 c64u8 c64_peek(struct c64 *c, int a);
 void c64_poke(struct c64 *c, int a, int v);
+/* ---- reproductor de .SID (c64psid.c): PSID v1-v4 y RSID ---- */
+struct c64psid {
+    char nombre[33], autor[33], publicado[33];
+    int rsid, version, canciones, inicial;
+    c64u16 carga, init, play;
+    c64u32 velocidad;                   /* bit n = cancion n+1 va con la CIA (si no, 50 Hz) */
+    const c64u8 *datos;                 /* lo que va a la RAM (sin la cabecera ni la direccion) */
+    int ndatos;
+    /* estado mientras suena */
+    int cancion, cia;                   /* la que suena (1..) y si va con la CIA */
+    unsigned acc;                       /* ciclos hasta la proxima llamada a play */
+};
+/* lee la cabecera; 0 = bien, -1 = no es un .SID (o esta roto). Los datos se quedan donde estan: no los liberes. */
+int c64_psid_open(const c64u8 *d, int n, struct c64psid *p);
+/* empieza la cancion n (1..canciones): reinicia el C64, carga y llama a init. Las RSID arrancan el C64 de verdad
+ * (hacen falta las ROMs); las PSID solo necesitan el KERNAL para las rutinas que usen. */
+void c64_psid_cancion(struct c64 *c, struct c64psid *p, int n);
+/* un cuadro (1/50 s) de musica: llama a play las veces que tocan. Despues, c64_sid_render() como siempre. */
+void c64_psid_cuadro(struct c64 *c, struct c64psid *p);
+
 /* sonido del ultimo cuadro: n muestras mono (n = muestras por segundo / 50, p. ej. 882 a 44100 Hz). Llamarla
  * despues de cada c64_frame; si no se llama, el SID sigue igual (mudo) sin perder el estado. */
 void c64_sid_render(struct c64 *c, short *out, int n);
