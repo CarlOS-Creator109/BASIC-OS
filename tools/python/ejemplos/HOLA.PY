@@ -12,7 +12,7 @@ print("\nUn poco de matematicas:")
 print("  pi =", math.pi, " raiz de 2 =", math.sqrt(2))
 print("  primos menores que 50:", [n for n in range(2, 50) if all(n % d for d in range(2, int(n ** 0.5) + 1))])
 
-datos = {"sistema": "BASIC-OS", "version": "0007", "lenguajes": ["BASIC", "Ruby", "Python", "C"]}
+datos = {"sistema": "BASIC-OS", "lenguajes": ["BASIC", "Ruby", "Python", "C"]}
 texto = json.dumps(datos)
 print("\nJSON:", texto)
 print("de vuelta:", json.loads(texto)["lenguajes"])
