@@ -44,8 +44,8 @@ int main(int argc, char **argv)
     pal_init(); fx_builtin.init();
     memset(desk, 0, SW * SH);
     /* la misma interfaz que usa el escritorio: un frame y luego franjas (aqui 4, una tras otra) */
-    if (mode >= 7 && mode <= 9) {
-        int m = mode - 7, b;
+    if ((mode >= 7 && mode <= 9) || mode >= 11) {
+        int m = mode >= 11 ? mode - 11 + 3 : mode - 7, b;
         fx_builtin.frame(m, t, ms, 0);
         for (b = 0; b < 4; b++)
             fx_builtin.band(m, 0, SH * b / 4, SW, SH * (b + 1) / 4);

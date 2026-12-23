@@ -84,3 +84,15 @@ release/
 # emulador de C64 (se compila en un segundo)
 C64.ELF
 KSYMS.TXT
+
+# 0007: lo que arman make live, make super, make mini y make sdk
+build-live/
+build-super/
+build-mini/
+build-sdk/
+*.iso
+# PYTHON: MicroPython se baja y compila aqui (tools/python/build.sh); PYTHON.ELF va en user/bin
+tools/python/micropython/
+# volcados locales
+codigo.txt
+arsenal.txt

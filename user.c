@@ -55,15 +55,17 @@ static struct pipe { int used, rd, wr; unsigned head, cnt; u8 buf[PIPESZ]; } pip
  * AF_UNIX / SOCK_STREAM: de verdad, entre procesos de BASIC-OS. Uno conectado son DOS tubos, uno por direccion
  * (pin para leer, pout para escribir), asi que bloquean y despiertan igual que pipe(). Los nombres de bind no crean
  * archivo: viven en esta tabla (un nombre que empieza con 0, el "abstracto" de Linux, se guarda con '@' delante).
- * AF_INET / SOCK_STREAM: por BN y en modo PREGUNTA-RESPUESTA. connect() guarda a donde, write() junta la
- * peticion y el primer read() la manda entera, recibe hasta que el servidor cierra y la entrega por partes.
- * Sirve para HTTP con "Connection: close" (wget), gopher, whois; no para un chat ni SSH.
+ * AF_INET / SOCK_STREAM (0007): una conexion DE VERDAD que se queda abierta (SK_SES): connect() conecta, write()
+ * manda al momento, read() devuelve lo que haya llegado (0 = el otro cerro) y poll/select avisan cuando llega algo.
+ * Sirve para chats, IRC, telnet, protocolos que van y vienen. BN lleva una sola a la vez (su estado vive en el
+ * banco de la tarjeta); si ya hay una abierta, las demas van en el modo de antes, PREGUNTA-RESPUESTA: write()
+ * junta la peticion y el primer read() la manda entera y recibe hasta que el servidor cierra (wget, gopher).
  * AF_INET / SOCK_DGRAM: solo DNS. Lo que se manda al puerto 53 se resuelve con BN y la respuesta queda lista
  * para recvfrom: asi getaddrinfo de musl encuentra nombres. AF_INET6 no existe (los programas pasan a IPv4). */
 #define F_SOCK  0x500                           /* | numero de socket */
 #define NSOCK   16
 #define SK_REQ  0x1000000u                      /* peticion TCP: hasta 16 MB; la respuesta va detras (48 MB) */
-enum { SK_NEW, SK_LISTEN, SK_CONN, SK_INET, SK_DONE };
+enum { SK_NEW, SK_LISTEN, SK_CONN, SK_INET, SK_DONE, SK_SES };
 static struct usock {
     int used, refs, dom, type, st, nonblock;
     int pin, pout;                              /* AF_UNIX conectado (-1 = ese lado cerrado) */
@@ -72,6 +74,7 @@ static struct usock {
     u32 ip; u16 port;                           /* AF_INET: destino (orden de red) */
     u64 bank; u32 reqlen, resplen, resppos;     /* AF_INET TCP */
     int err;                                    /* AF_INET TCP: el error de la ida y vuelta (se dice en read) */
+    int fin; u64 ult;                           /* SK_SES: el otro cerro / cuando se le pregunto a BN por ultima vez */
     int nd; struct { int len; u8 d[512]; } dq[2];   /* AF_INET UDP: respuestas DNS (musl pregunta A y AAAA juntas) */
 } socks[NSOCK];
 
@@ -491,6 +494,10 @@ static void fd_ref(int v)
     else if ((v & ~0xFF) == F_SOCK) socks[v & 0xFF].refs++;
 }
 static void sock_drop(int k);
+struct usock;
+static int ses_k;
+static int ses_bn(struct usock *k, const char *m, u64 body, u32 blen);
+static void ses_llena(struct usock *k, u32 espera);
 static int fd_drop(int v)                      /* <0 si al cerrar no se pudo escribir el archivo */
 {
     struct pipe *pp;
@@ -631,6 +638,7 @@ struct sregs { u64 r15, r14, r13, r12, rbp, rbx, r9, r8, r10, rdx, rsi, rdi, rax
 #define E_NOSYS  38
 #define E_PIPE   32
 #define BLOCK    (-1000)                         /* el syscall tiene que esperar (tubo lleno o vacio) */
+#define BLOCK_T  (-1001)                         /* esperar unos ms y repetir (socket TCP sin datos todavia) */
 
 /* guarda los registros del syscall en cur->regs (para dejar el proceso y seguir despues en rip con rax) */
 static void save_sregs(struct proc *p, const struct sregs *r, u64 rip, u64 rax)
@@ -777,6 +785,11 @@ static int fd_ready(int fd, int w)
             return k->pin < 0 || pipes[k->pin].cnt || pipes[k->pin].wr <= 0;
         }
         if (k->dom == 2 && k->type == 2) return w || k->nd > 0;
+        if (k->st == SK_SES) {
+            if (w) return 1;
+            ses_llena(k, 0);
+            return k->resppos < k->resplen || k->fin;
+        }
         return k->st == SK_NEW ? w : 1;         /* TCP: el read hace la ida y vuelta (bloquea lo que tarde BN) */
     }
     return 1;
@@ -866,6 +879,10 @@ static void sock_drop(int k)
     pipe_side(o->pin, 0);
     pipe_side(o->pout, 1);
     for (i = 0; i < o->nq; i++) sock_drop(o->q[i]);   /* conexiones que nadie acepto: el otro lado ve EOF */
+    if (o->st == SK_SES && ses_k == k) {           /* soltar la conexion de BN */
+        if (!o->fin) ses_bn(o, "TCP-CIERRA", 0, 0);
+        ses_k = -1;
+    }
     if (o->bank) ram_api(RAM_FREE, o->bank, 0, 0);
     o->used = 0;
     if (o->dom == 2) {                              /* era el ultimo de red? entonces se apaga la tarjeta */
@@ -1028,6 +1045,53 @@ static void sock_dns(struct usock *k, const u8 *q, int n)
     k->nd++;
 }
 
+/* ---- la conexion que se queda abierta (SK_SES): TCP-ABRE / TCP-MANDA / TCP-LEE / TCP-CIERRA de BN ----
+ * Lo que llega se deja en el banco del socket (k->bank + SK_REQ, de resppos a resplen) hasta que el programa lo lee. */
+static int ses_k = -1;                          /* el socket que tiene la conexion de BN (una a la vez) */
+#define SES_LEE 0x100000u                       /* lo mas que se trae por llamada */
+static int ses_bn(struct usock *k, const char *m, u64 body, u32 blen)
+{
+    static struct bnraw br;
+    static char url[48];
+    char *o = url;
+    const char *t = "tcp://";
+    int e;
+    while (*t) *o++ = *t++;
+    o = ip_txt(o, k->ip);
+    *o++ = ':';
+    o = utoa_(o, ((k->port & 255) << 8) | (k->port >> 8));
+    *o = 0;
+    memset(&br, 0, sizeof br);
+    br.magic = BNRAW_MAGIC; br.size = sizeof br;
+    br.method = (u64)(unsigned long)m;
+    br.url = (u64)(unsigned long)url;
+    br.body = body; br.bodylen = blen;
+    br.buf = k->bank + SK_REQ; br.cap = SES_LEE;
+    e = bn_call(&br);
+    if (e) return e;
+    if (m[4] == 'L') { k->resppos = 0; k->resplen = br.len; }
+    if (br.status) k->fin = br.status;          /* 1 cerro bien, 2 se corto */
+    return (int)br.len;
+}
+static int ses_abre(int ks)
+{
+    struct usock *k = &socks[ks];
+    int e;
+    if (!k->bank && !(k->bank = ram_api(RAM_ALLOC, 0, 2, "SOCKET"))) return -E_NOMEM;
+    if ((e = ses_bn(k, "TCP-ABRE", 0, 0)) < 0) return e;
+    k->st = SK_SES; k->fin = 0; k->resplen = k->resppos = 0; k->ult = 0;
+    ses_k = ks;
+    return 0;
+}
+/* traer lo que haya llegado (si ya no queda nada por leer); espera = cuantos ms aguantar si no hay nada */
+static void ses_llena(struct usock *k, u32 espera)
+{
+    if (k->resppos < k->resplen || k->fin) return;
+    if (!espera && irq_ticks - k->ult < 20) return;   /* poll cada 5 ms: no cargar BN tan seguido */
+    k->ult = irq_ticks;
+    if (ses_bn(k, "TCP-LEE", 0, espera) < 0) k->fin = 2;
+}
+
 static long sock_write(int ks, u64 buf, u64 n, u64 to, u64 tolen)
 {
     struct usock *k = &socks[ks];
@@ -1043,6 +1107,16 @@ static long sock_write(int ks, u64 buf, u64 n, u64 to, u64 tolen)
         if (n > 512) n = 512;
         sock_dns(k, (const u8 *)(unsigned long)buf, (int)n);
         return (long)n;
+    }
+    if (k->st == SK_SES) {                          /* conexion abierta: se manda ya */
+        int r;
+        if (k->fin) return -E_PIPE;
+        if (n > SK_REQ) n = SK_REQ;
+        memcpy((void *)(unsigned long)k->bank, (const void *)(unsigned long)buf, (size_t)n);
+        r = ses_bn(k, "TCP-MANDA", k->bank, (u32)n);
+        if (r < 0) return r;
+        if (!r && n) return -E_PIPE;
+        return r;
     }
     if (k->st == SK_DONE) return -E_PIPE;           /* ya se hizo la ida y vuelta */
     if (k->st != SK_INET) return -107;
@@ -1078,8 +1152,17 @@ static long sock_read(int ks, u64 buf, u64 n, u64 from, u64 fromlenp)
         }
         return l;
     }
-    if (k->st == SK_INET) sock_tcp(k);
-    if (k->st != SK_DONE) return -107;
+    if (k->st == SK_SES) {
+        ses_llena(k, 40);
+        if (k->resppos >= k->resplen) {
+            if (k->fin == 2) { k->fin = 1; return -104; }  /* ECONNRESET (una vez; despues EOF) */
+            if (k->fin) return 0;
+            return k->nonblock ? -E_AGAIN : BLOCK_T;
+        }
+    } else {
+        if (k->st == SK_INET) sock_tcp(k);
+        if (k->st != SK_DONE) return -107;
+    }
     if (k->err) { long e = k->err; k->err = 0; return e; }
     if (k->resppos >= k->resplen) return 0;
     if (n > k->resplen - k->resppos) n = k->resplen - k->resppos;
@@ -1872,7 +1955,10 @@ long sys_handler(struct sregs *r)
             if (k->type == 1 && k->st != SK_NEW) { res = -106; break; }      /* EISCONN */
             k->port = *(const u16 *)(unsigned long)(b + 2);
             k->ip = *(const u32 *)(unsigned long)(b + 4);
-            if (k->type == 1) k->st = SK_INET;
+            if (k->type == 1) {
+                k->st = SK_INET;
+                if (ses_k < 0) { res = ses_abre(cur->fd[a] & 0xFF); break; }   /* conecta ya y se queda abierta */
+            }
             res = 0;
             break;
         } else {
@@ -2148,6 +2234,12 @@ out:
     if (0) {
 out_nofix:
         return res;                             /* una llamada que se reenvio a otra: esa ya dejo rax */
+    }
+    if (res == BLOCK_T) {                       /* socket TCP sin nada: dormir 10 ms (corren los demas) y repetir */
+        cur->wake = irq_ticks + 10;
+        cur->state = P_SLEEP;
+        save_sregs(cur, r, r->rcx - 2, r->rax);
+        user_back(1);
     }
     if (res == BLOCK) {                         /* tubo lleno o vacio: esperar y repetir el syscall */
         cur->state = P_PIPE;

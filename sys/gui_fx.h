@@ -718,10 +718,208 @@ static void fx_bbox(const struct fx_obj *o, int *x0, int *y0, int *x1, int *y1)
     }
 }
 
+/* ======================= 0007: GALAXIA, AURORA y TUNEL ======================= */
+static int fx_isqrt(int v)
+{
+    int r = 0, b = 1 << 30;
+    if (v <= 0) return 0;
+    while (b > v) b >>= 2;
+    while (b) {
+        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1;
+        b >>= 2;
+    }
+    return r;
+}
+static int fx_atan2(int y, int x)                        /* 0..4095 (una vuelta), aproximado */
+{
+    int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, z, a;
+    if (!ax && !ay) return 0;
+    if (ax >= ay) { z = (ay << 10) / ax; a = (z * 512 + 178 * z / 1024 * (1024 - z)) >> 10; }
+    else { z = (ax << 10) / ay; a = 1024 - ((z * 512 + 178 * z / 1024 * (1024 - z)) >> 10); }
+    if (x < 0) a = 2048 - a;
+    if (y < 0) a = 4096 - a;
+    return a & 4095;
+}
+
+/* ---- GALAXIA: una espiral que gira (como Andromeda, inclinada), sobre estrellas quietas ---- */
+#define GAL_N 3000
+static short gal_r[GAL_N], gal_a[GAL_N];                 /* radio (0..1024) y angulo inicial (0..4095) */
+static unsigned char gal_c[GAL_N];
+static int gal_cx, gal_cy, gal_R;
+static void gal_init(void)
+{
+    int i;
+    for (i = 0; i < GAL_N; i++) {
+        unsigned h = fx_hash((unsigned)i * 2246822519u + 7), h2 = fx_hash(h);
+        int brazo = (int)(h & 1), r;
+        if (i < GAL_N / 5) {                             /* el nucleo: amontonado al centro */
+            r = (int)((h >> 8) & 255);
+            r = r * r / 256 + 4;
+            gal_a[i] = (short)((h2 >> 4) & 4095);
+            gal_c[i] = 0;
+        } else {                                         /* los brazos: espiral logaritmica con ruido */
+            r = 60 + (int)((h >> 8) % 964u);
+            gal_a[i] = (short)((brazo * 2048 + r * 7 / 2 + (int)((h2 >> 3) % 560u) - 280) & 4095);
+            gal_c[i] = (unsigned char)(1 + ((h2 >> 13) % 3u));
+        }
+        gal_r[i] = (short)r;
+    }
+}
+static void fx_gal_prep(int t)
+{
+    (void)t;
+    gal_cx = SW / 2; gal_cy = SH / 2; gal_R = SW * 46 / 100;
+}
+static void fx_gal_draw(const struct fxclip *C, int t)
+{
+    int y, i, x;
+    /* el escritorio puede pintar el fondo recien elegido antes de su primer frame(): entonces se prepara aqui
+     * (si lo hacen varios nucleos a la vez escriben lo mismo) */
+    if (!gal_R) fx_gal_prep(t);
+    for (y = C->y0; y < C->y1; y++)
+        fx_hline(C, C->x0, C->x1, y, C_BLACK);
+    for (i = 0; i < 260; i++) {                          /* estrellas lejanas que parpadean */
+        unsigned h = fx_hash((unsigned)i * 747796405u + 3);
+        int sx = (int)(h % (unsigned)SW), sy = (int)((h >> 12) % (unsigned)SH), b = 120 + (int)((h >> 24) & 63);
+        if (((h >> 7) & 7) == (unsigned)((t / 9) & 7)) b = 255;
+        fx_px(C, sx, sy, crgb(b, b, b + 20));
+    }
+    /* el brillo del centro: un ovalo con degradado morado-blanco */
+    {
+        int rx = gal_R / 5, ry = rx * 2 / 5, yy;
+        for (yy = -ry; yy <= ry; yy++) {
+            int yv = gal_cy + yy;
+            if (yv < C->y0 || yv >= C->y1) continue;
+            for (x = -rx; x <= rx; x++) {
+                int d = (x * x * 256 / (rx * rx)) + (yy * yy * 256 / (ry * ry));
+                if (d < 256) {
+                    int k = 256 - d, v = k * k / 256;
+                    if (gal_cx + x >= C->x0 && gal_cx + x < C->x1)
+                        desk[yv * SW + gal_cx + x] = (u8)crgb_d(80 + v * 175 / 256, 30 + v * 200 / 256, 140 + v * 115 / 256, gal_cx + x, yv);
+                }
+            }
+        }
+    }
+    for (i = 0; i < GAL_N; i++) {
+        int r = gal_r[i];
+        /* el dibujo de la espiral gira entero (si cada estrella fuera a su velocidad, los brazos se enrollarian
+         * hasta volverse anillos); el nucleo va un poco mas rapido */
+        int a = (gal_a[i] + t * 2 + (r < 200 ? t * 3 : 0)) & 4095;
+        int px = gal_cx + (fxcos(a) * r / 16384) * gal_R / 1024;
+        int py = gal_cy + (fxsin(a) * r / 16384) * gal_R * 38 / 100 / 1024;
+        int c;
+        if (py < C->y0 - 1 || py >= C->y1) continue;
+        switch (gal_c[i]) {
+        case 0:  c = crgb(255, 210, 255); break;
+        case 1:  c = crgb(150, 170, 255); break;
+        case 2:  c = crgb(200, 210, 255); break;
+        default: c = crgb(170, 90, 230); break;
+        }
+        fx_px(C, px, py, c);
+        if (r > 500 && (i & 3) == 0) fx_px(C, px + 1, py, c);
+        if (gal_c[i] == 2 && (i & 7) == 0) { fx_px(C, px, py + 1, c); fx_px(C, px + 1, py + 1, c); }
+    }
+}
+
+/* ---- AURORA: cortinas verdes y moradas que ondulan sobre montanas, con estrellas ---- */
+#define AUR_MAXW 2048
+static short aur_y[AUR_MAXW / 2], aur_h[AUR_MAXW / 2];  /* por cada 2 columnas: la orilla de abajo y el alto */
+static unsigned char aur_i[AUR_MAXW / 2];               /* brillo de esa columna */
+static short mon_y[AUR_MAXW / 2];                       /* la cima de las montanas */
+static int aur_listo;
+static void fx_aur_prep(int t)
+{
+    int x, n = (SW + 1) / 2;
+    if (n > AUR_MAXW / 2) n = AUR_MAXW / 2;
+    for (x = 0; x < n; x++) {
+        int X = x * 2, w;
+        w = fxsin(X * 3 + t * 9) / 3 + fxsin(X * 7 - t * 13) / 5 + fxsin(X + t * 4) / 2;   /* +-16384 aprox */
+        aur_listo = 1;
+        aur_y[x] = (short)(SH * 42 / 100 + w * (SH / 9) / 16384);
+        aur_h[x] = (short)(SH * 26 / 100 + fxsin(X * 5 + t * 7) * (SH / 12) / 16384);
+        w = 150 + fxsin(X * 11 + t * 21) * 70 / 16384 + fxsin(X * 2 - t * 5) * 50 / 16384;
+        aur_i[x] = (unsigned char)(w < 0 ? 0 : w > 255 ? 255 : w);
+        {   /* montanas: dos capas de picos (con hash), fijas */
+            int m1 = SH * 80 / 100 - (fxsin(X * 4) + 16384) * (SH / 9) / 32768 - (fxsin(X * 13 + 700) + 16384) * (SH / 30) / 32768;
+            mon_y[x] = (short)m1;
+        }
+    }
+}
+static void fx_aur_draw(const struct fxclip *C, int t)
+{
+    int y, x, n = (SW + 1) / 2;
+    if (!aur_listo) fx_aur_prep(t);                      /* ver fx_gal_draw */
+    if (n > AUR_MAXW / 2) n = AUR_MAXW / 2;
+    for (y = C->y0; y < C->y1; y++) {
+        u8 *d = desk + y * SW;
+        int k = y * 256 / SH;
+        int br = 4 + k * 10 / 256, bg = 8 + k * 22 / 256, bb = 30 + k * 40 / 256;   /* cielo de noche */
+        for (x = C->x0 & ~1; x < C->x1; x += 2) {
+            int c = x / 2 < n ? x / 2 : n - 1, r = br, g = bg, b = bb;
+            if (y >= mon_y[c]) {                         /* montana: casi negra, con nieve en la punta */
+                int dd = y - mon_y[c];
+                if (dd < 3) { r = 70; g = 80; b = 110; }        /* el filo, apenas iluminado por la aurora */
+                else { r = 6; g = 8; b = 18; }
+            } else {
+                int top = aur_y[c] - aur_h[c];
+                if (y <= aur_y[c] && y > top) {          /* la cortina: fuerte abajo, se apaga hacia arriba */
+                    int f = (y - top) * 256 / (aur_h[c] + 1), I = aur_i[c];
+                    int edge = aur_y[c] - y < 8 ? 256 : 160;
+                    int rayo = 170 + fxsin(x * 41 + t * 3) * 60 / 16384 + fxsin(x * 97 - t * 5) * 25 / 16384;   /* rayos verticales */
+                    int v = f * f / 256 * I / 256 * edge / 256 * rayo / 255;
+                    int mor = 256 - f;                   /* arriba se vuelve morada */
+                    r += v * mor / 256 * 3 / 4;
+                    g += v * (128 + f / 2) / 256;
+                    b += v * (40 + mor / 2) / 256;
+                }
+            }
+            {
+                int cc = crgb_d(r, g, b, x, y);
+                if (x >= C->x0) d[x] = (u8)cc;
+                if (x + 1 < C->x1 && x + 1 >= C->x0) d[x + 1] = (u8)crgb_d(r, g, b, x + 1, y);
+            }
+        }
+    }
+    {   /* estrellas encima del cielo (no sobre las montanas ni la aurora fuerte) */
+        int i;
+        for (i = 0; i < 180; i++) {
+            unsigned h = fx_hash((unsigned)i * 2654435761u + 99);
+            int sx = (int)(h % (unsigned)SW), sy = (int)((h >> 11) % (unsigned)(SH * 70 / 100));
+            int c = sx / 2 < n ? sx / 2 : n - 1;
+            if (sy >= mon_y[c] || (sy <= aur_y[c] && sy > aur_y[c] - aur_h[c] / 2)) continue;
+            fx_px(C, sx, sy, ((h >> 5) & 7) == (unsigned)((t / 7) & 7) ? C_WHITE : C_LGREY);
+        }
+    }
+}
+
+/* ---- TUNEL: el tunel de las demos, con un tablero que corre hacia adentro (bloques de 4x4) ---- */
+static void fx_tun_draw(const struct fxclip *C, int t)
+{
+    int y, x, cx = SW / 2 + fxsin(t * 5) * (SW / 10) / 16384, cy = SH / 2 + fxcos(t * 7) * (SH / 10) / 16384;
+    for (y = C->y0 & ~3; y < C->y1; y += 4)
+        for (x = C->x0 & ~3; x < C->x1; x += 4) {
+            int dx = x + 2 - cx, dy = y + 2 - cy, d2 = dx * dx + dy * dy, r = fx_isqrt(d2) + 1;
+            int u = (fx_atan2(dy, dx) * 16 / 4096 + t / 6) & 15, v = (SH * 24 / r + t / 2) & 31;
+            int luz = r * 255 / (SH / 2), cr, cg, cb, yy;
+            int cuadro = ((u >> 1) ^ (v >> 3)) & 1;
+            if (luz > 255) luz = 255;
+            if (cuadro) { cr = 120; cg = 70; cb = 230; } else { cr = 30; cg = 40; cb = 120; }
+            if ((v & 7) == 0) { cr += 80; cg += 80; cb += 40; }   /* aros */
+            cr = cr * luz / 255; cg = cg * luz / 255; cb = cb * luz / 255;
+            for (yy = 0; yy < 4; yy++) {
+                int Y = y + yy, X;
+                if (Y < C->y0 || Y >= C->y1) continue;
+                for (X = x; X < x + 4; X++)
+                    if (X >= C->x0 && X < C->x1) desk[Y * SW + X] = (u8)crgb_d(cr, cg, cb, X, Y);
+            }
+        }
+}
+
 static void fx_init(void)
 {
     bcube_init();
     comp_init();
+    gal_init();
 }
 
 /* ======================= la interfaz comun =======================
@@ -731,7 +929,10 @@ static void fx_init(void)
 #define FXM_B3D  0
 #define FXM_MAR  1
 #define FXM_COMP 2
-#define FX_PLUG_VER 1
+#define FXM_GAL  3                      /* 0007 */
+#define FXM_AUR  4
+#define FXM_TUN  5
+#define FX_PLUG_VER 2                   /* 2 = con GALAXIA, AURORA y TUNEL */
 struct fx_plug {
     unsigned ver;
     void (*init)(void);
@@ -749,6 +950,10 @@ static void fxi_frame(int m, int t, unsigned ms, int tilt)
     fxs_t = t; fxs_ms = ms; fxs_tilt = tilt;
     if (m == FXM_B3D)
         fx_bcube_prep(t, tilt);
+    else if (m == FXM_GAL)
+        fx_gal_prep(t);
+    else if (m == FXM_AUR)
+        fx_aur_prep(t);
     else if (m == FXM_COMP) {
         fx_comp_prep(t, ms);
         fx_bbox(&comp, &fxs_bx0, &fxs_by0, &fxs_bx1, &fxs_by1);
@@ -769,6 +974,9 @@ static void fxi_band(int m, int x0, int y0, int x1, int y1)
     if (m == FXM_B3D) fx_bcube_draw(&c, fxs_t, fxs_tilt);
     else if (m == FXM_MAR) fx_sea_draw(&c, fxs_t);
     else if (m == FXM_COMP) fx_comp_draw(&c, fxs_t, fxs_ms);
+    else if (m == FXM_GAL) fx_gal_draw(&c, fxs_t);
+    else if (m == FXM_AUR) fx_aur_draw(&c, fxs_t);
+    else if (m == FXM_TUN) fx_tun_draw(&c, fxs_t);
 }
 
 static int fxi_dirty(int m, int *r)
@@ -789,6 +997,8 @@ static int fxi_dirty(int m, int *r)
         int hy = SH * 62 / 100;
         RECT(fxs_bx0 - 4, fxs_by0 - 4, fxs_bx1 - fxs_bx0 + 8, fxs_by1 - fxs_by0 + 8);
         RECT(0, hy, SW, SH - hy);            /* el piso que avanza */
+    } else if (m == FXM_AUR) {
+        RECT(0, 0, SW, SH * 82 / 100);       /* las montanas de abajo no se mueven */
     } else
         RECT(0, 0, SW, SH);                  /* B 3D: las estrellas van por todos lados */
 #undef RECT

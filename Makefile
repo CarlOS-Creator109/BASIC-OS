@@ -59,7 +59,7 @@ endif
 LDFLAGS := -m $(LDEMU) -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
 OBJS := $(ENTRYO) kernel.o wtkcore.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
-        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o smp.o perf.o
+        hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o smp.o perf.o ahci.o
 
 # todas las versiones; la de video solo si hay un .BVC (make VIDEO=mi.bvc)
 VIDEO ?= VIDEO.BVC
@@ -98,7 +98,7 @@ entry.o: entry.asm thunk.bin smpt.bin
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
 # de Arch, hacen el codigo mas grande con -O2). basic.o paso a -Os con ring 3 (ahorra ~11 KB). VGA y audio siguen en -O2.
-KOS      := smp.o perf.o fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
+KOS      := ahci.o smp.o perf.o fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
 ifeq ($(ARCH),32)
 KOS      += audio.o      # el de 32 bits (v86 en la web) tiene solo 306 sectores: con WTK en el kernel no cabia
@@ -213,7 +213,7 @@ MODLDPIE := $(LD) -m $(LDEMU) -pie --no-dynamic-linker -T modpie.ld -nostdlib -z
 MODCFLAGS_PIE := $(filter-out -fno-pic -fno-pie -O2,$(CFLAGS)) -fPIE -DMOD_ELF -Os
 SYSDIR := sys
 SYSFILES := GUI.SYS=$(SYSDIR)/GUI.SYS PONG.APP=$(SYSDIR)/PONG.APP CALC.APP=$(SYSDIR)/CALC.APP \
-            FONDOFX.ELF=$(SYSDIR)/FONDOFX.ELF FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP C64.APP=$(SYSDIR)/C64.APP CONFIG.APP=$(SYSDIR)/CONFIG.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
+            FONDOFX.ELF=$(SYSDIR)/FONDOFX.ELF FILES.APP=$(SYSDIR)/FILES.APP YAAI.APP=$(SYSDIR)/YAAI.APP BASHTERM.APP=$(SYSDIR)/BASHTERM.APP TINYCORE.APP=$(SYSDIR)/TINYCORE.APP NET.APP=$(SYSDIR)/NET.APP BN.APP=$(SYSDIR)/BN.APP DOOM.APP=$(SYSDIR)/DOOM.APP PKG.APP=$(SYSDIR)/PKG.APP FORO.APP=$(SYSDIR)/FORO.APP IA.APP=$(SYSDIR)/IA.APP INSTALL.APP=$(SYSDIR)/INSTALL.APP PLAY.APP=$(SYSDIR)/PLAY.APP SAY.APP=$(SYSDIR)/SAY.APP COSMOS.APP=$(SYSDIR)/COSMOS.APP EDITOR.APP=$(SYSDIR)/EDITOR.APP MEZCLA.APP=$(SYSDIR)/MEZCLA.APP C64.APP=$(SYSDIR)/C64.APP CONFIG.APP=$(SYSDIR)/CONFIG.APP MIDI.APP=$(SYSDIR)/MIDI.APP PONG.BAS=$(SYSDIR)/pong.bas FONT.BIN=FONT.BIN \
             $(foreach i,$(wildcard icons/*.icb),$(shell echo $(notdir $(i)) | tr a-z A-Z)=$(i))
 
 # ARCH=32: estas apps dependen del modo largo (arrancan Linux de 64 bits, iPXE de 64 bits o el motor DOOM de 64 bits)
@@ -304,6 +304,8 @@ $(eval $(call APP,EDITOR,editor,0x560000))
 $(eval $(call APP,MEZCLA,mezcla,0x580000))
 $(eval $(call APP,C64,c64launch,0x590000))
 $(eval $(call APP,CONFIG,config,0x5B0000))
+$(eval $(call APP,MIDI,midi,0x5C0000))
+$(SYSDIR)/midi.pie.o $(SYSDIR)/midi.o: $(SYSDIR)/midisyn.h
 # TECLA.APP: comprobador de teclado (scancodes de pulsar y soltar). No viaja en la imagen;
 # para meterlo, anade TECLA.APP=$(SYSDIR)/TECLA.APP a SYSFILES.
 $(eval $(call APP,TECLA,tecla,0x5A0000))
@@ -351,11 +353,17 @@ C64.ELF: $(SYSDIR)/c64app.pie.o $(LIBO_PIE) modpie.ld
 	$(MODLDPIE) $(SYSDIR)/c64app.pie.o $(LIBO_PIE) -o $@
 	@ls -l $@ | awk '{print "C64.ELF: " $$5 " bytes (ELF64 PIE)"}'
 # lo que va a cada imagen BFS: el ELF, los ROMs libres, su licencia y los .PRG de ejemplo
-C64FILES := C64.ELF $(C64ROMS) $(wildcard $(C64DIR)/prg/*.PRG $(C64DIR)/prg/*.SID)
+# 0007: la musica de ejemplo de MIDI.APP (tools/mkmidi.py la arma) va a /MUSICA en las mismas imagenes
+MIDIFILES := tools/midi/DRUNKEN.MID
+tools/midi/DRUNKEN.MID: tools/mkmidi.py
+	@mkdir -p tools/midi
+	python3 tools/mkmidi.py $@
+C64FILES := C64.ELF $(C64ROMS) $(wildcard $(C64DIR)/prg/*.PRG $(C64DIR)/prg/*.SID) $(MIDIFILES)
 define C64_METER
 tools/mkbfs meter $@ C64.ELF / > /dev/null && tools/mkbfs mkdir $@ /C64 && tools/mkbfs mkdir $@ /C64/ABIERTAS && \
 	for f in $(C64ROMS) $(C64DIR)/roms/LICENCIA.TXT; do tools/mkbfs meter $@ $$f /C64/ABIERTAS > /dev/null; done && \
-	for f in $(wildcard $(C64DIR)/prg/*.PRG $(C64DIR)/prg/*.SID); do tools/mkbfs meter $@ $$f /C64 > /dev/null; done
+	for f in $(wildcard $(C64DIR)/prg/*.PRG $(C64DIR)/prg/*.SID); do tools/mkbfs meter $@ $$f /C64 > /dev/null; done && \
+	tools/mkbfs mkdir $@ /MUSICA && for f in $(MIDIFILES); do tools/mkbfs meter $@ $$f /MUSICA > /dev/null; done
 endef
 
 # ---- PERFIL: los nombres de las funciones (kernel + modulos de /SYS en su ranura) van a la particion ----
@@ -530,6 +538,16 @@ netsurf:
 .PHONY: netsurf
 mplay:
 	tools/mplay/build.sh
+# PYTHON: user/bin/PYTHON.ELF (MicroPython 1.24.1 para anillo 3, con musl). Va en el repo, como BUSYBOX.ELF; esto lo
+# rehace (baja MicroPython la primera vez). Los ejemplos .PY van siempre a /HOME/BOS. En BASIC: PYTHON "HOLA.PY"
+PYEJ := $(wildcard tools/python/ejemplos/*.PY)
+python:
+	tools/python/build.sh
+.PHONY: python
+# SDK: el kit de desarrollo para hacer programas sin el arbol entero (build-sdk/BOS-SDK-VERSION.tar.gz). Ver tools/sdk/LEEME.md
+sdk: $(LIBO) libc/libc.o libc/libm.o
+	tools/mksdk.sh
+.PHONY: sdk
 # RUBY: store/MRUBY.BIN + store/IRB.BIN + el metapaquete store/RUBY.BIN (mruby 3.3 con el modulo BOS). Necesita
 # musl-gcc, ruby y rake. Ver tools/ruby/.
 ruby:
@@ -656,7 +674,7 @@ basicos-live.iso: $(LIVEDIR)/BASICOS.IMG
 	cp $(LIVEDIR)/BASICOS.IMG $(LIVEDIR)/iso/
 	printf 'BASIC-OS %s live\r\nArranca desde el CD; el sistema corre en RAM. INSTALL lo pasa a un disco.\r\n' "$(PCBVER)" > $(LIVEDIR)/iso/LEEME.TXT
 	xorriso -as mkisofs -quiet -V "BASICOS_LIVE" -o $@ -b BASICOS.IMG -hard-disk-boot -c BOOT.CAT $(LIVEDIR)/iso
-	@T=$$(stat -c %s $@); echo "ISO lista: $@ ($$(( T / 1048576 )) MB)  QEMU: qemu-system-x86_64 -cdrom $@ -m 1024 -nic user,model=e1000"; \
+	@T=$$(stat -c %s $@); echo "ISO lista: $@ ($$(( T / 1048576 )) MB)  QEMU: qemu-system-x86_64 -machine pc -enable-kvm -smp 2 -m 4096 -cdrom $@ -device e1000,netdev=n0 -netdev user,id=n0 -device intel-hda -device hda-duplex -vga virtio"; \
 	  [ $$T -le 734003200 ] || echo "OJO: pasa de 700 MB y no cabe en un CD"
 live: basicos-live.iso
 
@@ -714,7 +732,7 @@ SUPER_FS ?= bfs
 SUPER_BASE ?= 512
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
-build-super/completo64.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
+build-super/completo64.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) $(PYEJ) $(wildcard user/bin/*.ELF) build-super/preinst.txt user/bin/BASIC3.ELF Makefile
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	mkdir -p build-super
 	rm -f $@
@@ -735,6 +753,7 @@ build-super/completo64.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF
 	tools/mkbfs mkdir $@ /ETC && tools/mkbfs meter $@ user/etc/PASSWD /ETC > /dev/null && tools/mkbfs meter $@ user/etc/GROUP /ETC > /dev/null
 	tools/mkbfs mkdir $@ /HOME && tools/mkbfs mkdir $@ /HOME/BOS && tools/mkbfs mkdir $@ /TMP && tools/mkbfs mkdir $@ /DESKTOP
 	$(if $(RUBYEJ),$(foreach f,$(RUBYEJ),tools/mkbfs meter $@ $(f) /HOME/BOS > /dev/null &&) true)
+	$(foreach f,$(PYEJ),tools/mkbfs meter $@ $(f) /HOME/BOS > /dev/null &&) true
 	tools/mkbfs revisar $@
 else
 build-super/completo64.img: pc-basic.img DOOM.BIN COSMOS.BIN BN.BIN tools/mkbashimg $(WAD) $(wildcard $(VIDEO)) $(wildcard tools/net/NET.BIN) Makefile
@@ -749,7 +768,7 @@ endif
 super-basicos.img: build-super/completo64.img pc-basic32.img $(SUPERDIR)/super.bin $(SUPERDIR)/mksuper.py
 	python3 $(SUPERDIR)/mksuper.py $@ $(SUPERDIR)/super.bin build-super/completo64.img pc-basic32.img
 	@$(if $(wildcard $(VIDEO)),,echo "(sin video: no existe $(VIDEO); usa make super VIDEO=archivo.bvc)")
-	@echo "Imagen lista: $@  (cosvm: ./cosvm super-basicos.img   QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 256)"
+	@echo "Imagen lista: $@  (cosvm: ./cosvm super-basicos.img   QEMU: qemu-system-x86_64 -machine pc -enable-kvm -smp 2 -m 4096 -drive file=$@,format=raw,if=ide,index=0 -device e1000,netdev=n0 -netdev user,id=n0 -device intel-hda -device hda-duplex -vga virtio -boot c)"
 super: super-basicos.img
 
 # ---- BOS Kernel: el kernel SOLO (sin el BASIC de ring 0). Al arrancar lanza init en ring 3 (BASIC3.ELF, o lo que diga

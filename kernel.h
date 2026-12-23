@@ -223,7 +223,13 @@ struct blk *blk_boot_ram(void);          /* la de arranque si esta en RAM (live)
 int  blk_api(const char *name, int op, u64 lba, unsigned n, void *buf);
 int  blk_cache(int op, char *out);       /* CACHE: 0 estado, 1 vaciar, 2 apagar, 3 encender -> linea en out */
 int  blk_read_bios(struct blk *b, u64 lba, int n, void *buf);   /* siempre por la BIOS (ahci.c compara con esto) */
-u8  *blk_cache_zona(void);               /* 128 KB al final del banco de la cache (para ahci.c, que aun no entra) */
+int  blk_ocupado(void);                  /* 64 bits: hay un blk_read/blk_write a medias */
+void perf_panico(u64 rip, u64 rsp);     /* ERROR GRAVE: nombres de funcion (perf.c) */
+u8  *blk_cache_zona(void);               /* 128 KB al final del banco de la cache (tablas y bufer de ahci.c) */
+int  ahci_activar(u8 *zona);             /* DISCO AHCI: engancha los discos que coincidan; -> cuantos (<0: no) */
+void ahci_apagar(void);                  /* DISCO BIOS */
+int  ahci_estado(u64 *lecturas, u64 *fallos);   /* -> discos con AHCI, o -1 si esta apagado */
+extern char ahci_diag[200];              /* por que no engancho */
 void blk_add(struct blk *b);            /* alta de un dispositivo (USB) */
 int  blk_line(int i, char *out);
 

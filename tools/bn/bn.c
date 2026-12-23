@@ -1401,6 +1401,142 @@ static int raw_tcp(struct bnraw *r)
     return 0;
 }
 
+/* ---- una conexion TCP que se queda abierta entre llamadas (0007: IRC, telnet, chat...) ----
+ * BN se vuelve a cargar en cada llamada y pierde sus variables, asi que el estado de la conexion se guarda en el
+ * banco de la tarjeta (que sigue andando entre llamadas, ver nicst) y se repone en cada una. Metodos de bnraw:
+ *   TCP-ABRE   url "tcp://host:puerto": conecta (cierra antes la que hubiera). Una sola a la vez.
+ *   TCP-MANDA  body/bodylen: lo manda y espera el ACK de cada trozo (hasta 3 reintentos); lo que llegue mientras
+ *              se guarda para el siguiente TCP-LEE.
+ *   TCP-LEE    lo que haya llegado va a buf (hasta cap); bodylen = cuantos ms esperar si todavia no hay nada.
+ *              status: 0 abierta, 1 el otro cerro (despues de estos datos), 2 se corto (RST) o no hay conexion.
+ *   TCP-CIERRA la cierra.
+ * Sin TLS (para eso sigue la ida y vuelta de "TCP" con tls://). */
+#define SES_OFF   0x150000u                          /* despues de las raices de TLS (BNC_ROOTS), antes de httpbuf */
+#define SES_MAGIC 0x56504354u                        /* 'TCPV' */
+#define SES_PEND  0x10000                            /* lo que llego mientras se esperaba un ACK */
+struct sesion { u32 magic, peer, lport, rport, snd, rcv; int state; u32 npend; u8 pend[SES_PEND]; };
+static struct sesion *ses(void) { return (struct sesion *)(unsigned long)(net_bank + SES_OFF); }
+static int ses_carga(void)
+{
+    struct sesion *s = ses();
+    if (s->magic != SES_MAGIC) return 1;
+    t_peer = s->peer; t_lport = s->lport; t_rport = s->rport; t_snd = s->snd; t_rcv = s->rcv; t_state = s->state;
+    sb_len = sb_pos = 0;
+    return 0;
+}
+static void ses_guarda(void)
+{
+    struct sesion *s = ses();
+    s->magic = SES_MAGIC; s->peer = t_peer; s->lport = t_lport; s->rport = t_rport;
+    s->snd = t_snd; s->rcv = t_rcv; s->state = t_state;
+}
+/* un segmento ya leido por tcp_in: datos en orden a la sesion (o a out), FIN, RST. Devuelve los bytes de datos */
+static int ses_segmento(int sl, u8 *out, u32 cap, u32 *got)
+{
+    struct sesion *s = ses();
+    int thl = (tcpseg[12] >> 4) * 4, dn = sl - thl;
+    u8 fl = tcpseg[13];
+    u32 seq = rd32(tcpseg + 4);
+    if (fl & 0x04) { t_state = 0; return 0; }                   /* RST */
+    if (dn > 0 && seq == t_rcv) {
+        u32 lugar = out ? cap - *got : SES_PEND - s->npend;
+        if ((u32)dn > lugar) dn = (int)lugar;                   /* no cabe: lo demas lo vuelve a mandar el otro */
+        if (dn <= 0) return 0;
+        if (out) { memcpy(out + *got, tcpseg + thl, dn); *got += (u32)dn; }
+        else { memcpy(s->pend + s->npend, tcpseg + thl, dn); s->npend += (u32)dn; }
+        t_rcv += (u32)dn;
+        if ((fl & 0x01) && dn == sl - thl) { t_rcv += 1; t_state = 2; }
+        tcp_out(0x10, 0, 0, 0);
+        return dn;
+    }
+    if (dn > 0) { tcp_out(0x10, 0, 0, 0); return 0; }            /* fuera de orden: re-ACK */
+    if ((fl & 0x01) && seq == t_rcv && t_state == 1) { t_rcv += 1; t_state = 2; tcp_out(0x10, 0, 0, 0); }
+    return 0;
+}
+static int host_puerto(const char *u, char *host, u16 *port)      /* "tcp://host:puerto" */
+{
+    int i = 0;
+    *port = 0;
+    if (!istarts(u, "tcp://")) return 1;
+    u += 6;
+    while (u[i] && u[i] != ':' && i < 127) { host[i] = u[i]; i++; }
+    host[i] = 0;
+    if (u[i] != ':') return 1;
+    for (i++; u[i] >= '0' && u[i] <= '9'; i++) *port = (u16)(*port * 10 + (u[i] - '0'));
+    return !host[0] || !*port;
+}
+static int raw_sesion(struct bnraw *r, const char *m)
+{
+    struct sesion *s = ses();
+    r->len = 0; r->hdrlen = 0; r->status = 0; r->err = BNRAW_OK;
+    if (ieq(m, "TCP-ABRE")) {
+        char host[128];
+        u16 port;
+        u32 ip;
+        if (!ses_carga() && t_state == 1) tcp_close();
+        s->magic = 0;
+        if (host_puerto((const char *)(unsigned long)r->url, host, &port) || !(ip = host_ip(host))) return 1;
+        if (tcp_connect(ip, port)) return 1;
+        s->npend = 0;
+        ses_guarda();
+        return 0;
+    }
+    if (ses_carga()) { r->status = 2; return 0; }               /* no hay conexion */
+    if (ieq(m, "TCP-CIERRA")) {
+        if (t_state == 1) tcp_close();
+        s->magic = 0;
+        return 0;
+    }
+    if (ieq(m, "TCP-MANDA")) {
+        const u8 *b = (const u8 *)(unsigned long)r->body;
+        u32 off = 0;
+        if (t_state != 1) { r->status = t_state == 2 ? 1 : 2; ses_guarda(); return 0; }
+        while (off < r->bodylen && t_state == 1) {
+            u32 c = r->bodylen - off, base = t_snd;
+            int intento, sl;
+            if (c > 1400) c = 1400;
+            for (intento = 0; intento < 4; intento++) {
+                u32 t0 = K->ms();
+                t_snd = base;
+                if (tcp_out(0x18, b + off, (int)c, 0)) return 1;
+                t_snd = base + c;
+                while (K->ms() - t0 < 400 && t_state != 0) {    /* el ACK (y si de paso llegan datos, se guardan) */
+                    if (!tcp_in(50, &sl)) continue;
+                    ses_segmento(sl, 0, 0, 0);
+                    if ((tcpseg[13] & 0x10) && (int)(rd32(tcpseg + 8) - t_snd) >= 0) break;
+                }
+                if ((tcpseg[13] & 0x10) && (int)(rd32(tcpseg + 8) - t_snd) >= 0) break;
+            }
+            off += c;
+        }
+        r->len = off;
+        r->status = t_state == 1 ? 0 : t_state == 2 ? 1 : 2;
+        ses_guarda();
+        return 0;
+    }
+    if (ieq(m, "TCP-LEE")) {
+        u8 *out = (u8 *)(unsigned long)r->buf;
+        u32 got = 0, t0 = K->ms(), espera = r->bodylen;
+        int sl;
+        if (s->npend) {                                         /* lo que llego mientras se esperaba un ACK */
+            got = s->npend > r->cap ? r->cap : s->npend;
+            memcpy(out, s->pend, got);
+            { u32 i; for (i = got; i < s->npend; i++) s->pend[i - got] = s->pend[i]; }
+            s->npend -= got;
+        }
+        while (got < r->cap && t_state == 1) {
+            u32 w = got ? 15 : (K->ms() - t0 < espera ? espera - (K->ms() - t0) : 1);
+            if (!tcp_in(w ? w : 1, &sl)) break;
+            ses_segmento(sl, out, r->cap, &got);
+        }
+        r->len = got;
+        r->status = (t_state == 1 || s->npend) ? 0 : t_state == 2 ? 1 : 2;
+        ses_guarda();
+        return 0;
+    }
+    return 1;
+}
+
 static int bnm_raw(const char *a)
 {
     struct bnraw *r = (struct bnraw *)(unsigned long)hexval(a);
@@ -1422,6 +1558,7 @@ static int bnm_raw(const char *a)
             r->err = BNRAW_NONIC; return 1;
         }
         r->nicbank = net_bank;
+        ((struct sesion *)(unsigned long)(net_bank + SES_OFF))->magic = 0;   /* banco nuevo: sin conexion abierta */
         bc_use(1);
     } else bc_use(0);
     r->ms_nic = K->ms() - t0;
@@ -1436,10 +1573,15 @@ static int bnm_raw(const char *a)
         r->err = BNRAW_NODHCP; return 1;
     }
     r->ip = my_ip; r->mask = my_mask; r->gw = my_gw; r->dns = my_dns;
-    if (r->method && (ieq((const char *)(unsigned long)r->method, "TCP") || ieq((const char *)(unsigned long)r->method, "DNS"))) {
-        int dns = ieq((const char *)(unsigned long)r->method, "DNS");
+    if (r->method && (ieq((const char *)(unsigned long)r->method, "TCP") || ieq((const char *)(unsigned long)r->method, "DNS") ||
+                      istarts((const char *)(unsigned long)r->method, "TCP-"))) {
+        const char *met = (const char *)(unsigned long)r->method;
+        int dns = ieq(met, "DNS");
         t1 = K->ms();
-        if (dns) {                                   /* url = el nombre; la IP (orden de red) va en status */
+        if (istarts(met, "TCP-")) {
+            rc = raw_sesion(r, met);
+            if (rc) r->err = BNRAW_FAIL;
+        } else if (dns) {                                   /* url = el nombre; la IP (orden de red) va en status */
             u32 ip = host_ip((const char *)(unsigned long)r->url);
             r->status = (int)ip; r->len = 0; r->hdrlen = 0;
             rc = ip ? 0 : 1;

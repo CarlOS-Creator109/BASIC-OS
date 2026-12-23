@@ -11,6 +11,7 @@ h_part:  dd 0                       ; +12 inicio de la FAT compartida
 h_spt:   dw 0                       ; +16
 h_heads: dw 0                       ; +18
 h_drive: db 0                       ; +20
+h_firma: db 'SUP'                   ; +21 para que el kernel reconozca el gancho (ahci.c lee base y part de aqui)
     align 4
 entry:
     cmp dl, [cs:h_drive]

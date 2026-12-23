@@ -241,6 +241,55 @@ int perf_line(int i, int n_top, char *out)
     linea++;
     return 1;
 }
+/* ---------------- ERROR GRAVE: nombres de funcion ----------------
+ * irq.c ya imprimio los registros; esto lee KSYMS.TXT (si se puede: la lectura pasa por la BIOS) y dice en que funcion
+ * estaba RIP y que funciones aparecen como direcciones de retorno en la pila. Si la caida fue a media lectura del disco
+ * (o ya estamos dentro de otra caida) no se intenta: se queda lo que ya salio en pantalla. */
+static void pon_sym(u64 a)
+{
+    char b[24];
+    int k = buscar(a), i;
+    u64 off;
+    if (k < 0) return;
+    vga_puts(sym[k].nom);
+    off = a - sym[k].a;
+    b[0] = '+'; b[1] = '0'; b[2] = 'x';
+    for (i = 0; i < 4; i++) b[3 + i] = "0123456789ABCDEF"[(off >> (12 - 4 * i)) & 15];
+    b[7] = 0;
+    vga_puts(b);
+}
+
+void perf_panico(u64 rip, u64 rsp)
+{
+    static int dentro;
+    int i, vistos = 0;
+    if (dentro++ || blk_ocupado())
+        return;
+    if (!buf) {
+        u64 a = ram_alloc_alto(1, "PANICO");
+        if (!a) return;
+        buf = (u64 *)(unsigned long)a;
+        cap = 0x2000000u / 8;
+    }
+    if (!nsym) {
+        vga_puts("\n(BUSCANDO NOMBRES EN KSYMS.TXT...)");
+        cargar_simbolos();
+    }
+    if (!nsym) { vga_puts(" NO SE PUDO LEER"); return; }
+    vga_puts("\nEN: ");
+    if (buscar(rip) >= 0) pon_sym(rip); else vga_puts("(FUERA DEL KERNEL Y DE /SYS)");
+    if (rsp < 0x1000 || rsp >= 0x40000000ull || (rsp & 7))
+        return;
+    vga_puts("\nVENIA DE:");
+    for (i = 0; i < 160 && vistos < 6; i++) {      /* las direcciones de retorno que se ven en la pila */
+        u64 v = ((const u64 *)(unsigned long)rsp)[i];
+        if (v < 0x1000ull || v >= 0x40000000ull || buscar(v) < 0) continue;
+        vga_puts(vistos % 2 ? "   " : "\n  ");
+        pon_sym(v);
+        vistos++;
+    }
+}
+
 #else
 /* 32 bits: no cabe (el kernel de 32 va al limite de sectores) */
 void perf_tick(u64 rip, u64 cs, int cpu) { (void)rip; (void)cs; (void)cpu; }
@@ -256,4 +305,5 @@ int perf_line(int i, int n_top, char *out)
     out[k] = 0;
     return 1;
 }
+void perf_panico(u64 rip, u64 rsp) { (void)rip; (void)rsp; }
 #endif

@@ -93,6 +93,27 @@ Ctrl derecho...). `WK_SC(k)` saca el scancode. Los caracteres siguen llegando ig
 sonido, apaga el DMA (bit "bus master" de PCI) de todo menos la pantalla y los puentes, y devuelve el PIC y el reloj a
 como los dejó la BIOS. Después de esto BOS ya no atiende nada. Devuelve cuántos dispositivos tenían el DMA encendido.
 
+## Un trabajo en otro núcleo sin esperar: `CPU_FONDO` y `CPU_LISTO` *(0007)*
+
+```c
+long r = K->cpu(CPU_FONDO, fn, arg, 0);   /* 1 = mandado, 0 = ya hay uno (de quien sea), -1 = no hay otro nucleo */
+...                                       /* sigues con lo tuyo */
+if (K->cpu(CPU_LISTO, 0, 0, 0)) { ... }   /* 1 = ya acabo (o no habia nada) */
+K->cpu(CPU_LISTO, 0, 0, 1);               /* esperar a que acabe (y cancelarlo si nadie lo habia tomado) */
+```
+
+Como `CPU_RUN`, `fn(arg, 0)` solo calcula sobre su memoria: nada de `K->`. La diferencia es que quien lo manda no
+espera, así que el escritorio sigue en el núcleo 0 mientras otro núcleo calcula. Hay uno solo en todo el sistema: si
+`CPU_FONDO` devuelve 0 o -1, hazlo tú mismo. **Antes de cerrar la ventana o de tocar lo que `fn` está escribiendo**,
+`CPU_LISTO` con espera. El C64 lo usa para emular el cuadro siguiente mientras se pinta el actual (pinta desde una
+copia, porque el otro núcleo escribe en la imagen a la vez).
+
+## Bancos desde arriba: `K->ram(RAM_ALTO, 0, n, "NOMBRE")`
+
+Como `RAM_ALLOC`, pero busca los `n` bancos seguidos desde arriba de la RAM. Sirve para préstamos grandes que no deben
+quitarle a BN los dos bancos seguidos bajo 1 GB que necesita la tarjeta de red (la caché de disco y el montículo de
+COSMOS lo usan). Un kernel anterior devuelve 0: hay que tener un plan B.
+
 ## El candado de la zona fija: `K->ram(RAM_TIENDA, ...)` *(v18)*
 
 La zona `0x9000000-0xB000000` (banco "TIENDA") es fija: ahí van los `.BIN` de los de antes (sin tabla RLOC), ahí baja
@@ -211,6 +232,19 @@ int (*vgpu)(void);                          /* 0 = no hay virtio-gpu, 1 = hay pe
 La resolución no se puede cambiar con el escritorio abierto (todas sus capas son del tamaño de la pantalla). Por eso
 `monitor(arg)` solo deja el pedido: el escritorio lo ve, se cierra, `DESKTOP` aplica `MONITOR arg` y lo vuelve a abrir.
 Es lo que usa CONFIG. El escritorio también entiende `c->launch("!FONDO n")` para cambiar el fondo.
+
+## Ajustes de CONFIG: más operaciones de `K->net_state` *(v24, solo 64 bits)*
+
+La 0007 no agrega funciones a la tabla (el kernel de 32 bits no tiene sitio): en 64 bits `ver` vale 24 y `net_state`
+acepta estas operaciones además de 0 y 1. En 32 bits `ver` sigue en 23.
+
+| op | Hace |
+| --- | --- |
+| 2 | La IP que consiguió BN (orden de red; 0 = todavía no hay). |
+| 3 | El teclado puesto: 0 = ES, 1 = LA, 2 = US. |
+| 4 | Pone el teclado `v` y lo guarda en el disco (0 bien, -1 no se pudo guardar). Sin imprimir nada. |
+| 5 | El modo de núcleos guardado para el próximo arranque (`SMP_UNO`, `SMP_AYUDANTES`, `SMP_TODO`). |
+| 6 | Guarda el modo `v` (se usa al reiniciar), como `NUCLEOS UNO/AYUDANTES/TODO`. |
 
 ## Códigos de retorno de `mod_main`
 

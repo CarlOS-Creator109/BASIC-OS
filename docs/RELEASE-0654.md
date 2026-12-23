@@ -16,9 +16,13 @@ Esta es la **release final de la 0654**, después de la Pre-Release 1 y la Pre-R
 
 ```
 xz -d basic-os-0654-super.img.xz basic-os-0654-live.iso.xz
-qemu-system-x86_64 -drive format=raw,file=basic-os-0654-super.img -m 1024 -smp 2 -nic user,model=e1000 -vga virtio
-qemu-system-x86_64 -cdrom basic-os-0654-live.iso -m 1024 -smp 2 -nic user,model=e1000
+qemu-system-x86_64 -machine pc -enable-kvm -smp 2 -m 4096 -drive file=basic-os-0654-super.img,format=raw,if=ide,index=0 -device e1000,netdev=n0 -netdev user,id=n0 -device intel-hda -device hda-duplex -vga virtio -boot c
+qemu-system-x86_64 -machine pc -enable-kvm -smp 2 -m 4096 -cdrom basic-os-0654-live.iso -device e1000,netdev=n0 -netdev user,id=n0 -device intel-hda -device hda-duplex -vga virtio
 ```
+
+Es lo que uso yo: 2 núcleos, 4 GB, red e1000, sonido (intel-hda) y virtio-gpu. Sin KVM (Windows, macOS o una VM sin
+virtualización anidada) quita `-enable-kvm`; va más lento pero funciona. Para un segundo disco donde guardar cosas:
+`qemu-img create -f qcow2 disco10g.qcow2 10G` y agrega `-drive file=disco10g.qcow2,format=qcow2,if=ide,index=1`.
 
 Con `-vga virtio`, CONFIG puede cambiar la resolución desde el escritorio. En una PC de verdad (BIOS legacy / CSM): `sudo dd if=basic-os-0654-super.img of=/dev/sdX bs=4M conv=fsync` (**borra la USB**).
 

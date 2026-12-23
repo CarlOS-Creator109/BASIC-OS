@@ -51,9 +51,9 @@ todo va mucho más rápido; lo que importa es la proporción.
 2. **Driver de disco propio (IDE y AHCI con DMA).** Cada lectura por la BIOS baja a modo real, reprograma el PIC y el
    PIT, pasa por un búfer de 64 KB y para a todos los núcleos (el candado del kernel). La caché lo esconde para lo que se
    repite; la primera lectura sigue igual de lenta.
-   *Estado en 0654:* `ahci.c` ya está escrito (IDENTIFY y lectura por DMA funcionan) pero **no se compila**. La imagen
-   super engancha la INT 13h y le presenta al sistema una imagen interior como HD0, desplazada dentro del disco real; el
-   driver lee el disco crudo y no sabe ese desplazamiento, así que los datos no cuadran. Falta que la super le pase el
-   desplazamiento al kernel. Queda para después de 0654.
+   *Estado en 0007:* **listo, con `DISCO AHCI`.** La imagen super engancha la INT 13h y le presenta a la BIOS un disco
+   virtual (sectores 0-4095 = zona del sistema, del 4096 en adelante = la partición). Su gancho ahora lleva la firma
+   `SUP` y el kernel lee de ahí los dos desplazamientos; `ahci.c` traduce cada lectura igual. En QEMU q35 (TCG):
+   `DOOM1.WAD` en frío de 54 ms a 31 ms, misma suma de verificación, 0 fallos.
 3. **Candados por subsistema** en vez del candado grande, cuando el disco ya no dependa de la BIOS.
 4. **`-O2` en los caminos calientes** que hoy van con `-Os` para caber.

@@ -22,6 +22,9 @@ int  plat_col(void)                       { return vga_col(); }
 void plat_clear(void)                     { vga_clear(); bmg_api(8, 0, 0, 0, 0); }
 
 static int cfg_tema;                       /* sector de ajustes [15]: tema + 1 (0 = el de fabrica) */
+#ifdef __x86_64__
+static int cfg_disco;                      /* [16]: 1 = DISCO AHCI (se engancha al arrancar) */
+#endif
 static int keyb_save(int l);
 int plat_tema(int n, char *nombre, int max)
 {
@@ -78,6 +81,35 @@ int  plat_task_line(int i, char *out)     { return task_line(i, out); }
 static unsigned int api_ms(void);
 int  plat_perfil_on(void)                 { return perf_start(); }
 int  plat_cache(int op, char *out)        { return blk_cache(op, out); }
+#ifdef __x86_64__
+/* DISCO: 0 = como esta, 1 = AHCI, 2 = BIOS. Una linea en out (hasta 240) */
+static char *ln_txt(char *o, const char *t) { while (*t) *o++ = *t++; *o = 0; return o; }
+static char *ln_num(char *o, u64 v) { char t[24]; int k = 0; do { t[k++] = (char)('0' + v % 10); v /= 10; } while (v); while (k) *o++ = t[--k]; *o = 0; return o; }
+void plat_disco(int op, char *out)
+{
+    u64 l = 0, f = 0;
+    int n;
+    char *o = out;
+    if (op == 2) {
+        ahci_apagar();
+        if (cfg_disco) { cfg_disco = 0; keyb_save(kbd_get_layout()); }
+        ln_txt(out, "DISCO: POR LA BIOS (GUARDADO)");
+        return;
+    }
+    if (op == 1) {
+        ahci_apagar();
+        if (ahci_activar(blk_cache_zona()) > 0 && !cfg_disco) { cfg_disco = 1; keyb_save(kbd_get_layout()); }
+    }
+    n = ahci_estado(&l, &f);
+    if (n > 0) {
+        o = ln_txt(o, "DISCO: AHCI (DMA) EN "); o = ln_num(o, (u64)n); o = ln_txt(o, n == 1 ? " DISCO, " : " DISCOS, ");
+        o = ln_num(o, l); o = ln_txt(o, " LECTURAS, "); o = ln_num(o, f); o = ln_txt(o, " FALLOS");
+    } else {
+        o = ln_txt(o, n < 0 ? "DISCO: POR LA BIOS" : "DISCO: POR LA BIOS (AHCI NO ENGANCHO NINGUNO)");
+    }
+    if (ahci_diag[0] && n <= 0) { o = ln_txt(o, "\n  "); ln_txt(o, ahci_diag); }
+}
+#endif
 unsigned int plat_ms(void)                { return api_ms(); }
 
 #ifdef __x86_64__
@@ -436,7 +468,12 @@ static int api_vgpu(void) { return vgpu_active() ? 2 : vgpu_present() ? 1 : 0; }
 
 extern const struct wtk_api wtk_core;    /* wtkcore.c */
 const struct kapi kernel_api = {
-    KAPI_VER, api_scr_w, api_scr_h, api_poll, api_mouse, api_ms, api_sleep, api_sound, blk_line,
+#ifdef __x86_64__
+    24,                                         /* 0007: net_state con los ajustes de CONFIG (solo 64 bits) */
+#else
+    KAPI_VER,
+#endif
+    api_scr_w, api_scr_h, api_poll, api_mouse, api_ms, api_sleep, api_sound, blk_line,
     api_dir, api_read, api_exec, api_load_basic, kbd_esc, api_seed,
     api_layer, fb_dirty, fb_flush, fb_pool, api_cursor,
     vga_con_attach, vga_con_detach, vga_con_resize, vga_con_putc, vga_con_select, vga_con_cursor,
@@ -468,7 +505,10 @@ int plat_exec(const char *name)
     bash_kmap(name);
     if (!is_gui(name))                          /* modulos de pantalla completa (YAAI...): sin escritorio */
     {
-        int rr = mod_exec(name, 0);
+        int rr;
+        if (!vga_gui_active())
+            pub_app = 0;                        /* solo cuenta la ventana que publique ESTE modulo */
+        rr = mod_exec(name, 0);
         if (rr != MOD_WINAPP)
             return rr;
         /* el modulo dejo una ventana publicada (p.ej. PKG con un programa de la tienda que abre ventana) */
@@ -493,6 +533,8 @@ int plat_exec(const char *name)
         return MODERR_BUSY;                     /* ya estamos dentro del escritorio */
     if (vga_gui(1) < 0)
         return MODERR_NOMEM;
+    pub_app = 0;    /* DESKTOP a secas: una ventana publicada que nadie recogio (de un modulo que ya salio) apuntaria a
+                     * memoria que ya es de otro, y el escritorio la arrancaba (ERROR GRAVE con RIP basura) */
     r = mod_exec(name, 0);
     g_gui_tick = 0;
     vga_con_select(0);
@@ -681,6 +723,9 @@ static int keyb_load(void)
     cfg_mh = sec[12] | sec[13] << 8;
     cfg_cpu = sec[14] <= SMP_TODO ? sec[14] : 0;  /* NUCLEOS (0 = no se eligio: ayudantes) */
     cfg_tema = sec[15];
+#ifdef __x86_64__
+    cfg_disco = sec[16] == 1;
+#endif
     return sec[8] < KB_COUNT ? sec[8] : -1;
 }
 
@@ -698,6 +743,9 @@ static int keyb_save(int l)
     sec[12] = (u8)cfg_mh; sec[13] = (u8)(cfg_mh >> 8);
     sec[14] = (u8)cfg_cpu;
     sec[15] = (u8)cfg_tema;
+#ifdef __x86_64__
+    sec[16] = (u8)cfg_disco;
+#endif
     return plat_disk_write(KEYB_LBA, sec);
 }
 
@@ -798,6 +846,10 @@ static void keyb_boot(void)
         kbd_set_layout(saved);
     if (cfg_tema)                                       /* tema guardado con TEMA o CONFIG */
         vga_tema(cfg_tema - 1);
+#ifdef __x86_64__
+    if (cfg_disco)                                      /* DISCO AHCI guardado: se vuelve a enganchar */
+        ahci_activar(blk_cache_zona());
+#endif
     if (cfg_mw && vgpu_present())                       /* resolucion guardada con MONITOR (virtio-gpu) */
         moved = monitor_apply(cfg_mw, cfg_mh) == 0;
     if (moved && !cfg_font) {
@@ -1167,6 +1219,15 @@ int net_state(int op, unsigned v)
 {
     int b, d, f;
     if (op == 1) { net_ip = v; return 0; }
+#ifdef __x86_64__
+    /* kapi 24 (CONFIG): 2 = la IP (orden de red); 3 = el teclado (KB_*), 4 = ponerlo (v) y guardarlo;
+     * 5 = el modo de nucleos guardado (el del proximo arranque), 6 = guardarlo (v = SMP_UNO..SMP_TODO) */
+    if (op == 2) return (int)net_ip;
+    if (op == 3) return kbd_get_layout();
+    if (op == 4) { if (v >= KB_COUNT) return -1; kbd_set_layout((int)v); return keyb_save((int)v) ? -1 : 0; }
+    if (op == 5) return cfg_cpu ? cfg_cpu : smp_mode_now();
+    if (op == 6) { if (v < 1 || v > SMP_TODO) return -1; cfg_cpu = (int)v; return keyb_save(kbd_get_layout()) ? -1 : 0; }
+#endif
     return (pci_find(2, 0, -1, 0, &b, &d, &f) ? 1 : 0) | (net_ip ? 2 : 0);
 }
 

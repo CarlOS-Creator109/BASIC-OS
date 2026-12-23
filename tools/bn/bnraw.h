@@ -10,7 +10,8 @@
 enum { BNRAW_OK = 0, BNRAW_NONIC, BNRAW_NODHCP, BNRAW_FAIL, BNRAW_SMALL };
 struct bnraw {
     unsigned int magic, size;            /* BNRAW_MAGIC, sizeof(struct bnraw) */
-    unsigned long long method;           /* "GET" o "POST" */
+    unsigned long long method;           /* "GET", "POST"; "TCP" y "DNS" (anillo 3); "TCP-ABRE", "TCP-MANDA",
+                                          * "TCP-LEE", "TCP-CIERRA": una conexion que sigue abierta (ver bn.c) */
     unsigned long long url;              /* "http://..." o "https://..." */
     unsigned long long body;             /* POST: cuerpo y su tipo (0 = application/octet-stream) */
     unsigned long long ctype;

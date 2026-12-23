@@ -22,6 +22,10 @@ typedef unsigned char u8;
 
 void mm_heap_reset(void);
 unsigned long mm_heap_used(void);
+void mm_heap_set(unsigned long base, unsigned long end);
+int mm_in_heap(const void *p);
+void mm_oom_trap(long *jb);
+int cm_setjmp(long *jb);
 extern int mm_oom;
 void url_resolve(const char *base, const char *ref, char *out, size_t cap);
 
@@ -707,8 +711,34 @@ static void net_close(void)
     }
 }
 
-/* baja url al banco de COSMOS; devuelve los bytes del CUERPO o -1 (el porque queda en netlog) */
+/* la URL con la que de verdad termino la ultima descarga (despues de las redirecciones) */
+static char net_final[URLMAX + 1];
+
+static long net_fetch1(const char *url, int *status, char *loc, int loccap);
+
+/* baja url siguiendo redirecciones (301, 302, 303, 307, 308: hasta 6 saltos). Wikipedia, por ejemplo, manda de
+ * /wiki/mexico a /wiki/M%C3%A9xico; antes COSMOS se quedaba con el cuerpo vacio del 301 ("0 bytes"). */
 static long net_fetch(const char *url)
+{
+    static char loc[URLMAX + 1], sig[URLMAX + 1];
+    int salto, st;
+    long n;
+    scopy(net_final, url, URLMAX);
+    for (salto = 0; ; salto++) {
+        n = net_fetch1(net_final, &st, loc, URLMAX);
+        if (n < 0 || !(st == 301 || st == 302 || st == 303 || st == 307 || st == 308) || !loc[0])
+            return n;
+        if (salto == 6) {
+            net_print("Demasiadas redirecciones.\n");
+            return n;
+        }
+        url_resolve(net_final, loc, sig, URLMAX);
+        scopy(net_final, sig, URLMAX);
+    }
+}
+
+/* una sola peticion; deja el codigo HTTP en *status y la cabecera Location (si hay) en loc */
+static long net_fetch1(const char *url, int *status, char *loc, int loccap)
 {
     static char u[URLMAX + 1];
     struct bnraw r;
@@ -765,8 +795,27 @@ static long net_fetch(const char *url)
         net_print("La pagina no cabe entera en 32 MB: se corto.\n");
     if (r.status >= 400) {
         char msg[48];
+        *status = r.status;
         snprintf(msg, sizeof msg, "El servidor contesto %d.\n", r.status);
         net_print(msg);
+    }
+    *status = r.status;
+    loc[0] = 0;
+    if (r.hdrlen) {                               /* Location: para las redirecciones */
+        const char *h = (const char *)pagebuf, *he = h + r.hdrlen;
+        while (h < he) {
+            const char *eol = h;
+            while (eol < he && *eol != '\n') eol++;
+            if (eol - h > 9 && !strncasecmp(h, "location:", 9)) {
+                const char *v = h + 9;
+                int k = 0;
+                while (v < eol && (*v == ' ' || *v == '\t')) v++;
+                while (v < eol && *v != '\r' && k < loccap - 1) loc[k++] = *v++;
+                loc[k] = 0;
+                break;
+            }
+            h = eol + 1;
+        }
     }
     if (r.hdrlen) {                               /* el motor quiere el cuerpo, sin las cabeceras HTTP */
         memmove(pagebuf, pagebuf + r.hdrlen, (size_t)(r.len - r.hdrlen));
@@ -848,7 +897,60 @@ static int utf8_ok(const unsigned char *s, long n)
     return 1;
 }
 
+static void set_page_n(const char *src, long n, const char *url);
+
+/* Si la pagina no cabe en el monticulo (ver mm_oom_trap en libc.c), se vuelve a armar con la mitad del HTML, y asi
+ * hasta que quepa: se ve el principio y la barra de estado dice que es solo una parte. */
 static void set_page(const char *src, long n, const char *url)
+{
+    static long jb[8];
+    volatile long nn = n;
+    volatile int cortada = 0;
+    int dentro = mm_in_heap(src);              /* si el texto vive en el monticulo, al vaciarlo se pierde: no reintentar */
+    for (;;) {
+        if (cm_setjmp(jb) == 0) {
+            mm_oom_trap(jb);
+            set_page_n(src, nn, url);
+            mm_oom_trap(0);
+            break;
+        }
+        mm_oom_trap(0);
+        mm_heap_reset();
+        memset(&pg, 0, sizeof pg);
+        doc = 0;
+        fnode = 0;
+        if (dentro || nn < 8192)
+            break;
+        nn /= 2;
+        cortada = 1;
+    }
+    if (cortada)
+        mm_oom = 1;
+}
+
+/* volver a maquetar (cambio de tamano...): si ya no cabe, la pagina se vacia en vez de escribir en la direccion 0 */
+static void relayout_seguro(int estilo)
+{
+    static long jb[8];
+    if (!doc)
+        return;
+    if (cm_setjmp(jb) == 0) {
+        mm_oom_trap(jb);
+        if (estilo)
+            doc_style(doc);
+        layout_doc(doc, &pg, vw(), 1.0f, 0);
+        mm_oom_trap(0);
+        return;
+    }
+    mm_oom_trap(0);
+    mm_heap_reset();
+    memset(&pg, 0, sizeof pg);
+    doc = 0;
+    fnode = 0;
+    mm_oom = 1;
+}
+
+static void set_page_n(const char *src, long n, const char *url)
 {
     const char *p = src;
     long i;
@@ -1136,6 +1238,10 @@ static void do_load(void)
         unsigned tn = K->ms();
         n = net_fetch(u);
         net_ms = K->ms() - tn;
+        if (n >= 0 && net_final[0] && strcmp(net_final, u)) {
+            scopy(want, net_final, URLMAX);       /* la barra y el historial se quedan con la URL final */
+            u = want;
+        }
         if (n < 0)
             error_page(u, "No se pudo bajar. Revisa la direcci\xc3\xb3n, el cable de red y que la p\xc3\xa1gina exista."), failed = 1;
         else {
@@ -1166,14 +1272,8 @@ static void do_load(void)
     else
         snprintf(status, sizeof status, n >= 10240 ? "Listo: %d KB en %d ms (red %d, pagina %d)" : "Listo: %d bytes en %d ms (red %d, pagina %d)",
                  (int)(n >= 10240 ? n / 1024 : n > 0 ? n : 0), (int)load_ms, (int)net_ms, (int)page_ms);
-    {   /* el estado se dibuja con CP437 */
-        static char st2[200];
-        const char *s = status, *e = s + strlen(s);
-        int k = 0;
-        while (s < e && k < 199) st2[k++] = (char)cp437(utf8_next(&s, e));
-        st2[k] = 0;
-        memcpy(status, st2, (size_t)k + 1);
-    }
+    /* el estado se queda en UTF-8: draw_status lo pinta con atext/text, que ya lo decodifica (pasarlo antes a CP437
+     * sacaba "p?gina") */
     busy = 0;
     if (!closed) {
         title_from_doc();
@@ -1330,7 +1430,7 @@ static Node *ctrl_at(int x, int y)
 
 static void relayout(void)
 {
-    layout_doc(doc, &pg, vw(), 1.0f, 0);
+    relayout_seguro(0);
     clamp_scroll();
 }
 
@@ -1555,10 +1655,37 @@ static void ctrl_click(Node *n)
 static void back(void) { if (hpos > 0) { hpos--; navigate(hist[hpos], 0); } }
 static void fwd(void) { if (hpos < hn - 1) { hpos++; navigate(hist[hpos], 0); } }
 
+/* COSMOS.ELF: el monticulo en bancos de arriba de la RAM (hasta 128 MB) en vez de los 27 MB fijos de 0x7400000, que no
+ * alcanzaban para Wikipedia. Si el kernel es viejo o hay poca RAM (hay que dejarle bancos a BN), se queda el de
+ * siempre; si una pagina no cabe, se ve el principio (set_page). */
+static unsigned long long heap_bank;
+static void heap_abrir(void)
+{
+#ifdef MOD_ELF
+    unsigned n, libres;
+    if (heap_bank || !K->ram)
+        return;
+    libres = (unsigned)K->ram(RAM_INFO, 0, 1, 0);   /* se dejan 3 libres: BN pide 2 seguidos para la tarjeta de red */
+    n = libres > 7 ? 4 : libres > 3 ? libres - 3 : 0;
+    for (; n >= 2 && !heap_bank; n--)
+        if ((heap_bank = K->ram(RAM_ALTO, 0, n, "COSMOS")))
+            mm_heap_set((unsigned long)heap_bank, (unsigned long)(heap_bank + (unsigned long long)n * 0x2000000ull));
+#endif
+}
+static void heap_cerrar(void)
+{
+    if (!heap_bank)
+        return;
+    mm_heap_set(0x7400000ul, 0x8F00000ul);
+    K->ram(RAM_FREE, heap_bank, 0, 0);
+    heap_bank = 0;
+}
+
 static __attribute__((noinline)) void do_start(struct wctx *c)
 {
     Wc = c;
     closed = 0;
+    heap_abrir();
     PIX = c->pix; STR = c->stride; WW = c->w; WH = c->h;
     noclip();
     net_open();                                  /* el banco de la pagina: lo usan la red y los archivos locales */
@@ -1708,15 +1835,14 @@ static __attribute__((noinline)) void do_resize(struct wctx *c)
         old = pg.height ? (long)scroll * 1000 / (pg.height > 1 ? pg.height : 1) : 0;
         css_viewport_w = vw();
         css_viewport_h = vh();
-        doc_style(doc);                          /* @media y vw/vh dependen del ancho */
-        layout_doc(doc, &pg, vw(), 1.0f, 0);
+        relayout_seguro(1);                      /* @media y vw/vh dependen del ancho */
         scroll = (int)(old * pg.height / 1000);
         clamp_scroll();
     }
     redraw();
 }
 
-static void do_stop(struct wctx *c) { (void)c; closed = 1; Wc = 0; net_close(); }
+static void do_stop(struct wctx *c) { (void)c; closed = 1; Wc = 0; net_close(); doc = 0; memset(&pg, 0, sizeof pg); heap_cerrar(); }
 
 /* envoltorios: SSE encendido antes de entrar al motor (sin instrucciones SSE aqui) */
 static void w_start(struct wctx *c) { sse_on(); do_start(c); }

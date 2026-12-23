@@ -1,3 +1,70 @@
+# 0007 Release final (19 de diciembre de 2026)
+
+Sigue a la 0654, que cuenta como la 0006. Notas para bajar y probar: `docs/RELEASE-0007.md`.
+
+* **COSMOS sigue redirecciones** (301, 302, 303, 307 y 308, hasta 6 saltos): `es.wikipedia.org/wiki/mexico` ya llega a
+  `México` en vez de dar "0 bytes", y la barra de dirección y el historial se quedan con la URL final.
+* **El C64 emula en el segundo núcleo**: con 2 núcleos o más, cada cuadro se emula en otro núcleo mientras el escritorio
+  sigue en el 0 (nuevo `K->cpu(CPU_FONDO)` / `CPU_LISTO`: un trabajo en otro núcleo sin esperar). DOOM no: su motor lee
+  el WAD y manda sonido a media actualización, no es cálculo puro.
+* **BASIC más rápido** (otro ~17 %): la comparación de la primera letra de cada palabra clave va en línea; antes cada
+  una de las ~150 pruebas de la cadena de comandos era una llamada a función.
+* **MIDI.APP**: reproductor de `.MID` (General MIDI, tipo 0 y 1) con síntesis propia, sin bancos de sonido; los 16
+  canales con su instrumento y nivel. Doble clic en un `.MID` de ARCHIVOS o la lista de `/MUSICA` (trae The Drunken
+  Sailor de ejemplo). Tecla I en el escritorio.
+* **Ranuras propias** para MEZCLA, C64, TECLA, CONFIG y MIDI: eran ELF sin ranura y se cargaban todas en la misma
+  (0x400000, la de PONG); abrir dos de ellas a la vez pisaba el código de la otra.
+* **Disco por AHCI** (`DISCO AHCI`): lee los discos SATA directo por la controladora, con DMA, sin bajar a modo real ni
+  parar los otros núcleos. Ya funciona con la imagen super (su gancho de la INT 13h lleva la firma `SUP` y el kernel lee
+  de ahí dónde empieza cada zona). Solo engancha si los datos coinciden con la BIOS; las escrituras siguen por la BIOS.
+  Queda guardado. Solo 64 bits.
+* **Sockets TCP que se quedan abiertos** en anillo 3: `connect` conecta, `write` manda al momento, `read` da lo que
+  haya llegado y `poll`/`select` avisan cuando llega algo. Antes solo había pregunta-respuesta (sirve para wget, no
+  para un chat). BN guarda la conexión en el banco de la tarjeta entre llamadas (`TCP-ABRE`, `TCP-MANDA`, `TCP-LEE`,
+  `TCP-CIERRA`). Una a la vez; las demás siguen como antes. Nuevo `/BIN/NC.ELF`, un netcat: `RUN3 "HD0:/BIN/NC.ELF","HOST PUERTO"`.
+* **Kit de desarrollo** (`make sdk` → `build-sdk/BOS-SDK-0007.tar.gz`): cabeceras, libc, `bos-gcc`, `mkbfs` y `mkreloc`
+  estáticos, docs y ejemplos (ventana con WTK `MIDEMO`, C con `main`, anillo 3 con musl, Ruby, Python y BASIC) para
+  hacer programas sin el árbol entero. Ver `tools/sdk/LEEME.md`.
+* **Iconos de /APPS**: el escritorio solo miraba los primeros 12 `.BIN` de `/APPS` (con o sin icono); con la tienda
+  entera instalada, los que venían después no salían. Ahora mira hasta 64 y pone hasta 20 iconos.
+* **Python**: MicroPython 1.24.1 como programa de anillo 3 (`/BIN/PYTHON.ELF`, musl, `make python`). Comando `PYTHON`
+  (interactivo) y `PYTHON "X.PY args"` (busca en la carpeta actual y en `/HOME/BOS`). Ejemplos `HOLA.PY`, `ADIVINA.PY`,
+  `WEB.PY` (HTTP con socket). Ver `docs/PYTHON.md`.
+* **Ventanas desde Ruby**: módulo `WTK` en mruby (botones, listas, casillas, radios, cajas, deslizadores, barras, menús,
+  visor y lienzo para dibujar). `WTK.ventana(...) { |v| ... }` desde un `.RB` en una TERMINAL; el escritorio toma la
+  ventana aunque no venga de un `launch` (BASIC ocupado). Ejemplo `VENTANA.RB`; todo en `docs/RUBY-WTK.md`.
+* **Fondos nuevos**: GALAXIA, AURORA y TÚNEL (en `gui_fx.h`, así que también van en paralelo con FONDOFX.ELF). Van
+  después de IMAGEN (números 11-13), para no cambiar el `FONDO=` que ya tenía guardado cada uno. CONFIG los lista.
+* **Fondo ANDROMEDA.JPG** en `/FONDOS` (la galaxia de Andrómeda en ultravioleta).
+* **CONFIG con pestañas**: PANTALLA (tema, fondo, monitor), TECLADO (ES/LA/US, guardado), RED (tarjeta, IP, PEDIR IP,
+  PROBAR), NÚCLEOS (cuántos, modo de ahora y del próximo arranque) y FECHA Y HORA (el reloj de la placa en vivo; se
+  puede poner). kapi 24 en 64 bits: `net_state` con las operaciones 2-6 (ver KAPI.md).
+* **Archivos de verdad en el escritorio y en ARCHIVOS**: NUEVA CARPETA con clic derecho en el escritorio; RENOMBRAR
+  (sobre la etiqueta) y BORRAR (con pregunta) con clic derecho en un icono de `~/DESKTOP`; arrastrar un icono sobre
+  una carpeta lo mete en ella. ARCHIVOS gana CARPETA, RENOMBRAR y BORRAR; arrastrar un renglón fuera de la ventana lo
+  copia al escritorio y soltarlo sobre una carpeta de la lista lo mueve.
+* **Clic derecho en un archivo del escritorio** daba el menú de los programas (ANCLAR A LA BARRA): en la función del
+  ratón había una variable `nx` local que tapaba a la global de `NALL`. Arreglado.
+* **ERROR GRAVE con nombres de función**: después de los registros lee `KSYMS.TXT` y dice en qué función estaba (`EN:`)
+  y qué funciones se ven como direcciones de retorno en la pila (`VENIA DE:`). Si la caída fue a media lectura del
+  disco no lo intenta, para no atorarse. Solo en 64 bits.
+
+# Correcciones después de la 0654 (reportes del foro, 18 de diciembre de 2026)
+
+* **La X ya cierra el C64 y DOOM.** Esas ventanas tardan en pintar cada cuadro y un clic corto (apretar y soltar) cabía
+  entero entre dos lecturas del ratón: el escritorio nunca lo veía. Ahora el kernel recuerda el clic (vga.c, `mlatch`).
+* **Tildes con 2 núcleos o más.** El trampolín que despierta a los otros núcleos se copiaba a 0x7000, que está dentro
+  de la fuente del sistema (0x6800-0x77FF): á, é, í, ó, ú, ñ, ¿, ¡ salían en blanco en COSMOS y en todo lo que dibuja con
+  `FONT_ADDR`. Ahora smp.c guarda ese pedazo y lo devuelve en cuanto los núcleos arrancan.
+* **Wikipedia ya no reinicia la máquina.** Una página como Wikipedia México pide ~46 MB en COSMOS y su montículo tenía
+  27 MB; al llenarse, el parser escribía desde la dirección 0 (la tabla de interrupciones) y la siguiente lectura de disco
+  reiniciaba. Ahora COSMOS.ELF pide hasta 128 MB en bancos de arriba (dejándole 3 libres a BN) y, si aun así no cabe,
+  muestra el principio de la página ("La página es demasiado grande: se ve solo una parte") en vez de escribir en 0.
+* La barra de estado de COSMOS ya no saca "p?gina".
+* `DESKTOP` ya no arranca una ventana "publicada" por un módulo que ya salió (posible causa de un ERROR GRAVE con RIP
+  basura al abrir el escritorio después de FORO).
+* `K->ram(RAM_ALTO, 0, n, "NOMBRE")`: como `RAM_ALLOC` pero desde arriba de la RAM.
+
 # 0654 Release final (17 de diciembre de 2026): C64 con SID, rendimiento, ~/DESKTOP y CONFIG
 
 * **Emulador de Commodore 64** (icono C64, tecla K): CPU 6510, VIC-II con sprites y raster, CIAs, teclado y joystick, en

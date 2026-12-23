@@ -33,6 +33,12 @@ static const struct { const char *name; unsigned base; } mod_slot[] = {
     { "PKG.APP",      0x490000 }, { "FORO.APP",     0x4D0000 }, { "IA.APP",       0x4E0000 },
     { "INSTALL.APP",  0x4F0000 }, { "PLAY.APP",     0x500000 }, { "SAY.APP",      0x510000 },
     { "COSMOS.APP",   0x540000 }, { "BN.APP",       0x550000 }, { "EDITOR.APP",   0x560000 },
+#ifdef __x86_64__
+    /* 0007: estas eran ELF sin ranura y caian todas en la generica 0x400000, encima de PONG: abrir dos a la vez
+     * pisaba el codigo de la otra. (El kernel de 32 bits no carga ELF de 64: no las necesita y no le caben.) */
+    { "MEZCLA.APP",   0x580000 }, { "C64.APP",      0x590000 }, { "TECLA.APP",    0x5A0000 },
+    { "CONFIG.APP",   0x5B0000 }, { "MIDI.APP",     0x5C0000 },
+#endif
 };
 
 static unsigned slot_de(const char *name)

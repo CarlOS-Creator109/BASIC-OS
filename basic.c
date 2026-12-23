@@ -140,7 +140,14 @@ static void skip_ws(void)
 
 /* Si el texto actual empieza con la palabra clave w (y no sigue una letra),
  * la consume y devuelve 1. */
-static int kw(const char *w)
+static int kw(const char *w);
+#ifdef __x86_64__
+/* 0007: la comparacion de la primera letra va en linea en cada sitio, y solo se llama a kw() si coincide. La cadena
+ * de comandos de exec_statement prueba decenas de palabras por sentencia y casi todas fallan en la primera letra:
+ * el costo era la llamada en si. En 32 bits no: no cabe (son ~150 sitios). */
+#define kw(w) ((*tp & 0xDF) == (w)[0] && (kw)(w))
+#endif
+static int (kw)(const char *w)
 {
     const char *p = tp;
     if ((*p & 0xDF) != *w)                      /* la primera letra descarta casi todas sin mas (mayus o minus) */
@@ -2246,6 +2253,64 @@ static void exec_statement(void)
         if (plat_nucleos(a) < 0)
             fail("USE NUCLEOS, NUCLEOS SMP, NUCLEOS AYUDANTES O NUCLEOS UNO");
 #ifdef __x86_64__                             /* PERFIL, MEDIR y CACHE: solo 64 bits (el de 32 va al limite) */
+    } else if (kw("PYTHON")) {                    /* 0007: PYTHON = Python interactivo; PYTHON "X.PY args" (MicroPython) */
+        static const char *const pd[] = { "HD0.1:", "HD0:", "HD1.1:", "HD2.1:", "USB0.1:" };
+        char elf[40], prueba[200], nom[96], b1[4];
+        unsigned tot;
+        int r = -2, k, i, n = 0;
+        net_args[0] = 0;
+        skip_ws();
+        if (*tp == '"') {
+            if (!get_spec())
+                return;
+            for (i = 0; spec[i] && i < (int)sizeof net_args - 1; i++)
+                net_args[i] = spec[i];
+            net_args[i] = 0;
+        }
+        for (k = 0; k < (int)(sizeof pd / sizeof pd[0]); k++) {     /* el disco donde esta /BIN/PYTHON.ELF */
+            for (i = 0; pd[k][i]; i++) elf[i] = pd[k][i];
+            { const char *f = "/BIN/PYTHON.ELF"; int j; for (j = 0; f[j]; j++) elf[i + j] = f[j]; elf[i + j] = 0; }
+            if (fs_read(elf, b1, 1, &tot) >= 0) break;
+        }
+        if (k == (int)(sizeof pd / sizeof pd[0])) {
+            puts_("NO ENCUENTRO /BIN/PYTHON.ELF (SE HACE CON MAKE PYTHON)\n");
+            return;
+        }
+        /* el programa: tal cual, desde la carpeta actual, o si no esta ahi, en /HOME/BOS (ahi van los ejemplos) */
+        while (net_args[n] && net_args[n] != ' ' && n < (int)sizeof nom - 1) { nom[n] = net_args[n]; n++; }
+        nom[n] = 0;
+        for (i = 0; nom[i] && nom[i] != ':'; i++) ;
+        if (n && net_args[0] != '-' && !nom[i]) {            /* sin unidad: se busca */
+            int hay = 0, j, p = 0;
+            const char *dirs[2] = { cwd, "/HOME/BOS" };
+            for (j = 0; j < 2 && !hay; j++) {
+                p = 0;
+                for (i = 0; pd[k][i]; i++) prueba[p++] = pd[k][i];
+                if (nom[0] != '/') {
+                    for (i = 0; dirs[j][i] && p < 150; i++) prueba[p++] = dirs[j][i];
+                    if (p && prueba[p - 1] != '/') prueba[p++] = '/';
+                }
+                for (i = 0; nom[i] && p < 198; i++) prueba[p++] = nom[i];
+                prueba[p] = 0;
+                if (fs_read(prueba, b1, 1, &tot) >= 0) hay = 1;
+                if (nom[0] == '/') break;
+            }
+            if (hay && j == 2) {                    /* encontrado en /HOME/BOS: se le pasa la ruta entera */
+                char resto[160];
+                int q = 0;
+                for (i = n; net_args[i] && q < (int)sizeof resto - 1; i++) resto[q++] = net_args[i];
+                resto[q] = 0;
+                p = 0;
+                { const char *h = "/HOME/BOS/"; for (i = 0; h[i]; i++) net_args[p++] = h[i]; }
+                for (i = 0; nom[i] && p < (int)sizeof net_args - 1; i++) net_args[p++] = nom[i];
+                for (i = 0; resto[i] && p < (int)sizeof net_args - 1; i++) net_args[p++] = resto[i];
+                net_args[p] = 0;
+            }
+        }
+        plat_run3_inline();                     /* como BUSYBOX: la salida queda en esta consola (si no, se borraba) */
+        r = plat_run3(elf, net_args);
+        if (r < 0)
+            exec_fail(r);
     } else if (kw("CACHE")) {              /* CACHE, CACHE VACIAR, CACHE OFF, CACHE ON */
         char ln[128];
         int op = 0;
@@ -2254,6 +2319,15 @@ static void exec_statement(void)
         else if (kw("OFF")) op = 2;
         else if (kw("ON")) op = 3;
         plat_cache(op, ln);
+        puts_(ln);
+        plat_putc('\n');
+    } else if (kw("DISCO")) {              /* DISCO, DISCO AHCI, DISCO BIOS */
+        char ln[256];
+        int op = 0;
+        skip_ws();
+        if (kw("AHCI")) op = 1;
+        else if (kw("BIOS")) op = 2;
+        plat_disco(op, ln);
         puts_(ln);
         plat_putc('\n');
     } else if (kw("MEDIR")) {               /* MEDIR ["archivo"]: disco, memoria y el propio BASIC */

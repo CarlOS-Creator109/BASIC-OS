@@ -36,6 +36,7 @@
 #define RAM_FREE    1
 #define RAM_FREEALL 2
 #define RAM_INFO    3
+#define RAM_ALTO    6   /* como RAM_ALLOC pero desde arriba de la RAM (deja abajo lo que necesita BN); un kernel viejo da 0 */
 #define RAM_TIENDA  5   /* v18: candado de la zona fija 0x9000000-0xB000000 ("TIENDA"). n = TND_*; who = quien */
 #define TND_FREE    0   /*   la suelta (solo si es de who; who = 0 la suelta siempre) -> 0 */
 #define TND_TAKE    1   /*   la toma para who -> 0x9000000, o 0 si la tiene otro (mismo who: vale, ya es suya) */
@@ -62,6 +63,10 @@ struct audio_ipa { unsigned ipa, rate, cola, pico; int gain; char nom[12]; };
 #define CPU_MODE       1                    /* -> SMP_UNO, SMP_AYUDANTES o SMP_TODO */
 #define CPU_SELF       2                    /* -> numero del nucleo donde corre quien pregunta */
 #define CPU_RUN        3                    /* fn(arg, i) para i = 0..n-1 repartido entre todos; vuelve al acabar */
+#define CPU_FONDO      4                    /* 0007: fn(arg, 0) en OTRO nucleo, sin esperar -> 1 mandado, 0 ocupado
+                                             * (ya hay uno), -1 no hay otro nucleo (hazlo tu). Solo calcula, como CPU_RUN */
+#define CPU_LISTO      5                    /* 0007: -> 1 si el de CPU_FONDO ya acabo (o no habia), 0 si sigue.
+                                             * n != 0: esperar a que acabe (y cancelarlo si nadie lo habia tomado) */
 #define SMP_UNO        1
 #define SMP_AYUDANTES  2
 #define SMP_TODO       3

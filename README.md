@@ -14,7 +14,7 @@ BIOS -> boot.asm (512 B) -> stage2.asm (modo real) -> entry.asm (32 -> 64 bits) 
 Al arrancar muestra los datos reales de la máquina:
 
 ```
-PC BASIC 0654 (64-BIT)
+PC BASIC 0007 (64-BIT)
 
 CPU:   AMD TURION(TM) II P520 DUAL-CORE MOBILE @ 2300 MHZ
 RAM:   7616 MB
@@ -26,6 +26,23 @@ NUCLEOS: 2 EN MODO AYUDANTES  (PARA CAMBIARLO: NUCLEOS; ESC AL ARRANCAR = UNO)
 
 READY.
 ```
+
+## Novedades de la 0007
+
+La **0007** es la release final (19 de diciembre de 2026) y sigue a la 0654 (que cuenta como la 0006). Notas para
+descargar y probar: [`docs/RELEASE-0007.md`](docs/RELEASE-0007.md); lista completa en
+[`docs/NOVEDADES.md`](docs/NOVEDADES.md).
+
+- **Python** (MicroPython en anillo 3): `PYTHON` y `PYTHON "HOLA.PY"`. Ver [`docs/PYTHON.md`](docs/PYTHON.md).
+- **Ventanas desde Ruby** (`WTK.ventana`). Ver [`docs/RUBY-WTK.md`](docs/RUBY-WTK.md).
+- **Kit de desarrollo** (`make sdk`, `BOS-SDK-0007.tar.gz`): hacer programas sin el árbol entero. Ver
+  [`tools/sdk/LEEME.md`](tools/sdk/LEEME.md).
+- **MIDI.APP**, **disco por AHCI** (`DISCO AHCI`), **TCP que se queda abierto** en anillo 3 (`NC.ELF`), COSMOS sigue
+  redirecciones.
+- **Archivos en el escritorio y en ARCHIVOS** (carpetas, renombrar, borrar, arrastrar), **CONFIG con pestañas** (teclado,
+  red, núcleos, fecha y hora), fondos **GALAXIA**, **AURORA**, **TÚNEL** y **ANDROMEDA.JPG**.
+- El C64 emula en el segundo núcleo, BASIC ~17 % más rápido, **ERROR GRAVE con nombres de función**, kapi 24.
+- Arreglos del foro: la X de C64/DOOM, tildes con varios núcleos, Wikipedia en COSMOS.
 
 ## Novedades de la 0654
 
@@ -44,7 +61,8 @@ nombre (la 4, la 5 y la 6) porque se comió las tres de golpe. Notas para descar
   `..`, y lo que hay en `~/DESKTOP` sale como icono en el escritorio. Ver [`~`, la carpeta actual y
   `~/DESKTOP`](#-la-carpeta-actual-y-desktop).
 - **La terminal del escritorio es la del sistema** (TTY1/TTY2: mismo intérprete, misma carpeta, mismo prompt).
-- **CONFIG**: tema de colores (ya se guarda), fondo y **resolución con virtio-gpu** sin salir del escritorio.
+- **CONFIG**: tema de colores (ya se guarda), fondo y **resolución con virtio-gpu** sin salir del escritorio; desde la
+  0007 también teclado, red, núcleos y fecha y hora, en pestañas.
 - `super-basicos.img` mide **512 MB** (antes 1 GB). Arreglado: COSMOS y NetSurf volvieron a bajar del hub.
 - Kapi 23 ([`KAPI.md`](KAPI.md)).
 
@@ -60,6 +78,10 @@ nombre (la 4, la 5 y la 6) porque se comió las tres de golpe. Notas para descar
 
 **Pre-Release 1:**
 
+- **Kit de desarrollo** (0007): `make sdk` arma `build-sdk/BOS-SDK-0007.tar.gz`, para hacer programas (C con ventanas,
+  C estándar, Linux con musl, Ruby, Python) sin tener todo el árbol. Ver [tools/sdk/LEEME.md](tools/sdk/LEEME.md).
+- **Python** (0007): `PYTHON` (interactivo) y `PYTHON "HOLA.PY"`, con MicroPython 1.24.1 en anillo 3 (`/BIN/PYTHON.ELF`):
+  archivos, `json`, `re`, `math`, `socket` por BN... Ver [docs/PYTHON.md](docs/PYTHON.md).
 - **Ruby**: `IRB` (Ruby interactivo) y `RUBY "PROG.RB"` con mruby 3.3 y el módulo `BOS` (la kapi en Ruby). Ver [Ruby](#ruby-mruby--irb--módulo-bos).
 - **PKG**: paquetes comprimidos `.PKG` (tar.gz), dependencias y metapaquetes dentro del propio `.BIN` (`BIN_META`). Ver [Tienda](#tienda-de-programas-pkg--hub).
 - **Audio por procesos (IPA)** y el gestor **MEZCLA**, al estilo de pavucontrol. Ver [Audio por procesos](#audio-por-procesos-ipa-y-mezcla).
@@ -308,10 +330,17 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
 - **CONFIG** (icono del engrane, tecla O): **tema** de colores (se pone al momento y queda guardado en el disco; también
   con `TEMA n`), **fondo** del escritorio y **resolución** con virtio-gpu (QEMU `-vga virtio`): al aplicar, el escritorio
   se cierra, el kernel hace `MONITOR` (también se guarda) y el escritorio vuelve a abrirse solo con la pantalla nueva.
+  Desde la 0007 va en **pestañas**: PANTALLA (lo de antes), **TECLADO** (ES, LA o US al momento y guardado, con una caja
+  para probarlo), **RED** (si hay tarjeta y la IP; PEDIR IP corre `BN` en una terminal y PROBAR resuelve un nombre),
+  **NÚCLEOS** (cuántos trabajan, el modo de ahora y el del próximo arranque) y **FECHA Y HORA** (el reloj de la placa en
+  vivo, y se puede poner: hora `HH:MM` y fecha `DD/MM/AAAA`). TECLADO, RED y NÚCLEOS necesitan el sistema de 64 bits.
+  Ojo: QEMU pone el reloj de la placa en **UTC** (en México, 6 horas más); con `-rtc base=localtime` sale la hora local.
 - Apps (módulos `.APP` en /SYS): PONG, CALC, FILES. Atajos sin ventana enfocada: T/P/C/F/B.
 - **Fondos** (INICIO → FONDO DE PANTALLA, clic derecho en el escritorio, o tecla B): liso (la terminal de abajo nunca se ve),
   azul, plasma, estrellas, barras, fuego, cubo, y desde la 0654 **B 3D** (el de serie: el cubo con la B del sistema y estrellas),
   **MAR** (atardecer con un barquito) y **COMPUTADORA** (una compu de los 80 que se prende y muestra el escritorio, la B y a Tux).
+  Desde la 0007: **GALAXIA** (una espiral inclinada que gira, como Andrómeda), **AURORA** (aurora boreal con rayos sobre
+  montañas) y **TÚNEL** (el túnel de las demos), y la foto **ANDROMEDA.JPG** en `/FONDOS`.
   Estos tres salen de `/SYS/FONDOFX.ELF` (gcc -O2 con SSE2), se pintan por franjas en todos los núcleos y solo se repinta lo que
   se mueve; sin el ELF (o en 32 bits) se usa la copia de GUI.SYS.
 - **Fondos con imagen:** PNG, JPG, BMP y GIF animado de la carpeta `FONDOS` de cualquier disco (la imagen trae `BASICOS.PNG` y
@@ -559,6 +588,16 @@ sigue listando los programas guardados con `SAVE "NOMBRE"`.
 icono (se vuelve a mirar cada 2 segundos) y un clic lo abre en ARCHIVOS (los `.SID` y `.PRG`, en el C64). Si el disco
 no la tiene, el escritorio la crea.
 
+**Archivos en el escritorio y en ARCHIVOS (0007):**
+- **Clic derecho en el escritorio → NUEVA CARPETA**: crea `CARPETA` (o `CARPETA2`...) donde hiciste clic y deja el
+  nombre marcado para escribir otro. Enter lo guarda, Esc lo deja como estaba.
+- **Clic derecho en un archivo o carpeta del escritorio**: ABRIR, RENOMBRAR (se escribe sobre la etiqueta) y BORRAR
+  (pregunta antes; no hay papelera y una carpeta tiene que estar vacía).
+- **Arrastrar un icono del escritorio sobre una carpeta del escritorio** lo mete en ella.
+- **ARCHIVOS** tiene CARPETA, RENOMBRAR y BORRAR abajo (BORRAR o Supr hay que pulsarlo dos veces). **Arrastra un
+  renglón fuera de la ventana** y se copia a `~/DESKTOP` (sale en el escritorio; una carpeta se copia con todo lo de
+  adentro). Soltarlo **sobre una carpeta de la lista** lo mueve ahí, y sobre `..` a la de arriba.
+
 ## Compilar BASIC a .BIN (bas2bin)
 `tools/bas2bin` convierte un programa de PC BASIC en un `.BIN` de la tienda (módulo enlazado a 0x9000000) que PKG
 ejecuta y que se puede subir al hub. Mismo código en Linux y dentro del sistema:
@@ -639,6 +678,10 @@ Para optimizar con números y no a ojo (64 bits). Todo explicado en [docs/RENDIM
 - `CACHE [VACIAR|OFF|ON]`: la caché de disco. 32 MB de RAM para los discos fijos (HD*): lo que se lee seguido (carpetas,
   la FAT, los módulos) sale de la RAM. Escribe al disco al momento, así que nunca guarda algo distinto de él.
 - `TIMER`: milisegundos desde el arranque, para medir tus programas (`T=TIMER: ... : PRINT TIMER-T`).
+- `DISCO [AHCI|BIOS]`: por dónde se lee el disco. `DISCO AHCI` lee los discos SATA directo por la controladora, con DMA
+  (sin bajar a modo real ni parar los otros núcleos); solo engancha un disco si da los mismos datos que la BIOS, y las
+  escrituras siguen por la BIOS. Queda guardado (al arrancar se vuelve a enganchar); `DISCO BIOS` lo apaga. En QEMU hace
+  falta una controladora AHCI (`-machine q35`); con `-machine pc` el disco es IDE y sigue por la BIOS.
 
 ## Bancos de RAM ("salto de RAM", comando RAM)
 La memoria alta se reparte en **bancos de 32 MB** a partir de `0x9000000`. Un programa pide N bancos seguidos y el kernel le da
@@ -895,6 +938,18 @@ maximizar y cambiar de tamaño: la página se vuelve a maquetar al ancho nuevo).
   `pc-basic-video.img` y `super-basicos.img`, junto a `NET.BIN`. Necesita ~180 MB de RAM por `bosstash` (QEMU: `-m 256 -nic user,model=e1000`).
   Solo 64 bits. Para probar sin internet: `python3 -m http.server 8000` en el host y en COSMOS `10.0.2.2:8000/`.
 
+## MIDI (MIDI.APP)
+Reproductor de archivos `.MID` (General MIDI, tipo 0 y 1), icono MIDI del escritorio o tecla **I**. Se abre con doble clic
+en un `.MID` de ARCHIVOS, o eligiendo una canción de la lista (los `.MID` de `/MUSICA`; trae **The Drunken Sailor** de
+ejemplo, armado por `tools/mkmidi.py`). Espacio = pausa.
+
+El sonido es **síntesis propia, sin bancos de sonido** (`sys/midisyn.h`): cada familia de instrumentos General MIDI tiene
+su onda (seno, triángulo, sierra, cuadrada o pulso) y su envolvente, y el canal 10 es la batería (bombo y toms con un seno
+que baja, caja y platillos con ruido). Entiende volumen, expresión, pan, el pedal de sostenido y el pitch bend; 24 voces.
+Sale por el flujo de audio del kernel a 22050 Hz (en MEZCLA aparece como `MIDI`). La ventana muestra el instrumento y el
+nivel de cada uno de los 16 canales. Para probar el sintetizador en Linux: `gcc -O2 -I sys tools/miditest.c -o miditest`
+y `./miditest CANCION.MID salida.wav`.
+
 ## Commodore 64 (C64)
 Icono **C64** en el escritorio (tecla **K**). Un emulador de Commodore 64 propio, en una ventana que se puede agrandar (escala entera, sin
 deformar). Igual que DOOM, el motor vive en la partición como `C64.ELF` (~29 KB) y `C64.APP` lo carga en bancos prestados. Solo 64 bits.
@@ -1041,10 +1096,20 @@ RUNBIN "HD0.1:/APPS/MRUBY.BIN","HD0.1:/HOME/BOS/HOLA.RB"     lo mismo, a mano
 | `BOS.screen`, `BOS.text_size`, `BOS.mouse`, `BOS.ram`, `BOS.drives`, `BOS.info` | la máquina |
 | `BOS.exec "PONG.APP"`, `BOS.args`, `BOS::VERSION`, `BOS::KAPI`, `BOS::KEY_UP`... | módulos, argumentos y constantes |
 
+- **Ventanas (0007):** el módulo `WTK` abre una ventana del escritorio con botones, listas, casillas, cajas de texto,
+  deslizadores, menús y un lienzo para dibujar, desde un `.RB` que corre en una TERMINAL. Ejemplo: `RUBY "VENTANA.RB"`.
+  Todo en [docs/RUBY-WTK.md](docs/RUBY-WTK.md).
+
+```ruby
+WTK.ventana("HOLA", 320, 120) do |v|
+  e = v.etiqueta 10, 10, "HOLA DESDE RUBY"
+  v.boton(10, 40, 120, 26, "CLIC") { v.texto(e, "YA") }
+end
+```
+
 - **Compilar:** `make ruby` (necesita `musl-gcc`, `ruby` y `rake`; Arch: `sudo pacman -S musl ruby ruby-rake`). La primera vez baja mruby
   3.3.0 a `tools/ruby/mruby`. Salen `store/MRUBY.BIN`, `store/IRB.BIN` y `store/RUBY.BIN`.
-- **Todavía no:** IRB/RUBY corren en la consola de BASIC, no en la TERMINAL del escritorio (`RUNBIN` no abre programas con el
-  escritorio abierto), no hay `File`/`IO` de Ruby (usa `BOS.read`/`BOS.write`) y un bucle infinito no se corta con ESC.
+- **Todavía no:** no hay `File`/`IO` de Ruby (usa `BOS.read`/`BOS.write`) y un bucle infinito no se corta con ESC.
 
 ## Audio por procesos (IPA) y MEZCLA
 

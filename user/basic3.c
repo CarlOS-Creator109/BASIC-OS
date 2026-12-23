@@ -232,6 +232,7 @@ int  plat_nucleos(const char *a)                             /* NUCLEOS: en ring
 int  plat_drive_line(int i, char *o){ return (int)syscall(409, 2, i, o); }
 int  plat_perfil_on(void)           { return -1; }
 int  plat_cache(int op, char *o)    { (void)op; o[0] = 0; return -1; }
+void plat_disco(int op, char *o)    { (void)op; o[0] = 0; }
 unsigned int plat_ms(void)
 {
     struct timespec ts;

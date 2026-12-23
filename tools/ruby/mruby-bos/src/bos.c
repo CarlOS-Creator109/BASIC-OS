@@ -274,6 +274,7 @@ static mrb_value b_args(mrb_state *mrb, mrb_value self)
     return mrb_str_new_cstr(mrb, K->args ? K->args : "");
 }
 
+void bos_wtk_init(mrb_state *mrb, const struct kapi *k);   /* wtk.c: el modulo WTK (ventanas) */
 void mrb_mruby_bos_gem_init(mrb_state *mrb)
 {
     struct RClass *m = mrb_define_module(mrb, "BOS");
@@ -300,6 +301,7 @@ void mrb_mruby_bos_gem_init(mrb_state *mrb)
     mrb_define_module_function(mrb, m, "exec",   b_exec,   MRB_ARGS_REQ(1));
     mrb_define_module_function(mrb, m, "args",   b_args,   MRB_ARGS_NONE());
     mrb_define_const(mrb, m, "VERSION", mrb_str_new_cstr(mrb, PCB_VERSION));
+    bos_wtk_init(mrb, K);
     mrb_define_const(mrb, m, "KAPI", mrb_fixnum_value((mrb_int)K->ver));
     mrb_define_const(mrb, m, "KEY_UP", mrb_fixnum_value(KEY_UP));
     mrb_define_const(mrb, m, "KEY_DOWN", mrb_fixnum_value(KEY_DOWN));

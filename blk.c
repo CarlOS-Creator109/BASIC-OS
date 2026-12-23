@@ -347,8 +347,7 @@ u8 *blk_cache_zona(void)                        /* los ultimos 128 KB del banco 
     u8 *z;
     if (!cl_lista()) return 0;
     z = cl_dat + 0x2000000 - 0x20000;
-    if ((u64)(unsigned long)z + 0x20000 > 0x100000000ull) return 0;   /* el DMA de 32 bits no llega */
-    return z;
+    return z;                                   /* puede estar arriba de 4 GB: ahci.c mira si la controladora llega */
 }
 
 /* CACHE: 0 = estado en una linea, 1 = vaciar, 2 = apagar, 3 = encender */
@@ -391,6 +390,32 @@ u8 *blk_cache_zona(void) { return 0; }
 int blk_cache(int op, char *out) { const char *t = "CACHE DE DISCO: SOLO EN 64 BITS"; (void)op; while (*t) *out++ = *t++; *out = 0; return -1; }
 #endif
 
+#ifdef __x86_64__
+/* cuantas lecturas/escrituras van a medias (todos los nucleos): ERROR GRAVE no lee KSYMS.TXT si se cayo a media una */
+static volatile int blk_dentro;
+int blk_ocupado(void) { return blk_dentro; }
+static int blk_read0(struct blk *b, u64 lba, int n, void *buf);
+static int blk_write0(struct blk *b, u64 lba, int n, const void *buf);
+int blk_read(struct blk *b, u64 lba, int n, void *buf)
+{
+    int r;
+    __atomic_add_fetch(&blk_dentro, 1, __ATOMIC_RELAXED);
+    r = blk_read0(b, lba, n, buf);
+    __atomic_sub_fetch(&blk_dentro, 1, __ATOMIC_RELAXED);
+    return r;
+}
+int blk_write(struct blk *b, u64 lba, int n, const void *buf)
+{
+    int r;
+    __atomic_add_fetch(&blk_dentro, 1, __ATOMIC_RELAXED);
+    r = blk_write0(b, lba, n, buf);
+    __atomic_sub_fetch(&blk_dentro, 1, __ATOMIC_RELAXED);
+    return r;
+}
+#define blk_read blk_read0
+#define blk_write blk_write0
+static
+#endif
 int blk_read(struct blk *b, u64 lba, int n, void *buf)
 {
     if (!b || n <= 0)
@@ -412,6 +437,9 @@ int blk_read(struct blk *b, u64 lba, int n, void *buf)
 }
 
 /* escritura por BIOS (solo discos que ve la BIOS: no USB nativo ni CD) */
+#ifdef __x86_64__
+static
+#endif
 int blk_write(struct blk *b, u64 lba, int n, const void *buf)
 {
     if (b && b->ram && n > 0) {

@@ -217,6 +217,8 @@ u64 ram_api(int op, u64 a, unsigned n, const char *who)
             return 0;
         }
         return 0;
+    case RAM_ALTO:
+        return ram_alloc_alto(n, who);
     case RAM_INFO:
         if (n == 0) return (u64)nbanks;
         if (n == 1) { u64 f = 0; for (i = 0; i < nbanks; i++) f += state[i] == B_FREE; return f; }

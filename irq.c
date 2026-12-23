@@ -214,6 +214,9 @@ void exc_handler(struct xframe *f)
             vga_puts(")");
         }
     }
+    fb_flush();                                 /* que lo de arriba ya se vea aunque buscar nombres se atore */
+    vgpu_flush_now();
+    perf_panico(f->rip, f->rsp);
     vga_puts("\n\nPULSA UNA TECLA PARA REINICIAR\n");
     fb_flush();
     vgpu_flush_now();                           /* con virtio-gpu la pantalla solo cambia si se la mandamos a QEMU */

@@ -9,19 +9,46 @@
 #define MM_HEAP_END 0x8F00000UL
 #define NCLASS      26                          /* 2^4 = 16 B ... 2^25 = 32 MB */
 
+/* El de siempre es [MM_HEAP, MM_HEAP_END) (27 MB); COSMOS.ELF pide bancos al kernel y lo agranda con mm_heap_set
+ * (Wikipedia en espanol pide ~46 MB). */
+static unsigned long heap_base = MM_HEAP, heap_end = MM_HEAP_END;
 static unsigned long heap_at = MM_HEAP;
 static void *freel[NCLASS];
 int mm_oom;
 
+/* Sin memoria a mitad de una pagina: el parser y la maquetacion no miran si malloc devolvio 0 y escribian desde la
+ * direccion 0 (la tabla de interrupciones de la BIOS: la siguiente lectura de disco reiniciaba la maquina). Mientras
+ * hay una trampa puesta (mm_oom_trap), malloc salta ahi en vez de devolver 0. */
+static long *oom_jmp;
+void mm_oom_trap(long *jb) { oom_jmp = jb; }
+void cm_longjmp(long *jb, int v);
+__asm__(".text\n.globl cm_setjmp\ncm_setjmp:\n"
+        "  movq %rbx, 0(%rdi)\n  movq %rbp, 8(%rdi)\n  movq %r12, 16(%rdi)\n  movq %r13, 24(%rdi)\n"
+        "  movq %r14, 32(%rdi)\n  movq %r15, 40(%rdi)\n  leaq 8(%rsp), %rdx\n  movq %rdx, 48(%rdi)\n"
+        "  movq (%rsp), %rdx\n  movq %rdx, 56(%rdi)\n  xorl %eax, %eax\n  ret\n"
+        ".globl cm_longjmp\ncm_longjmp:\n"
+        "  movq 0(%rdi), %rbx\n  movq 8(%rdi), %rbp\n  movq 16(%rdi), %r12\n  movq 24(%rdi), %r13\n"
+        "  movq 32(%rdi), %r14\n  movq 40(%rdi), %r15\n  movq 48(%rdi), %rsp\n  movl %esi, %eax\n"
+        "  jmpq *56(%rdi)\n");
+
+void mm_heap_reset(void);
+void mm_heap_set(unsigned long base, unsigned long end)
+{
+    heap_base = base;
+    heap_end = end;
+    mm_heap_reset();
+}
+int mm_in_heap(const void *p) { return (unsigned long)p >= heap_base && (unsigned long)p < heap_end; }
+
 void mm_heap_reset(void)
 {
     int i;
-    heap_at = MM_HEAP;
+    heap_at = heap_base;
     mm_oom = 0;
     for (i = 0; i < NCLASS; i++)
         freel[i] = 0;
 }
-unsigned long mm_heap_used(void) { return heap_at - MM_HEAP; }
+unsigned long mm_heap_used(void) { return heap_at - heap_base; }
 
 static int size_class(size_t n)
 {
@@ -35,13 +62,13 @@ void *malloc(size_t n)
 {
     int c = size_class(n ? n : 1);
     unsigned long p;
-    if (c >= NCLASS) { mm_oom = 1; return 0; }
+    if (c >= NCLASS) { mm_oom = 1; if (oom_jmp) cm_longjmp(oom_jmp, 1); return 0; }
     if (freel[c]) {
         void *r = freel[c];
         freel[c] = *(void **)r;
         return r;
     }
-    if (heap_at + 16 + ((size_t)1 << c) > MM_HEAP_END) { mm_oom = 1; return 0; }
+    if (heap_at + 16 + ((size_t)1 << c) > heap_end) { mm_oom = 1; if (oom_jmp) cm_longjmp(oom_jmp, 1); return 0; }
     p = heap_at + 16;
     *(size_t *)(p - 16) = (size_t)c;            /* la clase, para free y realloc */
     heap_at = p + ((size_t)1 << c);
@@ -51,7 +78,7 @@ void *calloc(size_t a, size_t b) { void *p = malloc(a * b); if (p) memset(p, 0, 
 void free(void *p)
 {
     int c;
-    if (!p || (unsigned long)p < MM_HEAP || (unsigned long)p >= MM_HEAP_END)
+    if (!p || (unsigned long)p < heap_base || (unsigned long)p >= heap_end)
         return;
     c = (int)*(size_t *)((char *)p - 16);
     if (c < 4 || c >= NCLASS)

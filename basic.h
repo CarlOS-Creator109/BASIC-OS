@@ -45,6 +45,7 @@ int          plat_nucleos(const char *arg);     /* NUCLEOS [SMP|AYUDANTES|UNO] *
 unsigned int plat_ms(void);                     /* TIMER: milisegundos desde el arranque */
 int          plat_medir(int prueba, const char *arg, char *out);   /* MEDIR: 0 disco, 1 memoria -> una linea */
 int          plat_cache(int op, char *out);     /* CACHE [VACIAR|OFF|ON] */
+void         plat_disco(int op, char *out);     /* DISCO [AHCI|BIOS] (out: 240) */
 int          plat_perfil_on(void);              /* PERFIL ON: 0 bien, -1 no hay RAM */
 int          plat_perfil_line(int i, int top, char *out);   /* PERFIL [n]: linea i del informe, 0 = no hay mas */
 int          plat_drive_line(int i, char *out);  /* linea de DRIVES, 0 = no hay mas */

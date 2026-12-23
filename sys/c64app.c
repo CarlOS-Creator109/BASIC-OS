@@ -35,6 +35,11 @@ static const struct kapi *K;
 static struct c64 C;
 static u8 rom_b[8192], rom_k[8192], rom_c[4096];
 static u8 fb[C64_W * C64_H];
+/* 0007: con otro nucleo libre, el cuadro siguiente se emula alla (K->cpu CPU_FONDO) mientras el escritorio sigue en
+ * el nucleo 0. El C64 escribe en fb mientras se pinta el cuadro de antes: se pinta desde vista, una copia. */
+static u8 fb_vista[C64_W * C64_H];
+static const u8 *vista = fb;
+static int en_fondo;                        /* hay un cuadro emulandose en otro nucleo */
 static u8 prg[65538];
 static int romsrc;                          /* 0 = sin ROMs, 1 = abiertas, 2 = originales */
 static int snd_on;
@@ -55,6 +60,18 @@ static void un_cuadro(void)
 {
     c64_frame(&C);
     sonar();
+}
+
+static void cuadro_fondo(void *a, int i) { (void)a; (void)i; c64_frame(&C); }   /* en el otro nucleo: solo calcula */
+
+/* antes de tocar el estado del C64 desde aqui (teclas especiales, cargar, cerrar): que el otro nucleo acabe */
+static void espera_fondo(void)
+{
+    if (!en_fondo) return;
+    K->cpu(CPU_LISTO, 0, 0, 1);
+    en_fondo = 0;
+    sonar();
+    memcpy(fb_vista, fb, sizeof fb);
 }
 
 /* ---- reproductor de .SID ---- */
@@ -320,6 +337,7 @@ static void sid_cancion(int n)
 
 static void cargar_ruta(const char *ruta)
 {
+    espera_fondo();
     unsigned total = 0;
     int n, a;
     if (termina(ruta, ".sid")) { abrir_sid(ruta); return; }
@@ -496,7 +514,7 @@ static void pintar(struct wctx *c)
         return;
     }
     for (y = 0; y < dh; y++) {
-        const u8 *src = fb + (y * C64_H / dh) * C64_W;
+        const u8 *src = vista + (y * C64_H / dh) * C64_W;
         u8 *d = c->pix + (oy + y) * c->stride + ox;
         for (x = 0; x < dw; x++) d[x] = src[xmap[x]];
     }
@@ -534,6 +552,29 @@ static void w_frame(struct wctx *c)
         medir(c);
     }
     due = t0 + cuadro * 20u;                /* PAL: 50 cuadros por segundo */
+    if (en_fondo) {                         /* el cuadro que se emulaba en el otro nucleo */
+        if (!K->cpu(CPU_LISTO, 0, 0, 0))
+            return;                         /* todavia no: el escritorio sigue, sin esperar */
+        en_fondo = 0;
+        sonar();
+        memcpy(fb_vista, fb, sizeof fb);
+        cuadro++;
+        due = t0 + cuadro * 20u;
+        n = 1;
+    }
+    if (!modo_sid && !menu_on && K->ver >= 21 && K->cpu && now >= due) {
+        armar_matriz();
+        if (K->cpu(CPU_FONDO, cuadro_fondo, 0, 0) == 1) {
+            en_fondo = 1;
+            vista = fb_vista;
+            if (n) pintar(c);
+            return;
+        }
+        un_cuadro();                        /* un solo nucleo (u otro programa usa el de fondo): aqui mismo */
+        vista = fb;
+        cuadro++; n++;
+        due = t0 + cuadro * 20u;
+    }
     while (now >= due && n < 3) {           /* si nos atrasamos, hasta 3 cuadros de golpe */
         if (modo_sid) {                     /* la musica sigue aunque este el menu abierto */
             if (!pausa) { c64_psid_cuadro(&C, &P); sonar(); sid_cuadros++; }
@@ -549,6 +590,8 @@ static void w_key(struct wctx *c, int k)
 {
     int sc, e0, up, col, row, sh;
     (void)c;
+    if ((k & WK_RAW) && !(k & WK_UP))
+        espera_fondo();                     /* F9, F11, el menu... tocan el C64: que el otro nucleo acabe antes */
     if (!(k & WK_RAW)) {                    /* un caracter: solo los simbolos (lo demas va por scancode) */
         int ch = k & 0xFF;
         if (menu_on || modo_sid || ch < 33 || ch > 126 || k > 255) return;
@@ -635,6 +678,7 @@ static void w_resize(struct wctx *c) { medir(c); }
 static void w_stop(struct wctx *c)
 {
     (void)c;
+    espera_fondo();                         /* que ningun nucleo siga escribiendo en la memoria que se va a soltar */
     if (K->wm_keys) K->wm_keys(0);
     soltar_todo();
     if (snd_on) { K->stream(2, 0, 0); snd_on = 0; }

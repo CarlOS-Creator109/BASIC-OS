@@ -238,10 +238,58 @@ static int job_help(int me)
     return did;
 }
 
+/* ---- un trabajo en segundo plano (CPU_FONDO, 0007) ----
+ * A diferencia de CPU_RUN, quien lo manda NO espera: sigue con lo suyo (el escritorio, en el nucleo 0) y mas tarde
+ * pregunta con CPU_LISTO. El C64 emula asi el cuadro siguiente en otro nucleo mientras se pinta el actual.
+ * Uno a la vez en todo el sistema. est: 0 libre, 1 pendiente, 2 corriendo, 3 hecho (sin recoger). */
+static struct { void (*fn)(void *, int); void *arg; volatile int est; } bg;
+
+static int bg_toma(int me)
+{
+    int uno = 1;
+    if (bg.est != 1 || !__atomic_compare_exchange_n(&bg.est, &uno, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        return 0;
+    bg.fn(bg.arg, 0);
+    cpus[me].jobs++;
+    __atomic_store_n(&bg.est, 3, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static long bg_manda(void (*fn)(void *, int), void *arg)
+{
+    int libre = 0;
+    if (ncpu < 2 || !smp_started) return -1;    /* un nucleo: que lo haga el que llama */
+    if (!__atomic_compare_exchange_n(&bg.est, &libre, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        return 0;                               /* ya hay uno (de este u otro programa) */
+    bg.fn = fn;
+    bg.arg = arg;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    ipi_others(V_WAKE);
+    return 1;
+}
+
+/* CPU_LISTO: 1 = ya acabo (o no habia nada) y queda libre; 0 = todavia no. espera != 0: no volver hasta que acabe,
+ * y si nadie lo habia tomado aun, se cancela (para cerrar una ventana sin que otro nucleo escriba en su memoria) */
+static long bg_listo(int espera)
+{
+    int tres = 3, uno = 1;
+    for (;;) {
+        if (bg.est == 0) return 1;
+        if (__atomic_compare_exchange_n(&bg.est, &tres, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
+        tres = 3;
+        if (!espera) return 0;
+        if (__atomic_compare_exchange_n(&bg.est, &uno, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
+        uno = 1;
+        __asm__ volatile("pause");
+    }
+}
+
 void smp_job_poll(int me)                   /* desde el bucle de espera de un AP */
 {
     if (job.active)
         job_help(me);
+    if (bg.est == 1)
+        bg_toma(me);
 }
 
 static void cpu_run(void (*fn)(void *, int), void *arg, int n)
@@ -279,6 +327,10 @@ static void helper_loop(int me)
         __asm__ volatile("cli");
         if (job.active) {
             job_help(me);
+            continue;
+        }
+        if (bg.est == 1) {                  /* como los de CPU_RUN: con las interrupciones apagadas */
+            bg_toma(me);
             continue;
         }
         cpus[me].idle = 1;
@@ -352,6 +404,8 @@ void smp_park(void)
 }
 
 /* al arrancar (kmain), con el modo guardado */
+static u8 font_hi[0x800];                /* 0x7000-0x77FF: la mitad alta de la fuente, mientras esta el trampolin */
+
 void smp_init(int mode)
 {
     u32 apics[MAXCPU];
@@ -388,6 +442,11 @@ void smp_init(int mode)
     cpus[0].up = 1;
     wrmsr(0xC0000101, (u64)(unsigned long)&cpus[0]);
     smp_started = 1;
+    /* 0x7000 esta DENTRO de la fuente del sistema (FONT_ADDR 0x6800-0x77FF: los caracteres 0x80-0xFF, o sea las
+     * letras con tilde, la n con tilde, los signos de abrir...). Se guarda lo que habia y se devuelve en cuanto los
+     * nucleos ya arrancaron: antes, con 2 nucleos o mas, todo lo que dibuja con FONT_ADDR (COSMOS, la consola,
+     * las ventanas) sacaba esas letras en blanco o con basura. */
+    memcpy(font_hi, (void *)0x7000, sizeof font_hi);
     memcpy((void *)0x7000, smpt_blob, (unsigned long)(smpt_end - smpt_blob));
     me = 1;
     for (i = 0; i < n && me < MAXCPU; i++) {
@@ -416,7 +475,10 @@ void smp_init(int mode)
             __asm__ volatile("pause");
         if (c->up)
             me++;
+        else
+            ipi(apics[i], 0x00004500);      /* no contesto: INIT, que no despierte tarde y ejecute la fuente */
     }
+    memcpy((void *)0x7000, font_hi, sizeof font_hi);
     ncpu = me;
     if (ncpu > 1 && smp_mode == SMP_TODO)
         bkl_install();
@@ -430,6 +492,8 @@ long cpu_api(int op, void (*fn)(void *, int), void *arg, int n)
     case CPU_MODE:  return smp_mode_now();
     case CPU_SELF:  return cpu_self();
     case CPU_RUN:   cpu_run(fn, arg, n); return 0;
+    case CPU_FONDO: return bg_manda(fn, arg);
+    case CPU_LISTO: return bg_listo(n);
     }
     return -1;
 }
@@ -483,6 +547,8 @@ long cpu_api(int op, void (*fn)(void *, int), void *arg, int n)
     if (op == CPU_MODE) return SMP_UNO;
     if (op == CPU_SELF) return 0;
     if (op == CPU_RUN) { for (i = 0; i < n; i++) fn(arg, i); return 0; }
+    if (op == CPU_FONDO) return -1;         /* un nucleo: que lo haga el que llama */
+    if (op == CPU_LISTO) return 1;
     return -1;
 }
 int bkl_try(void) { return 1; }

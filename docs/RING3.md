@@ -139,9 +139,15 @@ Probado en QEMU: SUDO en BASIC (clave mala y buena, BASIC de root), `whoami`/`id
 * **AF_UNIX / SOCK_STREAM**: de verdad, entre procesos. Uno conectado son dos tubos (uno por direccion), asi que
   bloquean y despiertan como `pipe()`. Los nombres de `bind` no crean archivo: viven en una tabla del kernel; los
   "abstractos" de Linux (el primer byte en 0) tambien sirven. Hasta 16 sockets y 4 conexiones en cola por servidor.
-* **AF_INET / SOCK_STREAM**: por BN, en modo **pregunta-respuesta**. `connect` guarda a donde, `write` junta la
-  peticion y el primer `read` la manda entera, recibe hasta que el servidor cierra y la va entregando. Sirve para HTTP
-  con `Connection: close` (wget), gopher, whois; no para un chat ni SSH (eso pide una BN residente).
+* **AF_INET / SOCK_STREAM** (0007): una **conexión de verdad que se queda abierta**. `connect` conecta, `write` manda
+  al momento (y espera el ACK), `read` devuelve lo que haya llegado (0 = el otro cerró; ECONNRESET si se cortó) y
+  `poll`/`select` despiertan cuando llega algo. Sirve para chats, IRC, telnet sencillo, SMTP o cualquier protocolo que
+  va y viene, además de HTTP. BN lleva **una a la vez**: su estado (números de secuencia, puertos, IP) se guarda en el
+  banco donde la tarjeta sigue andando entre llamadas (métodos `TCP-ABRE`, `TCP-MANDA`, `TCP-LEE` y `TCP-CIERRA` del
+  modo raw). Si ya hay una abierta, las demás van en el modo de antes, **pregunta-respuesta**: `write` junta la
+  petición y el primer `read` la manda entera y recibe hasta que el servidor cierra. Sin TLS (para HTTPS, BN o COSMOS).
+  Para probar: `RUN3 "HD0:/BIN/NC.ELF","HOST PUERTO"` (un netcat) o `RUN3 "HD0:/BIN/NC.ELF","-T HOST PUERTO"` (prueba
+  contra un servidor de eco que saluda primero).
 * **AF_INET / SOCK_DGRAM**: solo DNS. Lo que va al puerto 53 lo resuelve el kernel con BN (metodo `DNS` del modo
   raw) y la respuesta queda lista para `recvfrom`/`recvmsg`: `getaddrinfo` de musl y `nslookup` de BusyBox funcionan.
 * **AF_INET6**: no hay (`EAFNOSUPPORT`); los programas pasan solos a IPv4.

@@ -1426,9 +1426,16 @@ static void sel_copy(void)
     clip_n = last;
 }
 
+/* botones apretados desde la ultima lectura: si un clic entero (apretar y soltar) cae entre dos lecturas -- una
+ * ventana lenta como el C64 o DOOM tarda mas que el clic en pintar su cuadro --, la siguiente lectura lo ve apretado
+ * y la de despues, suelto. Sin esto la X de esas ventanas "no hacia caso". */
+static int mlatch;
+
 void vga_mouse(int dx, int dy, int btn)
 {
     int old = mbtn, cell, k;
+
+    mlatch |= btn & ~old;
 
     if (gui) {                                  /* escritorio: solo seguir posicion y botones */
         mx += dx * 2;
@@ -1476,7 +1483,12 @@ int vga_mouse_get(int what)
         if (what == 2)
             return 0;
     }
-    return what == 0 ? mx : (what == 1 ? my : mbtn);
+    if (what == 2) {
+        int b = mbtn | mlatch;
+        mlatch = 0;
+        return b;
+    }
+    return what == 0 ? mx : my;
 }
 
 /* ---- salida ---- */

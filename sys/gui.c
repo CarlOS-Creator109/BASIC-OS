@@ -24,8 +24,11 @@
 #define TBAR   28                       /* barra de tareas */
 #define ICON_W 96
 #define ICON_H 84
-#define NBG    11
-enum { BG_CUBO = 6, BG_B3D, BG_MAR, BG_COMP, BG_IMG };
+#define NBG    14
+enum { BG_CUBO = 6, BG_B3D, BG_MAR, BG_COMP, BG_IMG, BG_GAL, BG_AUR, BG_TUN };   /* 0007: los nuevos van despues de
+                                                                               * IMAGEN, para no cambiar el FONDO= guardado */
+#define BG_ESFX(m) (((m) >= BG_B3D && (m) <= BG_COMP) || (m) >= BG_GAL)   /* los de gui_fx.h / FONDOFX.ELF */
+#define BG_FXM(m)  ((m) >= BG_GAL ? (m) - BG_GAL + 3 : (m) - BG_B3D)
 
 /* ---- estado ---- */
 static int SW, SH;
@@ -83,7 +86,7 @@ static int cb_win = -1, nested;
 static int last_sec = -1;
 
 static const char *const bgname[NBG] = { "LISO", "AZUL", "PLASMA", "ESTRELLAS", "BARRAS", "FUEGO", "CUBO",
-                                         "B 3D", "MAR", "COMPUTADORA", "IMAGEN" };
+                                         "B 3D", "MAR", "COMPUTADORA", "IMAGEN", "GALAXIA", "AURORA", "TUNEL" };
 
 struct item { const char *label, *icon, *app; char key; };
 static const struct item items[] = {
@@ -97,12 +100,13 @@ static const struct item items[] = {
     { "MEZCLA",      "MEZCLA.ICB","MEZCLA.APP",'M' },
     { "C64",         "C64.ICB",   "C64.APP",   'K' },
     { "CONFIG",      "CONFIG.ICB","CONFIG.APP",'O' },
+    { "MIDI",        "MIDI.ICB",  "MIDI.APP",  'I' },
 };
 #define NITEMS ((int)(sizeof items / sizeof items[0]))
 static struct icon icons[NITEMS];
 
 /* programas de la tienda con icono (los .BIN de la carpeta APPS que traen un bloque BICN, ver binicon.h) */
-#define MAXX 12
+#define MAXX 20
 struct xitem { char label[16]; char spec[48]; };
 static struct xitem xitems[MAXX];
 static struct icon xicons[MAXX];
@@ -351,6 +355,9 @@ static void bg_draw(void)
         break;
     case BG_IMG:
         wall_draw();
+        break;
+    case BG_GAL: case BG_AUR: case BG_TUN:              /* 0007 */
+        fx_draw(BG_FXM(bgmode));
         break;
     case 4:
         for (y = cl_y0; y < cl_y1; y++) {
@@ -707,6 +714,23 @@ static void icon_set(int i, int x, int y)
     q->x = (short)x; q->y = (short)y;
 }
 
+/* OJO: NALL usa la variable global nx (programas de /APPS), y la funcion del raton tiene su propia nx (la x nueva
+ * del raton) que la tapa. Ahi se usan estas dos. */
+static int n_all(void) { return NALL; }
+static int n_desk(void) { return NDESK; }
+
+/* la carpeta de ~/DESKTOP bajo el raton que no sea el icono k (el que se esta arrastrando), o -1 */
+static int carpeta_bajo(int k)
+{
+    int i, x, y;
+    for (i = NDESK - 1; i >= NALL; i--) {
+        if (i == k || !ditems[i - NALL].dir) continue;
+        icon_pos(i, &x, &y);
+        if (inside(mx, my, x, y, ICON_W, ICON_H)) return i;
+    }
+    return -1;
+}
+
 static int icon_at(int px, int py)                   /* el de mas arriba (el ultimo que se dibuja) */
 {
     int k, x, y;
@@ -744,6 +768,94 @@ static void d_art(const u8 *px, int w, int h, int x, int y)
 
 static int drag_icon = -1, drag_moved, drag_sx, drag_sy;
 
+/* ---- 0007: cambiar el nombre de un icono de ~/DESKTOP ahi mismo (clic derecho > RENOMBRAR, o al crear una carpeta).
+ * Se escribe sobre la etiqueta; Enter lo guarda, Esc o un clic en otro lado lo deja como estaba. */
+static char desk_dir[20];                            /* la ~/DESKTOP que se encontro (ver scan_desk) */
+static int ren_icon = -1, ren_n, ren_sel;          /* ren_sel: el nombre entero esta marcado (lo primero lo reemplaza) */
+static char ren_buf[16];
+static void toast_set(const char *a, const char *b);
+static void scan_desk(void);
+static void ren_dirty(void)
+{
+    int x, y;
+    if (ren_icon < 0) return;
+    icon_pos(ren_icon, &x, &y);
+    desk_dirty(x - 32, y, ICON_W + 64, ICON_H + 8);
+}
+static void ren_start(int i)
+{
+    ren_dirty();
+    ren_icon = i;
+    scopy(ren_buf, label_of(i), (int)sizeof ren_buf);
+    for (ren_n = 0; ren_buf[ren_n]; ren_n++)
+        ;
+    ren_sel = 1;
+    ren_dirty();
+}
+static void ren_stop(void) { ren_dirty(); ren_icon = -1; }
+static void ipos_quita(const char *label)            /* el icono ya no esta: que no ocupe un lugar de ipos[] */
+{
+    struct ipos *q = ipos_of(label);
+    if (q) { *q = ipos[--nipos]; cfg_save(); }
+}
+/* ruta de ~/DESKTOP + nombre */
+static void desk_spec(char *o, int max, const char *dir, const char *name)
+{
+    int k;
+    scopy(o, dir, max);
+    for (k = 0; o[k]; k++)
+        ;
+    if (k < max - 1) o[k++] = '/';
+    scopy(o + k, name, max - k);
+}
+static void ren_commit(void)
+{
+    char nuevo[96], viejo[64], dir[64];
+    const struct ditem *d;
+    struct ipos *q;
+    int k;
+    if (ren_icon < NALL || ren_icon >= NDESK || !ren_n) { ren_stop(); return; }
+    d = &ditems[ren_icon - NALL];
+    if (seq(ren_buf, d->label)) { ren_stop(); return; }
+    scopy(viejo, d->spec, (int)sizeof viejo);
+    scopy(dir, viejo, (int)sizeof dir);
+    for (k = 0; dir[k]; k++)
+        ;
+    while (k > 0 && dir[k - 1] != '/') k--;
+    if (k > 0) dir[k - 1] = 0;
+    desk_spec(nuevo, (int)sizeof nuevo, dir, ren_buf);
+    q = ipos_of(d->label);
+    if (K->fsop(FSOP_RENAME, viejo, 0, 0, nuevo) != 0) {
+        toast_set("NO SE PUDO RENOMBRAR: ", d->label);
+        ren_stop();
+        return;
+    }
+    if (q) scopy(q->label, ren_buf, 16);            /* el icono se queda donde estaba */
+    ren_stop();
+    scan_desk();
+    cfg_save();
+}
+static int ren_key(int k)                            /* 1 = la tecla era del nombre */
+{
+    if (ren_icon < 0) return 0;
+    if (k == '\n' || k == '\r') ren_commit();
+    else if (k == 8 || k == 127) { if (ren_sel) ren_n = 0; else if (ren_n) ren_n--; ren_buf[ren_n] = 0; ren_sel = 0; }
+    else if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_END || k == KEY_HOME) ren_sel = 0;   /* quitar la marca */
+    else {
+        char c = (char)((k >= 'a' && k <= 'z') ? k - 32 : k);
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') {
+            if (ren_sel) { ren_n = 0; ren_sel = 0; }
+        }
+        if (((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') &&
+            ren_n < (int)sizeof ren_buf - 1) {
+            ren_buf[ren_n++] = c;
+            ren_buf[ren_n] = 0;
+        }
+    }
+    ren_dirty();
+    return 1;
+}
+
 static void icons_draw(void)
 {
     int i, x, y;
@@ -760,6 +872,15 @@ static void icons_draw(void)
         d_icon(icon_of(i), x + (ICON_W - 16 * 3) / 2, y + 6, 3);
         while (label_of(i)[len])
             len++;
+        if (i == ren_icon) {                         /* escribiendo el nombre nuevo */
+            int n = ren_n + 1, tx = x + ICON_W / 2 - n * 4, ty = y + 6 + 48 + 6;
+            d_rect(tx - 3, ty - 2, n * 8 + 6, 20, C_BLACK);
+            d_rect(tx - 2, ty - 1, n * 8 + 4, 18, C_WHITE);
+            if (ren_sel) d_rect(tx, ty, ren_n * 8, 16, C_BLUE);
+            d_text(tx, ty, ren_buf, ren_sel ? C_WHITE : C_BLACK, -1);
+            d_rect(tx + ren_n * 8, ty + 13, 8, 2, C_BLACK);
+            continue;
+        }
         {   /* etiqueta con sombra para que se lea sobre cualquier fondo */
             int tx = x + ICON_W / 2 - len * 4, ty = y + 6 + 48 + 6;
             if (!hot)
@@ -808,7 +929,9 @@ static void toast_set(const char *a, const char *b)
 #define MI_H   22
 #define MAXMI  40
 #define MSTRIP 22                       /* franja del menu de inicio con "BASIC-OS" de arriba abajo */
-enum { MA_NONE, MA_APP, MA_SUB_FONDO, MA_FONDO, MA_IMAGEN, MA_SALIR, MA_PIN, MA_ORDENAR, MA_TITLE };
+enum { MA_NONE, MA_APP, MA_SUB_FONDO, MA_FONDO, MA_IMAGEN, MA_SALIR, MA_PIN, MA_ORDENAR, MA_TITLE,
+       MA_NUEVA, MA_RENOMBRAR, MA_BORRAR, MA_BORRAR_SI, MA_CERRAR };
+static void carpeta_nueva(int px, int py);
 struct mitem { char label[32]; short act, arg, icon, check; };
 struct menu { int open, x, y, w, h, n, hover, strip, from; struct mitem it[MAXMI]; };
 static struct menu menus[2];            /* 0 = el menu, 1 = su submenu */
@@ -1007,8 +1130,9 @@ static void submenu_fondo(int from)
         }
         menu_add(m, t, MA_TITLE, 0, -1, -1);
     }
-    for (i = 0; i < BG_IMG; i++)
-        menu_add(m, bgname[i], MA_FONDO, i, -1, bgmode == i);
+    for (i = 0; i < NBG; i++)
+        if (i != BG_IMG)
+            menu_add(m, bgname[i], MA_FONDO, i, -1, bgmode == i);
     wall_scan();
     menu_add(m, "", MA_NONE, 0, -1, -1);
     menu_add(m, nimgs ? "IMAGENES (CARPETA FONDOS)" : "SIN IMAGENES EN /FONDOS", MA_TITLE, 0, -1, -1);
@@ -1077,10 +1201,24 @@ static void menu_icono(int prog, int px, int py)
     menu_place(m, px, py, 0);
 }
 
+static int menu_px, menu_py;                  /* donde se abrio: ahi va la carpeta nueva */
+static void menu_archivo(int ic, int px, int py)     /* 0007: clic derecho en algo de ~/DESKTOP */
+{
+    struct menu *m = &menus[0];
+    menu_begin(m, 0);
+    menu_add(m, "ABRIR", MA_APP, ic, ic, -1);
+    menu_add(m, "RENOMBRAR", MA_RENOMBRAR, ic, -1, -1);
+    menu_add(m, "BORRAR", MA_BORRAR, ic, -1, -1);
+    menu_place(m, px, py, 0);
+}
+
 static void menu_escritorio(int px, int py)
 {
     struct menu *m = &menus[0];
     menu_begin(m, 0);
+    menu_px = px; menu_py = py;
+    if (desk_dir[0] && K->ver >= 9 && K->fsop)
+        menu_add(m, "NUEVA CARPETA", MA_NUEVA, 0, -1, -1);
     menu_add(m, "FONDO DE PANTALLA", MA_SUB_FONDO, 0, -1, -1);
     menu_add(m, "ORDENAR ICONOS", MA_ORDENAR, 0, -1, -1);
     menu_add(m, "TERMINAL", MA_APP, 0, 0, -1);
@@ -1122,6 +1260,31 @@ static void menu_do(struct menu *m, int i)
         }
         break;
     case MA_ORDENAR: nipos = 0; desk_dirty(0, 0, SW, SH); cfg_save(); break;
+    case MA_NUEVA:    carpeta_nueva(menu_px, menu_py); break;
+    case MA_RENOMBRAR: if (it.arg >= NALL && it.arg < NDESK) ren_start(it.arg); break;
+    case MA_BORRAR:                                  /* se pregunta antes: no hay papelera */
+        if (it.arg >= NALL && it.arg < NDESK) {
+            struct menu *q = &menus[0];
+            char t[32];
+            scopy(t, "BORRAR ", 8);
+            scopy(t + 7, label_of(it.arg), 20);
+            menu_begin(q, 0);
+            menu_add(q, t, MA_TITLE, 0, -1, -1);
+            menu_add(q, "SI, BORRAR", MA_BORRAR_SI, it.arg, -1, -1);
+            menu_add(q, "NO", MA_CERRAR, 0, -1, -1);
+            menu_place(q, q->x, q->y, 0);
+        }
+        break;
+    case MA_BORRAR_SI:
+        if (it.arg >= NALL && it.arg < NDESK) {
+            const struct ditem *d = &ditems[it.arg - NALL];
+            if (K->fsop(FSOP_REMOVE, d->spec, 0, 0, 0) != 0)
+                toast_set(d->dir ? "LA CARPETA NO ESTA VACIA: " : "NO SE PUDO BORRAR: ", d->label);
+            else
+                ipos_quita(d->label);
+            scan_desk();
+        }
+        break;
     case MA_SALIR:   quit = 1; break;
     }
 }
@@ -1853,13 +2016,14 @@ static void launch_bin(const char *spec)
 
 /* busca los .BIN con icono en la carpeta APPS de los discos (donde los deja PKG) */
 static char scan_dir[24];
-static char scan_names[MAXX][13];
+#define MAXSCAN 64                                   /* .BIN que se miran (no todos traen icono: MRUBY, NSCSS...) */
+static char scan_names[MAXSCAN][13];
 static int scan_n;
 static void scan_cb(const char *nm, unsigned size, int isdir)
 {
     int l = slen(nm);
     (void)size;
-    if (isdir || scan_n >= MAXX || l < 5 || l > 12)
+    if (isdir || scan_n >= MAXSCAN || l < 5 || l > 12)
         return;
     if ((nm[l - 4] == '.') && (nm[l - 3] == 'B' || nm[l - 3] == 'b') && (nm[l - 2] == 'I' || nm[l - 2] == 'i') &&
         (nm[l - 1] == 'N' || nm[l - 1] == 'n'))
@@ -1901,7 +2065,6 @@ static void scan_apps(void)
 /* ---- ~/DESKTOP: lo que haya en esa carpeta del disco del sistema sale como icono en el escritorio ---- */
 static const char *const ddirs[] = { "HD0.1:/DESKTOP", "HD0:/DESKTOP", "HD1.1:/DESKTOP", "HD2.1:/DESKTOP",
                                      "USB0.1:/DESKTOP", 0 };
-static char desk_dir[20];
 static struct ditem dnew[MAXD];
 static int nnew;
 
@@ -1947,6 +2110,32 @@ static void scan_desk(void)
     nd = nnew;
     if (hover_icon >= NDESK) hover_icon = -1;
     if (drag_icon >= NDESK) drag_icon = -1;
+    desk_dirty(0, 0, SW, SH);
+}
+
+/* 0007: NUEVA CARPETA en el escritorio: CARPETA, CARPETA2, CARPETA3... donde se hizo clic, y ya con el nombre
+ * listo para escribir otro */
+static void carpeta_nueva(int px, int py)
+{
+    char nom[16], spec[96];
+    int n, i, libre;
+    for (n = 1; n < 100; n++) {
+        scopy(nom, "CARPETA", 8);
+        if (n > 1) { nom[7] = (char)(n >= 10 ? '0' + n / 10 : '0' + n); nom[8] = n >= 10 ? (char)('0' + n % 10) : 0; nom[9] = 0; }
+        for (libre = 1, i = 0; i < nd; i++)
+            if (seq(ditems[i].label, nom)) libre = 0;
+        if (libre) break;
+    }
+    desk_spec(spec, (int)sizeof spec, desk_dir, nom);
+    if (K->fsop(FSOP_MKDIR, spec, 0, 0, 0) != 0) { toast_set("NO SE PUDO CREAR ", nom); return; }
+    scan_desk();
+    for (i = 0; i < nd; i++)
+        if (seq(ditems[i].label, nom)) {
+            icon_set(NALL + i, (px - ICON_W / 2 + 4) / 8 * 8, (py - 24) / 8 * 8);
+            cfg_save();
+            ren_start(NALL + i);
+            break;
+        }
     desk_dirty(0, 0, SW, SH);
 }
 
@@ -2161,6 +2350,7 @@ static void wm_mouse(void)
     moved = nx != mx || ny != my;
     prevb = mb;
     mx = nx; my = ny; mb = nb;
+    if ((pressed || rpressed) && ren_icon >= 0) ren_commit();   /* clic en otro lado: se queda el nombre escrito */
 
     if (!nested && menu_mouse(pressed || rpressed, moved)) {
         pmb = nb;
@@ -2170,8 +2360,10 @@ static void wm_mouse(void)
         int ic = my < SH - TBAR ? icon_at(mx, my) : -1;
         if (my >= SH - TBAR)
             menu_barra(mx);
-        else if (ic >= 0 && ic < NALL)
+        else if (ic >= 0 && ic < n_all())
             menu_icono(ic, mx, my);
+        else if (ic >= n_all() && desk_dir[0] && K->ver >= 9 && K->fsop)
+            menu_archivo(ic, mx, my);
         else
             menu_escritorio(mx, my);
         pmb = nb;
@@ -2315,6 +2507,17 @@ static void wm_mouse(void)
             if (!drag_moved) {
                 mode = M_NONE;
                 prog_open(k);
+            } else if (k >= n_all() && k < n_desk() && carpeta_bajo(k) >= 0) {   /* 0007: soltado sobre una carpeta: adentro */
+                const struct ditem *d = &ditems[k - n_all()], *c = &ditems[carpeta_bajo(k) - n_all()];
+                char nuevo[96];
+                desk_spec(nuevo, (int)sizeof nuevo, c->spec, d->label);
+                if (K->fsop(FSOP_RENAME, d->spec, 0, 0, nuevo) != 0)
+                    toast_set("NO SE PUDO MOVER: ", d->label);
+                else {
+                    toast_set("MOVIDO A ", c->label);
+                    ipos_quita(d->label);
+                }
+                scan_desk();
             } else {
                 icon_set(k, (x + 4) / 8 * 8, (y + 4) / 8 * 8);    /* a una rejilla de 8 */
                 icon_pos(k, &x, &y);
@@ -2365,6 +2568,13 @@ static void service(void)
 
     wm_mouse();
 
+    /* 0007: un programa que corre en una TERMINAL (BASIC ocupado: Ruby con WTK.ventana) publica su ventana y se
+     * queda esperando con K->sleep: nadie la va a tomar al volver de un launch(), asi que se toma aqui. */
+    if (!was && K->basic_busy()) {
+        const struct wapp *a = K->wm_take();
+        if (a) win_new(0, a, a->title ? a->title : "PROGRAMA");
+    }
+
     for (i = 0; i < MAXW; i++) {
         struct win *w = &wins[i];
         if (!w->used)
@@ -2410,15 +2620,15 @@ static void service(void)
     } else if (bgmode == BG_IMG) {
         if (wall_tick(now))                          /* GIF animado */
             desk_dirty(0, 0, SW, SH);
-    } else if (bgmode >= BG_B3D && bgmode <= BG_COMP && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {
+    } else if (BG_ESFX(bgmode) && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {
         /* fondos de gui_fx.h (o FONDOFX.ELF): se prepara el cuadro y se repinta solo lo que se mueve, cada
          * rectangulo por su lado (el agua y las gaviotas no se juntan en uno que tape toda la pantalla) */
         int r[16], n, k;
         bg_last = now;
         bg_ticked = 1;
         bg_t += 3;
-        fxp->frame(bgmode - BG_B3D, bg_t, now, (my - SH / 2) * 260 / SH);
-        n = fxp->dirty(bgmode - BG_B3D, r);
+        fxp->frame(BG_FXM(bgmode), bg_t, now, (my - SH / 2) * 260 / SH);
+        n = fxp->dirty(BG_FXM(bgmode), r);
         if (!fx_drawn) {
             fx_drawn = 1;
             desk_dirty(0, 0, SW, SH);
@@ -2542,6 +2752,7 @@ static void keys_pump(void)
 
 static void dispatch_key(int k)
 {
+    if (ren_key(k)) return;
     if (focus_w >= 0 && wins[focus_w].used) {
         struct win *w = &wins[focus_w];
         if (w->term)
@@ -2631,7 +2842,9 @@ int mod_main(const struct kapi *api)
         if (K->esc()) {
             /* Esc cierra el escritorio, salvo si la ventana activa recibe las teclas crudas (C64, Doom...): ahi Esc es
              * una tecla del programa (RUN/STOP, el menu de Doom) y ya le llega por scancode en keys_pump(). */
-            if (!(focus_w >= 0 && wins[focus_w].used && wins[focus_w].rawkeys))
+            if (ren_icon >= 0)
+                ren_stop();              /* 0007: Esc mientras se escribe un nombre en el escritorio solo cancela eso */
+            else if (!(focus_w >= 0 && wins[focus_w].used && wins[focus_w].rawkeys))
                 break;
         }
         if (k)
