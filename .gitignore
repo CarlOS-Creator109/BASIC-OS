@@ -96,3 +96,6 @@ tools/python/micropython/
 # volcados locales
 codigo.txt
 arsenal.txt
+
+store/MPLAY.BIN
+store/NETSURF.BIN
