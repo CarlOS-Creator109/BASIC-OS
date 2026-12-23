@@ -1,1 +1,1 @@
-[ruby] mruby 3.3: corre programas .rb con el modulo BOS
+[ruby] mruby 3.3: corre programas .rb, con el modulo BOS (la kapi en Ruby)
