@@ -7,9 +7,9 @@
 /* La etapa de la entrega: "" en la final, "PRE-RELEASE 1", "PRE-RELEASE 2"... mientras se prueba. Sale al arrancar y en
  * la terminal del escritorio (PCB_NOMBRE), para que quien pruebe sepa que todavia no es la final. PCB_VERSION no cambia:
  * es la que usan el Makefile y las etiquetas. Sin comentarios en la linea de PCB_ETAPA: la lee el Makefile. */
-#define PCB_ETAPA   "DESARROLLO"
-/* 0008 en desarrollo. En la final (ETAPA vacia) van solo la version; con etapa,
+#define PCB_ETAPA   ""
+/* 0008 release final (23 de diciembre de 2026): solo la version. Con etapa seria
  * #define PCB_NOMBRE PCB_VERSION " " PCB_ETAPA  y  #define PCB_NOMBRE_TERM PCB_ETAPA " " PCB_VERSION */
-#define PCB_NOMBRE  PCB_VERSION " " PCB_ETAPA
-#define PCB_NOMBRE_TERM PCB_ETAPA " " PCB_VERSION
+#define PCB_NOMBRE  PCB_VERSION
+#define PCB_NOMBRE_TERM PCB_VERSION
 #endif

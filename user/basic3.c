@@ -232,6 +232,8 @@ int  plat_nucleos(const char *a)                             /* NUCLEOS: en ring
 int  plat_drive_line(int i, char *o){ return (int)syscall(409, 2, i, o); }
 int  plat_perfil_on(void)           { return -1; }
 int  plat_cache(int op, char *o)    { (void)op; o[0] = 0; return -1; }
+int  plat_crash(int n)              { (void)n; puts("CRASH: SOLO EN EL BASIC DEL KERNEL"); return 0; }
+int  plat_zona(const char *a)       { (void)a; puts("ZONA: SE CAMBIA DESDE EL BASIC DEL KERNEL O EN CONFIG"); return 0; }
 void plat_disco(int op, char *o)    { (void)op; o[0] = 0; }
 unsigned int plat_ms(void)
 {
@@ -382,8 +384,10 @@ int fs_mkdir(const char *s)          { return mkdir(s, 0755) ? FS_EEXIST : 0; }
 int fs_remove(const char *s)         { return (unlink(s) && rmdir(s)) ? FS_ENOENT : 0; }
 int fs_rename(const char *s, const char *t) { return rename(s, t) ? FS_ENOENT : 0; }
 int fs_space(const char *s, unsigned long long *f, unsigned long long *t) { (void)s; *f = *t = 0; return FS_ENODEV; }
-const char *fs_kind(void)            { return "BFS"; }
-int fs_format(const char *s, const char *l) { (void)s; (void)l; return FS_EROFS; }
+const char *fs_kind(void)            { return "BOSFS"; }
+int fs_format(const char *s, const char *l, int b) { (void)s; (void)l; (void)b; return FS_EROFS; }
+const char *fs_aviso(void)           { return ""; }
+int fs_attr(int op, const char *s, const char *a, char *b, int n) { (void)op; (void)s; (void)a; (void)b; (void)n; return FS_ENOSUP; }  /* ATTR y FIND: en el BASIC del kernel */
 int plat_copy(const char *from, const char *to)
 {
     static char b[1 << 20];

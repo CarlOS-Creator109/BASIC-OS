@@ -13,6 +13,7 @@
  *   BN "mac"                                enciende la tarjeta y muestra su MAC
  *   BN "ping 10.0.2.2"                      DHCP y luego ping (ICMP)
  *   BN "dns ejemplo.com"                    DHCP y resuelve el nombre a IP
+ *   BN "confiar miserver.local"             acepta el certificado de un servidor tuyo; BN "olvidar miserver.local"
  *   BN "get http://10.0.2.2:8080/hola.txt"  DHCP, baja la pagina por HTTP y la muestra
  */
 #include "bnraw.h"
@@ -869,6 +870,26 @@ static int tcp_stream_write(const u8 *data, int n)
 static int io_send(void *x, const u8 *p, int n) { (void)x; return tcp_stream_write(p, n) ? -1 : n; }
 static int io_recv(void *x, u8 *p, int n) { (void)x; return tcp_stream_read(p, n); }
 static tls_conn tlsc;
+/* ---- certificados que acepto el usuario: /ETC/TLS.CFG, "host huella" por renglon (0008) ---- */
+#define EXC_MAX 8192
+static char exc_buf[EXC_MAX];
+static const char *const exc_donde[] = { "HD0.1:/ETC/TLS.CFG", "HD1.1:/ETC/TLS.CFG", "HD2.1:/ETC/TLS.CFG", "HD3.1:/ETC/TLS.CFG", "USB0.1:/ETC/TLS.CFG", 0 };
+static const char *exc_ruta = "HD0.1:/ETC/TLS.CFG";
+static const char *excepciones(void)
+{
+    static int leido; unsigned total; int i, n;
+    if (!leido) {
+        leido = 1;
+        for (i = 0; exc_donde[i]; i++) {
+            total = 0;
+            n = K->read(exc_donde[i], exc_buf, EXC_MAX - 1, &total);
+            if (n > 0) { exc_buf[n] = 0; exc_ruta = exc_donde[i]; break; }
+            exc_buf[0] = 0;
+        }
+    }
+    return exc_buf;
+}
+static int cert_malo;                                /* 0008: el certificado no valia: reintentar no lo arregla */
 
 /* raíces de confianza: certs DER concatenados en /ROOTS.DER (lo arma 'make roots', y las imagenes ya lo
  * meten solas). rootn = cuantas raices enteras hay: si el archivo no cupo en rootbuf, la ultima queda a
@@ -1020,17 +1041,20 @@ static int http_req1(const char *method, const char *url, const u8 *body, int bl
         tlsc.log = pr;
         load_roots();
         if (rootlen) tls_trust(&tlsc, rootp, rootlen);
+        tlsc.excep = excepciones();
+        tlsc.ahora = K->ver >= 25 && K->net_state ? (u32)K->net_state(11, 0) : 0;      /* hora UTC, para las fechas */
         tls_seed(K->seed() ^ (K->ms() << 11) ^ ((u32)mac[5] << 3) ^ (u32)mac[4]);
         {   unsigned t_hs = K->ms();
             hr = tls_connect(&tlsc, 0, io_send, io_recv, host);
             t_hs = K->ms() - t_hs;
             if (!hr) { pr("TLS: handshake en "); prd(t_hs); pr(" ms\n"); } }
-        if (hr == -2) { pr("BN: el certificado del servidor NO es de fiar; cancelo. (Puedes usar NET/iPXE de reserva.)\n"); tcp_close(); return 1; }
+        if (hr == -2) { pr("BN: el certificado del servidor NO es de fiar; cancelo.\n"); tcp_close(); cert_malo = 1;
+            pr("    Si es un servidor TUYO: BN \"confiar "); pr(host); if (port != 443) { pr(":"); prd(port); } pr("\"\n"); return 1; }
         if (hr) { pr("BN: fallo el handshake TLS\n"); tcp_close(); return 1; }
-        if (tlsc.verified) { pr("TLS 1.3: certificado VERIFICADO contra "); prd((u32)rootn); pr(" raices (AES-128-GCM, X25519, ECDSA P-256/P-384).\n"); }
+        if (tlsc.verified == 2) pr("TLS 1.3: certificado aceptado por ti (cifrado).\n");
+        else if (tlsc.verified) { pr("TLS 1.3: certificado VERIFICADO contra "); prd((u32)rootn); pr(" raices (AES-128-GCM, X25519, ECDSA P-256/P-384).\n"); }
         else if (!rootlen) pr("TLS 1.3 listo (cifrado) pero NO verificado: no hay ROOTS.DER en el disco (copialo a la raiz) o usa NET. La conexion va cifrada igual.\n");
-        else { pr("TLS 1.3 listo (cifrado) pero la cadena no llego a ninguna de las "); prd((u32)rootn);
-               pr(" raices: cifrado si, identidad sin confirmar.\n");
+        else { pr("TLS 1.3 listo (cifrado) pero con la identidad SIN confirmar (el motivo, arriba). Raices: "); prd((u32)rootn); pr("\n");
                if (roottrunc) pr("BN: ROOTS.DER no cupo entero en memoria; puede faltar justo la raiz de este servidor.\n"); }
     }
 
@@ -1133,6 +1157,7 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
 {
     static const int espera[REINTENTOS] = { 0, 700, 1800, 4000 };   /* ms antes de cada intento */
     int intento, rc = 1, es_post = (method[0] == 'P');
+    cert_malo = 0;
     for (intento = 0; intento < REINTENTOS; intento++) {
         if (intento) {
             int t;
@@ -1144,6 +1169,7 @@ static int http_req(const char *method, const char *url, const u8 *body, int ble
             }
         }
         rc = http_req1(method, url, body, blen, status, bs, total);
+        if (cert_malo) return rc;
         if (raw_stop) return rc;                      /* lo cancelo el programa: no insistir */
         if (!vale_reintentar(rc ? 0 : *status, es_post)) return rc;
         if (!rc) { pr("BN: el servidor contesto "); prd((u32)*status); pr(".\n"); }
@@ -1256,11 +1282,12 @@ static int bnm_stash(const char *label, const char *url)
                 m->magic = MBOX_MAGIC; if (is_app) m->app_len = blen; else m->list_len = blen;
                 ok = 1;
                 pr("[BNM: "); prd(blen); pr(" bytes por BN]\n");
-            } else { pr("BNM: BN no pudo con esta peticion (codigo "); prd((u32)status); pr("); paso a iPXE ...\n"); }
+            } else { pr("BNM: BN no pudo con esta peticion (codigo "); prd((u32)status); pr(cert_malo ? ")\n" : "); paso a iPXE ...\n"); }
         } else pr("BNM: BN sin servicio (sin DHCP); paso a iPXE ...\n");
         net_free();
     } else pr("BNM: sin tarjeta para BN; paso a iPXE ...\n");
     if (ok) return 0;
+    if (cert_malo) { pr("BNM: no lo intento por iPXE: el problema es el certificado, no la red.\n"); return 1; }
     if (ipxe_run(label, url, 0) == 0) { pr("[BNM: servido por iPXE (reserva)]\n"); return 0; }
     pr("\nSIN CONEXION - Cable o Red?\n");
     return 1;
@@ -1301,11 +1328,12 @@ static int bnm_post(const char *url)
                 m->magic = MBOX_MAGIC; m->list_len = rl ? rl : 1;
                 ok = 1;
                 pr("[BNM: subido por BN, respuesta de "); prd(rl); pr(" bytes]\n");
-            } else { pr("BNM: BN no pudo subir (codigo "); prd((u32)status); pr("); paso a iPXE ...\n"); }
+            } else { pr("BNM: BN no pudo subir (codigo "); prd((u32)status); pr(cert_malo ? ")\n" : "); paso a iPXE ...\n"); }
         } else pr("BNM: BN sin servicio (sin DHCP); paso a iPXE ...\n");
         net_free();
     } else pr("BNM: sin tarjeta para BN; paso a iPXE ...\n");
     if (ok) return 0;
+    if (cert_malo) { pr("BNM: no lo intento por iPXE: el problema es el certificado, no la red.\n"); return 1; }
     m->spare = blen;                                  /* iPXE lo necesita intacto */
     if (ipxe_post(url) == 0) { pr("[BNM: subido por iPXE (reserva)]\n"); return 0; }
     pr("\nSIN CONEXION - Cable o Red?\n");
@@ -1382,8 +1410,10 @@ static int raw_tcp(struct bnraw *r)
         tlsc.log = pr;
         load_roots();
         if (rootlen) tls_trust(&tlsc, rootp, rootlen);
+        tlsc.excep = excepciones();
+        tlsc.ahora = K->ver >= 25 && K->net_state ? (u32)K->net_state(11, 0) : 0;      /* hora UTC, para las fechas */
         tls_seed(K->seed() ^ (K->ms() << 11) ^ ((u32)mac[5] << 3) ^ (u32)mac[4]);
-        if (tls_connect(&tlsc, 0, io_send, io_recv, host)) { tcp_close(); return 1; }   /* -2 = certificado que no es de fiar */
+        { int hr = tls_connect(&tlsc, 0, io_send, io_recv, host); if (hr) { tcp_close(); cert_malo = hr == -2; return 1; } }
     }
     if (r->body && r->bodylen) {
         const u8 *b = (const u8 *)(unsigned long)r->body;
@@ -1606,6 +1636,7 @@ static int bnm_raw(const char *a)
     r->ms_total = K->ms() - t0;
     if (rc || tot <= 0) {                        /* BN no pudo con esta peticion (TLS, timeout...) */
         nic_save();
+        if (cert_malo) { r->err = BNRAW_CERT; return 1; }
         if (raw_ipxe(r) == 0) return 0;
         r->err = BNRAW_FAIL; return 1;
     }
@@ -1644,6 +1675,7 @@ static int bnm(const char *cmd)
         if (do_dhcp() == 0) {
             pr("  DHCP: "); prip(my_ip); pr("\n");
             if (do_get(url) == 0) { net_free(); pr("[BNM: servido por BN]\n"); return 0; }
+            if (cert_malo) { net_free(); return 1; }
             pr("BNM: BN no pudo con esta petición; paso a iPXE (reserva) ...\n");
         } else pr("BNM: BN sin servicio (sin DHCP / sin enlace); paso a iPXE (reserva) ...\n");
         net_free();
@@ -1655,6 +1687,70 @@ static int bnm(const char *cmd)
 }
 
 /* ================================================================= entrada ============ */
+/* BN "confiar host[:puerto]": ensena la huella del certificado y, si dices que si, la guarda. BN "olvidar host": la quita. */
+static int exc_escribe(const char *host, const u8 *huella)     /* reescribe el archivo sin ese host, y lo agrega si hay huella */
+{
+    static char o[EXC_MAX]; const char *p = excepciones(); int n = 0, i, quito = 0;
+    while (*p) {
+        const char *q = p; int k = 0;
+        while (q[k] && q[k] != ' ' && q[k] != '\n' && lower(q[k]) == lower(host[k])) k++;
+        if (!host[k] && q[k] == ' ') { quito = 1; while (*p && *p != '\n') p++; if (*p) p++; continue; }
+        while (*p && *p != '\n' && n < EXC_MAX - 2) o[n++] = *p++;
+        while (*p && *p != '\n') p++;
+        if (*p) p++;
+        if (n && o[n - 1] != '\n') o[n++] = '\n';
+    }
+    if (huella) {
+        if (n > EXC_MAX - 220) { pr("BN: la lista esta llena\n"); return -1; }
+        for (i = 0; host[i]; i++) o[n++] = lower(host[i]);
+        o[n++] = ' ';
+        for (i = 0; i < 64; i++) o[n++] = "0123456789abcdef"[huella[i / 2] >> (i & 1 ? 0 : 4) & 15];
+        o[n++] = '\n';
+    } else if (!quito) return 1;
+    if (!K->fsop) return -1;
+    return K->fsop(FSOP_WRITE, exc_ruta, o, (unsigned long long)n, 0) ? -1 : 0;
+}
+static void do_confiar(const char *a)
+{
+    char host[128]; int i = 0, k; u16 port = 443; u32 ip;
+    if (istarts(a, "https://")) a += 8;
+    while (*a && *a != ':' && *a != '/' && *a != ' ' && i < 127) host[i++] = *a++;
+    host[i] = 0;
+    if (*a == ':') for (port = 0, a++; *a >= '0' && *a <= '9'; a++) port = (u16)(port * 10 + (*a - '0'));
+    if (!host[0] || !port) { pr("BN: 'confiar' necesita un servidor: BN \"confiar miserver.local:8443\"\n"); return; }
+    ip = host_ip(host);
+    if (!ip) { pr("BN: no resolvio "); pr(host); pr("\n"); return; }
+    load_roots();
+    if (!rootlen) { pr("BN: sin ROOTS.DER no se revisa ningun certificado; no hace falta\n"); return; }
+    if (tcp_connect(ip, port)) { pr("BN: no pude conectar (TCP)\n"); return; }
+    tlsc.log = pr;
+    tls_trust(&tlsc, rootp, rootlen);
+    tlsc.excep = 0;
+    tlsc.ahora = K->ver >= 25 && K->net_state ? (u32)K->net_state(11, 0) : 0;
+    tls_seed(K->seed() ^ (K->ms() << 11) ^ ((u32)mac[5] << 3) ^ (u32)mac[4]);
+    tlsc.firma_ok = 0; tlsc.verified = 0;
+    tls_connect(&tlsc, 0, io_send, io_recv, host);
+    tcp_close();
+    if (tlsc.verified == 1) { pr("BN: ese certificado ya es de fiar; no hace falta aceptarlo\n"); return; }
+    if (!tlsc.firma_ok) { pr("BN: no pude comprobar que el servidor sea el dueno del certificado; no lo acepto\n"); return; }
+    pr("\nCERTIFICADO DE "); pr(host); pr("\nHUELLA SHA-256:");
+    for (i = 0; i < 32; i++) {
+        char h[4] = { ' ', "0123456789ABCDEF"[tlsc.huella[i] >> 4], "0123456789ABCDEF"[tlsc.huella[i] & 15], 0 };
+        if (i % 16 == 0) pr("\n ");
+        pr(h);
+    }
+    pr("\n\nCOMPARALA CON LA DE TU SERVIDOR: openssl x509 -in cert.pem -noout -fingerprint -sha256\n"
+       "SI NO ES IGUAL, ALGUIEN PUEDE ESTAR EN MEDIO. ACEPTARLO? (S/N) ");
+    for (;;) {
+        k = K->poll();
+        if (k == 's' || k == 'S') break;
+        if (k == 'n' || k == 'N' || k == 27 || (K->esc && K->esc())) { pr("N\nNO SE GUARDO\n"); return; }
+        K->sleep(20);
+    }
+    pr("S\n");
+    pr(exc_escribe(host, tlsc.huella) ? "NO SE PUDO GUARDAR EN EL DISCO\n" : "GUARDADO EN /ETC/TLS.CFG\n");
+}
+
 int mod_main(const struct kapi *k)
 {
     const char *a;
@@ -1691,6 +1787,12 @@ int mod_main(const struct kapi *k)
     pr("BN: tarjeta e1000\n  MAC real:  "); prmac(real_mac);
     pr("\n  MAC IMBOS: "); prmac(mac); pr("  (soy BOS)\n");
     if (ieq(a, "mac")) return 0;
+    if (istarts(a, "olvidar")) {
+        int r; a += 7; while (*a == ' ') a++;
+        r = *a ? exc_escribe(a, 0) : 1;
+        pr(r > 0 ? "NO ESTABA EN LA LISTA\n" : r ? "NO SE PUDO GUARDAR EN EL DISCO\n" : "OLVIDADO\n");
+        net_free(); return 0;
+    }
 
     if (do_dhcp()) { net_free(); return 1; }
     pr("DHCP:\n"); show_cfg();
@@ -1703,6 +1805,9 @@ int mod_main(const struct kapi *k)
         const char *h = a + 3; while (*h == ' ') h++;
         if (!*h) pr("BN: 'dns' necesita un nombre: BN \"dns ejemplo.com\"\n");
         else { u32 ip = dns_resolve(h); pr(h); pr(" -> "); if (ip) { prip(ip); pr("\n"); } else pr("(no resolvio)\n"); }
+    } else if (istarts(a, "confiar")) {
+        const char *h = a + 7; while (*h == ' ') h++;
+        do_confiar(h);
     } else if (istarts(a, "get") || istarts(a, "http")) {
         const char *u = a + (istarts(a, "http") && !istarts(a, "get") ? 0 : 3);
         while (*u == ' ') u++;

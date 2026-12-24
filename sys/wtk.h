@@ -474,8 +474,20 @@ WT_FN void wt_draw_widget(const struct surf *S, int i)
         break; }
     case WT_RADIO: {
         int on = g->val && *g->val == g->vmax;
-        wt_sunken(S, x, y + 1, 14, 14, dis ? C_T_CARA : C_T_PAPEL);
-        if (on) s_rect(S, x + 4, y + 5, 6, 6, dis ? C_T_TEXTO_DIS : C_T_TEXTO);
+        static const u8 mg[14] = { 5, 3, 2, 1, 1, 0, 0, 0, 0, 1, 1, 2, 3, 5 };      /* margen de cada renglon del circulo */
+        int r;
+        for (r = 0; r < 14; r++) {                      /* 0008: redondo (solo se elige uno); cuadrado = casilla */
+            s_rect(S, x + mg[r], y + 1 + r, 7 - mg[r], 1, r < 11 ? C_T_SOMBRA2 : C_T_SOMBRA);
+            s_rect(S, x + 7, y + 1 + r, 7 - mg[r], 1, r < 3 ? C_T_SOMBRA2 : C_T_SOMBRA);
+            if (r > 0 && r < 13) {
+                int k = mg[r] + 1 > mg[r - 1] && mg[r] + 1 > mg[r + 1] ? mg[r] + 1 : mg[r - 1] > mg[r + 1] ? mg[r - 1] : mg[r + 1];
+                s_rect(S, x + k, y + 1 + r, 14 - 2 * k, 1, dis ? C_T_CARA : C_T_PAPEL);
+            }
+        }
+        if (on) {
+            s_rect(S, x + 5, y + 5, 4, 6, dis ? C_T_TEXTO_DIS : C_T_TEXTO);
+            s_rect(S, x + 4, y + 6, 6, 4, dis ? C_T_TEXTO_DIS : C_T_TEXTO);
+        }
         s_text(S, x + 20, y, g->text, dis ? C_T_TEXTO_DIS : g->fg, g->bg);
         if (foc) s_frame(S, x + 18, y - 1, slen(g->text) * 8 + 4, 18, C_T_ACENTO);
         break; }

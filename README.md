@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.png" alt="BASIC-OS" width="200"></p>
+<p align="center"><img src="docs/logo-bos.png" alt="BASIC-OS" width="200"></p>
 
 # PC BASIC
 
@@ -14,7 +14,7 @@ BIOS -> boot.asm (512 B) -> stage2.asm (modo real) -> entry.asm (32 -> 64 bits) 
 Al arrancar muestra los datos reales de la máquina:
 
 ```
-PC BASIC 0007 (64-BIT)
+PC BASIC 0008 (64-BIT)
 
 CPU:   AMD TURION(TM) II P520 DUAL-CORE MOBILE @ 2300 MHZ
 RAM:   7616 MB
@@ -27,9 +27,20 @@ NUCLEOS: 2 EN MODO AYUDANTES  (PARA CAMBIARLO: NUCLEOS; ESC AL ARRANCAR = UNO)
 READY.
 ```
 
+## Novedades de la 0008
+
+La **0008** es la release final (23 de diciembre de 2026). Notas para descargar y probar:
+[`docs/RELEASE-0008.md`](docs/RELEASE-0008.md); lista completa en [`docs/NOVEDADES.md`](docs/NOVEDADES.md).
+
+- **BOSFS**, la mejora de BFS y el sistema de archivos por defecto: atributos (`ATTR`, `FIND`), fechas, sumas y volúmenes que
+  crecen. Los discos BFS siguen funcionando. Ver [`docs/BOSFS.md`](docs/BOSFS.md).
+- **Purple Display**, la pantalla de error nueva (`CRASH 6` la enseña). Ver [`docs/PURPLE-DISPLAY.md`](docs/PURPLE-DISPLAY.md).
+- **Certificados estrictos** en BN: si no sabe con quién habla, no se conecta. Excepciones con `BN "confiar ..."`.
+- **`DISCO AHCI ESCRIBE`**, **logo nuevo**, temas **98BOS** y **98BOS2**, fondo **W98** y zona horaria (`ZONA`).
+
 ## Novedades de la 0007
 
-La **0007** es la release final (19 de diciembre de 2026) y sigue a la 0654 (que cuenta como la 0006). Notas para
+La **0007** salió el 19 de diciembre de 2026 y sigue a la 0654 (que cuenta como la 0006). Notas para
 descargar y probar: [`docs/RELEASE-0007.md`](docs/RELEASE-0007.md); lista completa en
 [`docs/NOVEDADES.md`](docs/NOVEDADES.md).
 
@@ -78,7 +89,7 @@ nombre (la 4, la 5 y la 6) porque se comió las tres de golpe. Notas para descar
 
 **Pre-Release 1:**
 
-- **Kit de desarrollo** (0007): `make sdk` arma `build-sdk/BOS-SDK-0007.tar.gz`, para hacer programas (C con ventanas,
+- **Kit de desarrollo** (0007): `make sdk` arma `build-sdk/BOS-SDK-0008.tar.gz`, para hacer programas (C con ventanas,
   C estándar, Linux con musl, Ruby, Python) sin tener todo el árbol. Ver [tools/sdk/LEEME.md](tools/sdk/LEEME.md).
 - **Python** (0007): `PYTHON` (interactivo) y `PYTHON "HOLA.PY"`, con MicroPython 1.24.1 en anillo 3 (`/BIN/PYTHON.ELF`):
   archivos, `json`, `re`, `math`, `socket` por BN... Ver [docs/PYTHON.md](docs/PYTHON.md).
@@ -106,7 +117,7 @@ sudo pacman -S --needed nasm gcc make python qemu-system-x86
 make            # genera pc-basic.img (disquete de 1.44 MB) y la de 32 bits
 make run        # la arranca en QEMU (qemu-system-x86_64)
 make test       # prueba el intérprete en el host (con sanitizers), sin arrancar el SO
-make super      # super-basicos.img: el BOS completo (64 y 32 bits, BFS de 512 MB con /APPS, /BIN, /FONDOS...)
+make super      # super-basicos.img: el BOS completo (64 y 32 bits, BOSFS de 512 MB con /APPS, /BIN, /FONDOS...)
 make boskernel  # bos-kernel.img: el kernel solo, con init en ring 3
 make live       # basicos-live.iso: arranca desde CD/USB y corre en RAM
 tools/release.sh   # deja en release/ lo que se sube a GitHub (con la version de version.h)
@@ -171,7 +182,7 @@ PKG, INSTALL) se compila para 32 bits.
 | `pci.c` | Enumeración PCI (puertos 0xCF8/0xCFC) para el comando `PCI` y los futuros drivers |
 | `store.c` / `thunk.asm` | Directorio y ranuras de SAVE/LOAD sobre sectores crudos; `thunk.asm` salta de modo largo a modo real para usar INT 13h |
 | `bios.c` / `blk.c` | INT 13h desde modo largo; lista de discos `FDn/HDn/CDn/USBn` (`DRIVES`) |
-| `fs.c` | Discos: BFS (lee y escribe), FAT16/32 (lee y escribe, nombres largos), FAT12, EXT2/3/4 e ISO9660 (solo lectura) |
+| `fs.c` | Discos: BOSFS y BFS (lee y escribe; el de 32 bits, BOSFS solo lo lee), FAT16/32 (lee y escribe, nombres largos), FAT12, EXT2/3/4 e ISO9660 (solo lectura) |
 | `ext4.c` | Lector de EXT2/3/4 (extents, bloques indirectos, carpetas htree) |
 | `usb.c` / `mmio.c` | Driver EHCI + almacenamiento masivo (BOT/SCSI); `map_mmio` mapea registros sin caché |
 | `hda.c` | Audio Intel HDA: CORB/RIRB, descubre la ruta pin→DAC y reproduce un tono por DMA |
@@ -180,7 +191,8 @@ PKG, INSTALL) se compila para 32 bits.
 | `smp.c` / `smpt.asm` | Varios núcleos: ACPI MADT, INIT + SIPI (trampolín en 0x7000), modos AYUDANTES/SMP, `K->cpu`, candado grande del kernel y las puertas de la tabla K |
 | `bmg.c` | BMG, motor de juegos de BASIC: sprites con fondo guardado, `FRAME`, `HIT`; `KEYDOWN` sale de `kbd.c` |
 | `tools/bmg/` | juegos de ejemplo en BASIC para la tienda (`cometas.bas` -> `store/COMETAS.BIN`, `make juegos`) |
-| `bfs.c`, `bfs.h` | BFS, el sistema de archivos de BASIC-OS (kernel y `tools/mkbfs`): bloques de 64 bits, nombres largos, tramos, diario |
+| `bosfs.c`, `bosfs.h` | BOSFS, el sistema de archivos por defecto desde la 0008, la mejora de BFS (ver `docs/BOSFS.md`) |
+| `bfs.c`, `bfs.h` | BFS, el anterior sistema de archivos de BASIC-OS (kernel y `tools/mkbfs`): bloques de 64 bits, nombres largos, tramos, diario |
 | `ram.c` | Bancos de RAM de 32 MB (`K->ram`, comando `RAM`) y mapeo de toda la RAM sobre 1 GB |
 | `kbd.c` | Teclado PS/2 (set 1) con tres distribuciones: ES (España), LA (latinoamericana) y US. Se elige al arrancar con las flechas o con `KEYB`; sin teclas muertas. Letras en MAYÚSCULAS; Shift o Bloq Mayús = minúsculas. Cursor parpadeante |
 | `lib.c` | `memset`, `memcpy`, `memmove`, `memcmp`, `strlen` |
@@ -247,7 +259,7 @@ línea de comandos. Los programas pueden leer `MOUSEX`, `MOUSEY` (mismas coorden
 
 **Discos** (`DRIVES` los lista): disqueteras `FD0..`, discos ATA/SATA/IDE `HD0..` (por la BIOS, INT 13h con
 EDD), lectoras de CD y memorias USB `CD0..`/`USB0..` (driver propio EHCI + mass storage, solo lectura).
-Se leen BFS, FAT12/16/32 (con nombres largos), EXT2/3/4 e ISO9660; se escriben BFS, FAT16 y FAT32 (ver
+Se leen BOSFS, BFS, FAT12/16/32 (con nombres largos), EXT2/3/4 e ISO9660; se escriben BOSFS, BFS, FAT16 y FAT32 (ver
 [Sistemas de archivos](#sistemas-de-archivos-bfs-fat32-ext4)):
 `DIR "HD0:"`, `DIR "CD0:CARPETA"`, `TYPE "HD0:LEEME.TXT"`, `LOAD "HD1.2:PROG.BAS"` (`HDn.m` = partición m).
 Cualquier nombre con `:` va a esos discos; sin `:` sigue siendo SAVE/LOAD en el USB de arranque.
@@ -334,7 +346,7 @@ comparación (`= <> < > <= >=`) y `CHR$ STR$ LEFT$ RIGHT$ MID$(a$,i[,n]) INKEY$`
   para probarlo), **RED** (si hay tarjeta y la IP; PEDIR IP corre `BN` en una terminal y PROBAR resuelve un nombre),
   **NÚCLEOS** (cuántos trabajan, el modo de ahora y el del próximo arranque) y **FECHA Y HORA** (el reloj de la placa en
   vivo, y se puede poner: hora `HH:MM` y fecha `DD/MM/AAAA`). TECLADO, RED y NÚCLEOS necesitan el sistema de 64 bits.
-  Ojo: QEMU pone el reloj de la placa en **UTC** (en México, 6 horas más); con `-rtc base=localtime` sale la hora local.
+  Ojo: QEMU pone el reloj de la placa en **UTC** (en México, 6 horas más): pon tu zona con `ZONA -6`. Si usas `-rtc base=localtime`, escribe `ZONA LOCAL`.
 - Apps (módulos `.APP` en /SYS): PONG, CALC, FILES. Atajos sin ventana enfocada: T/P/C/F/B.
 - **Fondos** (INICIO → FONDO DE PANTALLA, clic derecho en el escritorio, o tecla B): liso (la terminal de abajo nunca se ve),
   azul, plasma, estrellas, barras, fuego, cubo, y desde la 0654 **B 3D** (el de serie: el cubo con la B del sistema y estrellas),
@@ -466,9 +478,14 @@ y verificado, todo en C puro. iPXE (`NET`) **no se borra**: se queda como respal
 cifrado raro, Wi-Fi, o si falta `ROOTS.DER`). Lo que aún usa iPXE: **PKG, FORO y COSMOS** (el hub de Render y GitHub); migrarlos
 a BN es la última costura pendiente. Todavía no hay Wi-Fi: BN es por cable / QEMU.
 
-Nota de seguridad honesta: falta comprobar las **fechas de validez** del cert (BN no tiene reloj de red todavía) y la lista de
-revocación; y el generador de la clave efímera debería ser un CSPRNG más fuerte. Para un SO casero está muy bien, pero no es
-OpenSSL.
+**Certificados (0008):** BN revisa fechas, nombre, firmas y que la cadena llegue a una autoridad de `ROOTS.DER`; si algo falla,
+cancela y no pasa a iPXE. Un servidor tuyo con certificado propio se acepta una vez:
+```
+BN "confiar miserver.local:8443"     enseña la huella y pregunta (S/N); se guarda en /ETC/TLS.CFG
+BN "olvidar miserver.local"          lo quita
+```
+Nota de seguridad honesta: falta la lista de revocación, y el generador de la clave efímera debería ser un CSPRNG más fuerte.
+Para un SO casero está muy bien, pero no es OpenSSL.
 
 ## Red (NET) — iPXE, por ahora para HTTPS
 `NET` carga `NET.BIN` (iPXE portado: drivers e1000/e1000e/rtl81xx/pcnet/virtio y muchos mas, TCP/IP, HTTP, **HTTPS**, DHCP, DNS, NTP, ping)
@@ -491,11 +508,13 @@ el sistema a la RAM y luego escribe.
 
 1. Elige el disco destino (lo ves con `DRIVES`).
 2. Elige el sistema de archivos:
-   - **1) BFS** (Enter): el de BASIC-OS. Usa todo el disco (10 GB, 1 TB...), nombres largos con carpetas, y no se rompe si
+   - **1) BOSFS** (Enter): la mejora de BFS: fechas, atributos, sumas, y crece si agrandas la partición. Ver
+     [`docs/BOSFS.md`](docs/BOSFS.md).
+   - **2) BFS**: el de antes. Usa todo el disco (10 GB, 1 TB...), nombres largos con carpetas, y no se rompe si
      se va la luz a media escritura. Ver [BFS](#bfs-el-sistema-de-archivos-de-basic-os).
-   - **2) FAT32**: todo el disco (hasta 2 TB) con nombres largos; lo leen Linux (BASHTERM la monta en `/mnt`), Windows
+   - **3) FAT32**: todo el disco (hasta 2 TB) con nombres largos; lo leen Linux (BASHTERM la monta en `/mnt`), Windows
      y cualquier otra computadora. No tiene diario: si se va la luz a media escritura pueden quedar clusters perdidos.
-   - **3) FAT16**: el instalador viejo. Máximo ~2 GB y nombres 8.3.
+   - **4) FAT16**: el instalador viejo. Máximo ~2 GB y nombres 8.3.
 3. Escribe el nombre del disco para confirmar (`HD1`). Se copian el arranque, el kernel, /SYS y todos los archivos
    (DOOM, COSMOS, NET.BIN, Linux, HUB.CFG, tus programas de `APPS`, `VIDEOS`...), se releen y se comparan. El sector de
    arranque se escribe al final: el disco solo arranca si todo llegó bien.
@@ -509,6 +528,9 @@ en el mismo disco. **Pruébalo primero en una memoria USB, no en el SSD con tu L
 > HTTPS con Render: Render manda la raiz "GTS Root R4" con firma cruzada de GlobalSign; iPXE solo reconoce raices por huella, asi que `tools/net/build.sh` aplica `x509-cross-signed-roots.patch` (acepta un certificado cuyo nombre y llave publica coinciden con una raiz de confianza). Probado en QEMU con una cadena igual a la de Render.
 
 ## BFS: el sistema de archivos de BASIC-OS
+> Desde la 0008, los discos nuevos usan **BOSFS**, la mejora de BFS ([`docs/BOSFS.md`](docs/BOSFS.md)): ideas del sistema de
+> archivos de BeOS/Haiku (atributos) y de XFS (grupos). Los discos BFS siguen funcionando igual, y los comandos son los mismos.
+
 BFS (BASIC-OS File System, `bfs.h`/`bfs.c`) es el formato propio de BASIC-OS para discos. El mismo código va en el kernel y
 en la herramienta de Linux `tools/mkbfs`.
 
@@ -539,7 +561,7 @@ igual en BFS que en FAT. Los mismos comandos funcionan en discos FAT16/32.
 Desde Linux (`tools/mkbfs`, lo compila `make`):
 
 ```sh
-tools/mkbfs nuevo disco.img 10240 --arranque pc-basic.img   # disco de 10 GB que arranca BASIC-OS, todo BFS
+tools/mkbfs nuevo disco.img 10240 --arranque pc-basic.img   # disco de 10 GB que arranca BASIC-OS, todo BOSFS
 tools/mkbfs meter disco.img ../video-prueba /VIDEOS         # una carpeta entera (o un archivo)
 tools/mkbfs ls disco.img /VIDEOS
 tools/mkbfs sacar disco.img /JUEGOS/MI\ JUEGO.BAS .          # sacar archivos o carpetas
@@ -551,10 +573,11 @@ Lo que todavía no se puede: Linux (BASHTERM) arranca desde un disco BFS pero no
 partición FAT), y el escritorio aún no muestra nombres largos con acentos (la fuente es de 8 bits).
 
 ## Sistemas de archivos: BFS, FAT32, EXT4
-BFS es el de siempre de BASIC-OS (INSTALL y `make super` lo usan por defecto), pero por si hace falta:
+BOSFS es el de por defecto (INSTALL y `make super`), pero se pueden usar los demás:
 
 | | leer | escribir | dar formato (INSTALL / `FSOP_FORMAT`) |
 |---|---|---|---|
+| **BOSFS** (tipo 0xB0) | sí | sí, con diario (solo 64 bits) | sí (solo 64 bits) |
 | **BFS** (tipo 0xB0) | sí | sí, con diario | sí |
 | **FAT32** (tipo 0x0B/0x0C) | sí, nombres largos | sí, nombres largos | sí |
 | **FAT16** (tipo 0x04/0x06/0x0E) | sí, nombres largos | sí, nombres largos | sí (máx. 2 GB) |
@@ -678,6 +701,11 @@ Para optimizar con números y no a ojo (64 bits). Todo explicado en [docs/RENDIM
 - `CACHE [VACIAR|OFF|ON]`: la caché de disco. 32 MB de RAM para los discos fijos (HD*): lo que se lee seguido (carpetas,
   la FAT, los módulos) sale de la RAM. Escribe al disco al momento, así que nunca guarda algo distinto de él.
 - `TIMER`: milisegundos desde el arranque, para medir tus programas (`T=TIMER: ... : PRINT TIMER-T`).
+- `ATTR "F"[,"NOMBRE"[,"VALOR"]]` y `FIND "NOMBRE[=VALOR]"` (0008, discos BOSFS): lista, lee, pone o busca atributos. Ver [`docs/BOSFS.md`](docs/BOSFS.md).
+- `DISCO AHCI ESCRIBE` (0008): lee y escribe los discos SATA por AHCI. `DISCO AHCI` solo lee; `DISCO BIOS` lo apaga.
+- `CRASH 0|6|13|14` (0008, root, 64 bits): truena el sistema a propósito para ver la Purple Display. Se pierde lo que no guardaste.
+- `ZONA [-6|5.5|5:30|UTC|LOCAL]` (0008): la zona horaria, guardada en el disco. `ZONA UTC` y `ZONA LOCAL` dicen cómo está el
+  reloj de la placa: en UTC (QEMU, Linux) o en hora local (Windows). También en CONFIG → FECHA Y HORA.
 - `DISCO [AHCI|BIOS]`: por dónde se lee el disco. `DISCO AHCI` lee los discos SATA directo por la controladora, con DMA
   (sin bajar a modo real ni parar los otros núcleos); solo engancha un disco si da los mismos datos que la BIOS, y las
   escrituras siguen por la BIOS. Queda guardado (al arrancar se vuelve a enganchar); `DISCO BIOS` lo apaga. En QEMU hace
@@ -847,7 +875,7 @@ directo (sin ensamblador ni enlazador) y trae su propia biblioteca de C, así qu
 - **Dentro de BASIC-OS:** `store/BCC.BIN` (paquete de la tienda). Se corre desde PKG, pide el archivo (`HD0.1:/SRC/HOLA.C`), lo compila
   (unos 50 ms en QEMU) y guarda `HD0.1:/APPS/HOLA.BIN`; luego sale en la lista de PKG con su número. Los `#include "x.h"` se buscan en
   la misma carpeta del `.c`. Necesita ~180 MB de RAM (como PKG). Todavía no hay un editor de texto en el sistema: el `.c` se copia a la
-  partición desde Linux: `super-basicos.img` ahora es BFS (`tools/mkbfs mkdir super-basicos.img /SRC` y
+  partición desde Linux: `super-basicos.img` ahora es BOSFS (`tools/mkbfs mkdir super-basicos.img /SRC` y
   `tools/mkbfs meter super-basicos.img hola.c /SRC`; encuentra la partición solo); con `make super SUPER_FS=fat` es FAT y se
   usa mtools: la FAT empieza en el byte 6291456
   (`mmd -i super-basicos.img@@6291456 ::/SRC` la primera vez y `mcopy -i super-basicos.img@@6291456 hola.c ::/SRC/HOLA.C`); en

@@ -66,6 +66,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_~-]{1,8}\.(BIN|BAS|PKG)$", re.I)
 VIDEO_RE = re.compile(r"^[A-Za-z0-9_~-]{1,8}\.(BVC|MP4)$", re.I)
+# docs/logo-bos-32.png: /logo.png y /favicon.ico (aqui dentro para que el hub no dependa de otros archivos)
+LOGO_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABvUlEQVR4XmPMidv6n2EAAQvIbjOXL3R3wubNmxnEOSMhDgCBmzsU6e4IEIA7gN"
+    "pA3eM+3EiQ5xR4++D8B5+L4Gy4A249vURVN6gz8MLNA5mtoIEwHmyXGITPRFVbyQDwEHjw8i4Z2nGDyW2ocrNeIqexuwwKgyUEMKLg1PU2MKYX"
+    "IDkXqMq6MGQWOhF0X1FRFUE1ZCfCP3/+E8RdXa1EOYCkEAD5PinTgeHvH0TpXVlVA7YIJkcqwHCAmSb+oPvzB7cV+ORwAZJCAASQfY8O8MlR0Q"
+    "G4Q+AvHjmKHQCK45BIO3Dig4H2rjq4OAjA5EDixAKSogA9iMuKGjGipauvnli7Sc+GoCAmhIvzII4iFpBUGf35+x8F906qB+NN6w+jiOdnNxBr"
+    "P3FRAIp/dy8blEQ2ZSbEEnxyxACi0wC1sx8MEO0A5NSPDvDJEQJEOwBfHicn/xMdAqA4trKyRImChSub4fGPS45YQFQIYCvjQQ4zM7Mkq/xHBk"
+    "Q5AD0BRvhDakB08RUbW4j1OPFRALboL2FzV28h3XIQIBgCtx/vAWNaAZJKQlqAAXcAOApAHUUFXVr4jzAAOwDUSx0oAACJQNoTogwqGgAAAABJ"
+    "RU5ErkJggg==")
+LOGO_ICON = '<link rel="icon" type="image/png" href="/logo.png">'
+LOGO_IMG = '<img src="/logo.png" width="64" height="64" alt="" style="image-rendering:pixelated;vertical-align:middle"> '
+
 VIDEO_MAX = 32 * 1024 * 1024           # BASIC-OS baja el video a 0x9000000 y tiene hasta 0xB000000
 POST_MAX = 16 * 1024 * 1024            # subida maxima. Desde BASIC-OS PKG no pasa de 2 MB (bospost copia al heap de iPXE
                                        # de 4 MB); desde Linux (tools/hubsync.sh, hubadmin) se puede mas: MPLAY.PKG son 2.6 MB
@@ -750,7 +762,7 @@ class H(BaseHTTPRequestHandler):
                 len(FORUM.threads), esc(FORUM.source or "(arrancando)"),
                 "escribir sin clave" if FORO["open"] else ("escribir con clave" if FORO["key"] else "escribir apagado"),
                 (" &middot; <b>Ultimo error:</b> " + esc(FORUM.error)) if FORUM.error else ""))
-        html = ("<!doctype html><meta charset=utf-8><title>BASIC-OS Hub</title><h1>BASIC-OS Hub</h1>"
+        html = ("<!doctype html><meta charset=utf-8><title>BASIC-OS Hub</title>" + LOGO_ICON + "<h1>" + LOGO_IMG + "BASIC-OS Hub</h1>"
                 "%s<p>En BASIC-OS: <code>EXEC \"PKG.APP\"</code> (tienda) y <code>EXEC \"FORO.APP\"</code> (foro)</p>") % "".join(out)
         return self.send(200, html, "text/html; charset=utf-8", head=head)
 
@@ -758,6 +770,8 @@ class H(BaseHTTPRequestHandler):
         full = self.path.split("?", 1)[0]
         if full == "/health":
             return self.send(200, "ok\n", head=head)
+        if full in ("/logo.png", "/favicon.ico"):
+            return self.send(200, LOGO_PNG, "image/png", head=head)
         if full in ("/", "/index.html"):
             return self.status_page(head)
         if full == "/foro" or full.startswith("/foro/"):
@@ -862,9 +876,9 @@ class H(BaseHTTPRequestHandler):
                 if "MP4" in g:
                     links.append("<a href=\"/videos/get/%s\" style=\"color:#9ad284\">bajar MP4 para MPLAY</a> (%s)" % (esc(g["MP4"][0]), size(g["MP4"][1])))
                 rows.append("<li><b>%s</b>%s<br>%s</li>" % (esc(base), (" &middot; " + esc(desc)) if desc else "", " &middot; ".join(links)))
-            body = ("<!doctype html><html><head><meta charset=utf-8><title>Videos de BASIC-OS</title></head>"
+            body = ("<!doctype html><html><head><meta charset=utf-8><title>Videos de BASIC-OS</title>" + LOGO_ICON + "</head>"
                     "<body style=\"background:#352879;color:#ffffff;margin:16px\">"
-                    "<h1 style=\"color:#b8c76f\">Videos de BASIC-OS</h1>"
+                    "<h1 style=\"color:#b8c76f\">" + LOGO_IMG + "Videos de BASIC-OS</h1>"
                     "<p>Cada video viene en dos formas. <b>.BVC</b> es el de PLAY (cada cuadro se dibuja del centro hacia afuera): "
                     "en COSMOS un clic lo baja y lo reproduce a pantalla completa (<b>Espacio</b> pausa, <b>ESC</b> sale). "
                     "<b>.MP4</b> es el video original: en COSMOS un clic lo guarda en <code>HD0.1:/VIDEOS/</code> y se abre con "

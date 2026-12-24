@@ -12,7 +12,7 @@
 #   make clean
 
 # sectores reservados para el kernel. 64 bits: 760 (380 KB; max 760: en memoria va de 0x10000 a 0x6F000 y en 0x70000
-# estan las tablas de pagina), con SAVE en el LBA 776 y /SYS en el 2064. 32 bits: 306 (150 KB, el disquete de siempre).
+# estan las tablas de pagina), con SAVE en el LBA 776 y /SYS en el 2064. 32 bits: 322 (161 KB; 306 hasta la 0007) y /SYS en el 328.
 # ARCH=64 (por defecto): PC BASIC de 64 bits.  ARCH=32: variante de 32 bits (modo protegido, sin paginacion);
 # corre en cualquier CPU i686 y en emuladores x86 de 32 bits (v86, en el navegador). 'make 32' la arma en build32/
 # con el mismo codigo, sin tocar los .o de 64 bits.
@@ -32,7 +32,7 @@ HOSTCC  := $(if $(KQ),$(KQ) HOSTCC cc,cc)
 ARCH    ?= 64
 CC      := $(if $(KQ),$(KQ) CC gcc,gcc)
 ifeq ($(ARCH),32)
-KSECT   := 306
+KSECT   := 322
 MKSYSL  :=
 # Errores, no avisos. GCC 14 ascendio a error varias cosas que GCC 13 solo avisaba (pasar un int donde
 # va un puntero, llamar a una funcion sin declarar...). Si cada quien compila con un GCC distinto, al de
@@ -58,7 +58,7 @@ LIBO    := lib.o
 endif
 LDFLAGS := -m $(LDEMU) -z max-page-size=0x1000 -T linker.ld -nostdlib -z noexecstack --no-warn-rwx-segments
 
-OBJS := $(ENTRYO) kernel.o wtkcore.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
+OBJS := $(ENTRYO) kernel.o wtkcore.o vga.o kbd.o $(LIBO) ram.o task.o irq.o bmg.o bfs.o bosfs.o ext4.o sysinfo.o basic.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o \
         hda.o ac97.o audio.o atapi.o cd.o sys.o module.o elfmod.o fd.o fb.o vgpu.o binload.o user.o smp.o perf.o ahci.o
 
 # todas las versiones; la de video solo si hay un .BVC (make VIDEO=mi.bvc)
@@ -93,20 +93,21 @@ entry32.o: entry32.asm thunk32.bin
 entry.o: entry.asm thunk.bin smpt.bin
 	$(NASM) -f elf64 $< -o $@
 
-%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h version.h
+%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h bosfs.h ext4.h version.h
 	$(CC) $(CFLAGS) $(if $(filter $@,$(KOS)),$(KOSFLAGS)) -c $< -o $@
 
 # drivers y codigo que corre poco se compilan con -Os para que el kernel quepa en KSECT (los gcc nuevos, como el
 # de Arch, hacen el codigo mas grande con -O2). basic.o paso a -Os con ring 3 (ahorra ~11 KB). VGA y audio siguen en -O2.
-KOS      := ahci.o smp.o perf.o fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
+KOS      := ahci.o smp.o perf.o fb.o bmg.o basic.o user.o binload.o fd.o elfmod.o task.o kbd.o irq.o vgpu.o bfs.o bosfs.o ext4.o kernel.o sysinfo.o store.o pci.o mouse.o bios.o blk.o fs.o mmio.o usb.o hda.o ac97.o atapi.o cd.o sys.o module.o ram.o
 KOSFLAGS := -Os
 ifeq ($(ARCH),32)
-KOS      += audio.o      # el de 32 bits (v86 en la web) tiene solo 306 sectores: con WTK en el kernel no cabia
+KOS      += audio.o      # el de 32 bits (v86 en la web) tiene pocos sectores: con WTK en el kernel no cabia
 KOS      += vga.o        # con WTK 2 (slider, textview...) tampoco: en 32 bits VGA va con -Os (~6 KB menos, dibuja algo mas lento)
+KOSFLAGS := -Oz          # 0008: la 0007 cabia por 8 bytes; -Oz (gcc 12 o mas nuevo) deja sitio
 endif
 # WTK del kernel (kapi 19): sys/wtk.h compilado una vez, con -Os para que quepa en KSECT
 wtkcore.o: wtkcore.c sys/wtk.h sys/ui.h kapi.h
-	$(CC) $(CFLAGS) -Os -I. -Wno-unused-function -c $< -o $@
+	$(CC) $(CFLAGS) $(KOSFLAGS) -I. -Wno-unused-function -c $< -o $@
 
 # ---- programas de anillo 3 (user/*.c -> user/bin/NOMBRE.ELF) --------------------------------------
 # Se compilan con musl. Los .ELF van EN EL REPO, asi que quien no tenga musl-gcc arma la imagen igual con
@@ -577,9 +578,15 @@ tools/bvcplay: tools/bvcplay.c
 # ---- BFS (el sistema de archivos de BASIC-OS): herramienta de Linux, prueba y disco de arranque con BFS ----
 #   tools/mkbfs nuevo/meter/sacar/ls/mkdir/rm/mv/info/revisar (ver tools/mkbfs.c)
 #   make bfs-test       operaciones al azar + apagones simulados a media escritura, con fsck
-#   make bfs            basic-os-bfs.img: disco que arranca con todo en una particion BFS (BFS_MB, por defecto 512)
-tools/mkbfs: tools/mkbfs.c bfs.c bfs.h
-	$(HOSTCC) -O2 -Wall -I. -DBFS_HOST -o $@ tools/mkbfs.c bfs.c
+#   make bfs            basic-os-bfs.img: disco que arranca con todo en una particion BOSFS (BFS_MB, por defecto 512)
+tools/mkbfs: tools/mkbfs.c bfs.c bfs.h bosfs.c bosfs.h
+	$(HOSTCC) -O2 -Wall -I. -DBFS_HOST -o $@ tools/mkbfs.c bfs.c bosfs.c
+tools/bosfstest: tools/bosfstest.c bosfs.c bosfs.h
+	$(HOSTCC) -O2 -Wall -I. -DBFS_HOST -DBOSFS_RO -Dbosfs_mount=ro_mount -Dbosfs_lookup=ro_lookup -Dbosfs_list=ro_list \
+	    -Dbosfs_read=ro_read -Dbosfs_data_blocks=ro_data_blocks -c -o tools/bosfs_ro.o bosfs.c
+	$(HOSTCC) -O2 -Wall -I. -DBFS_HOST -o $@ tools/bosfstest.c bosfs.c tools/bosfs_ro.o
+bosfs-test: tools/bosfstest
+	for s in 1 2 3; do tools/bosfstest $$s || exit 1; done
 tools/bfstest: tools/bfstest.c bfs.c bfs.h
 	$(HOSTCC) -O2 -Wall -I. -DBFS_HOST -o $@ tools/bfstest.c bfs.c
 # prueba de la clave de sudo en Linux, con el mismo pw.h que usa el kernel
@@ -604,6 +611,8 @@ tools/bn/x509test: tools/bn/x509test.c tools/bn/x509.c tools/bn/crypto.c tools/b
 	$(HOSTCC) -O2 -I tools/bn -o $@ tools/bn/x509test.c tools/bn/x509.c tools/bn/crypto.c
 bn-x509-test: tools/bn/x509test
 	@echo "uso: tools/bn/x509test hoja.der [intermedio.der raiz.der] [host]"
+bn-cert-test: tools/bn/tlstest             # certificados buenos, vencidos, futuros y falsos (necesita openssl)
+	tools/bn/certtest.sh
 bn-tls-test: tools/bn/tlstest
 	@echo "necesita un servidor TLS 1.3 en 127.0.0.1:8443; luego: tools/bn/tlstest 127.0.0.1 8443 / raiz.der"
 # ROOTS.DER: raices de confianza para BN (certs DER concatenados), sacadas de un bundle PEM (CABUNDLE).
@@ -620,10 +629,15 @@ roots: ROOTS.DER
 # con la etiqueta que vas a publicar, se ve antes de subir nada.
 PCBVER := $(shell sed -n 's/^.define PCB_VERSION *"\(.*\)".*/\1/p' version.h) $(shell sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h)
 BFS_MB ?= 512
+# Las imagenes (make bfs, super, live y boskernel) llevan BOSFS. DISK_FS=bfs: el BFS de antes (el BASIC de 32 bits lee
+# los dos, pero solo escribe en BFS).
+DISK_FS ?= bosfs
+FSOPT := $(if $(filter bfs,$(DISK_FS)),--bfs,--bosfs)
+FSNOM := $(if $(filter bfs,$(DISK_FS)),BFS,BOSFS)
 basic-os-bfs.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN tools/mkbfs ROOTS.DER $(wildcard tools/deskart/FONDOS/*) $(WAD) $(wildcard tools/net/NET.BIN) $(APPSPRE) $(RUBYEJ) build-super/preinst.txt
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
-	tools/mkbfs nuevo $@ $(BFS_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
+	tools/mkbfs nuevo $@ $(BFS_MB) --arranque pc-basic.img --etiqueta "Boot Disk $(FSNOM)" $(FSOPT)
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ; do tools/mkbfs meter $@ $$f / > /dev/null; done
 	$(C64_METER)
 	tools/mkbfs meter $@ KSYMS.TXT / > /dev/null
@@ -642,6 +656,12 @@ basic-os-bfs.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COSMOS.BI
 	tools/mkbfs revisar $@
 	@echo "Imagen lista: $@  (QEMU: qemu-system-x86_64 -drive format=raw,file=$@ -m 512 -nic user,model=e1000)"
 bfs: basic-os-bfs.img
+# make bosfs: el mismo disco, con otro nombre: basic-os-bosfs.img (no toca basic-os-bfs.img)
+bosfs:
+	[ ! -f basic-os-bfs.img ] || mv -f basic-os-bfs.img .bfs-antes.img
+	$(MAKE) DISK_FS=bosfs basic-os-bfs.img && mv -f basic-os-bfs.img basic-os-bosfs.img
+	[ ! -f .bfs-antes.img ] || mv -f .bfs-antes.img basic-os-bfs.img
+	@echo "Imagen lista: basic-os-bosfs.img"
 
 # make videos VIDEOS=carpeta: cada video de la carpeta sale en videos/ como NOMBRE.BVC (PLAY), NOMBRE.MP4 (MPLAY) y
 # NOMBRE.TXT (titulo) para la pagina de videos del hub: se copia a la carpeta videos/ del repo. BVCOPTS = opciones de mkbvc.
@@ -655,7 +675,7 @@ $(LIVEDIR)/BASICOS.IMG: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF COS
 	@echo "   BASIC-OS $(PCBVER) live  ->  $@"
 	mkdir -p $(LIVEDIR)
 	rm -f $@
-	tools/mkbfs nuevo $@ $(LIVE_MB) --arranque pc-basic.img --etiqueta "BASIC-OS Live"
+	tools/mkbfs nuevo $@ $(LIVE_MB) --arranque pc-basic.img --etiqueta "BASIC-OS Live" $(FSOPT)
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD); do tools/mkbfs meter $@ $$f / > /dev/null; done
 	$(C64_METER)
 	tools/mkbfs meter $@ KSYMS.TXT / > /dev/null
@@ -718,17 +738,17 @@ store/COMETAS.BIN: tools/bmg/cometas.bas $(B2B)/bas2bin
 	$(B2B)/bas2bin -p $< $@
 juegos: store/COMETAS.BIN
 
-# ---- super-basicos.img: menu de arranque + PC BASIC 64 + PC BASIC 32 + una particion compartida (BFS o FAT16) ----
+# ---- super-basicos.img: menu de arranque + PC BASIC 64 + PC BASIC 32 + una particion compartida (BOSFS, BFS o FAT16) ----
 SUPERDIR := tools/super
 $(SUPERDIR)/hook.bin: $(SUPERDIR)/hook.asm
 	$(NASM) -f bin $< -o $@
 $(SUPERDIR)/super.bin: $(SUPERDIR)/super.asm $(SUPERDIR)/hook.bin
 	cd $(SUPERDIR) && nasm -f bin super.asm -o super.bin
 # la particion lleva todo: DOOM + WAD, el video si existe, NET.BIN si existe y Linux.
-# SUPER_FS=bfs (por defecto): la particion es BFS (tipo 0xB0). SUPER_FS=fat: FAT16 como antes (Linux/BASHTERM la puede
-# montar en /mnt; con BFS, BASHTERM arranca igual pero no ve esos archivos).
+# SUPER_FS=bfs (por defecto): la particion es BOSFS, o BFS con DISK_FS=bfs (tipo 0xB0). SUPER_FS=fat: FAT16 como antes (Linux/BASHTERM la puede
+# montar en /mnt; con BOSFS o BFS, BASHTERM arranca igual pero no ve esos archivos).
 SUPER_FS ?= bfs
-# MB de la particion BFS (se usan ~12): 512 sobra
+# MB de la particion (se usan ~12): 512 sobra
 SUPER_BASE ?= 512
 SUPER_MB  = $$(( $(SUPER_BASE) + $(if $(wildcard $(VIDEO)),$$(stat -c %s $(VIDEO)) / 1048576,0) ))
 ifeq ($(SUPER_FS),bfs)
@@ -736,7 +756,7 @@ build-super/completo64.img: pc-basic.img $(C64FILES) KSYMS.TXT DOOM.BIN DOOM.ELF
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	mkdir -p build-super
 	rm -f $@
-	tools/mkbfs nuevo $@ $(SUPER_MB) --arranque pc-basic.img --etiqueta "Boot Disk BFS"
+	tools/mkbfs nuevo $@ $(SUPER_MB) --arranque pc-basic.img --etiqueta "Boot Disk $(FSNOM)" $(FSOPT)
 	for f in DOOM.BIN DOOM.ELF COSMOS.BIN COSMOS.ELF BN.BIN $(WAD) tools/linux/BZIMAGE tools/linux/INITRD.GZ $(wildcard $(VIDEO)); do tools/mkbfs meter $@ $$f / > /dev/null; done
 	$(C64_METER)
 	tools/mkbfs meter $@ KSYMS.TXT / > /dev/null
@@ -772,11 +792,11 @@ super-basicos.img: build-super/completo64.img pc-basic32.img $(SUPERDIR)/super.b
 super: super-basicos.img
 
 # ---- BOS Kernel: el kernel SOLO (sin el BASIC de ring 0). Al arrancar lanza init en ring 3 (BASIC3.ELF, o lo que diga
-# /ETC/INIT), como Linux. bos-kernel.img = arranque + kernel minimo + /SYS con BN.APP + particion BFS con /BIN, /ETC y
+# /ETC/INIT), como Linux. bos-kernel.img = arranque + kernel minimo + /SYS con BN.APP + particion BOSFS con /BIN, /ETC y
 # /HOME. El BOS completo (con BASIC en el kernel, escritorio, DOOM, COSMOS...) sigue siendo super-basicos.img.
 MINIDIR  := build-mini
 MINIOBJS := entry.o $(addprefix $(MINIDIR)/,$(filter-out entry.o basic.o store.o,$(OBJS)) nobasic.o)
-$(MINIDIR)/%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h ext4.h version.h
+$(MINIDIR)/%.o: %.c kernel.h basic.h store.h fs.h kapi.h audio.h cd.h sys.h module.h bfs.h bosfs.h ext4.h version.h
 	@mkdir -p $(MINIDIR)
 	$(CC) $(CFLAGS) -Os -DBOS_MINI -I. -c $< -o $@
 $(MINIDIR)/kernel.bin: $(MINIOBJS) linker.ld
@@ -792,7 +812,7 @@ $(MINIDIR)/boot.img: boot.bin stage2.bin $(MINIDIR)/kernel.bin $(SYSDIR)/BN.APP 
 bos-kernel.img: $(MINIDIR)/boot.img BN.BIN tools/mkbfs ROOTS.DER $(wildcard user/bin/*.ELF) user/etc/PASSWD user/etc/GROUP
 	@echo "   BASIC-OS $(PCBVER)  ->  $@   (version.h; que cuadre con la etiqueta del release)"
 	rm -f $@
-	tools/mkbfs nuevo $@ 64 --arranque $(MINIDIR)/boot.img --etiqueta "BOS Kernel"
+	tools/mkbfs nuevo $@ 64 --arranque $(MINIDIR)/boot.img --etiqueta "BOS Kernel" $(FSOPT)
 	tools/mkbfs meter $@ BN.BIN / > /dev/null
 	[ ! -f ROOTS.DER ] || tools/mkbfs meter $@ ROOTS.DER / > /dev/null
 	tools/mkbfs mkdir $@ /BIN && for f in $(wildcard user/bin/*.ELF); do tools/mkbfs meter $@ $$f /BIN > /dev/null; done
@@ -827,10 +847,10 @@ test:
 
 clean:
 	rm -rf build32 build-mini bos-kernel.img pc-basic32.img build-super super-basicos.img $(SUPERDIR)/*.bin
-	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN DOOM.ELF COSMOS.ELF C64.ELF KSYMS.TXT ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
+	rm -f tools/mkbashimg tools/mkbvc tools/bvcplay tools/mkbfs tools/bfstest tools/bosfstest tools/bosfs_ro.o basic-os-bosfs.img tools/bn/crypttest tools/bn/tlstest tools/bn/x509test basic-os-bfs.img BN.BIN DOOM.ELF COSMOS.ELF C64.ELF KSYMS.TXT ROOTS.DER tools/bn/bn.o tools/bn/crypto.o tools/bn/tls.o tools/bn/x509.o tools/bn/bn.elf
 	rm -f $(CMDIR)/*.o $(CMDIR)/cosmos.elf COSMOS.BIN
 	rm -f $(B2B)/*.o $(B2B)/*.elf $(B2B)/*.bin $(B2B)/b2b_blobs.h $(B2B)/bas2bin
 	rm -f *.o *.elf *.bin pc-basic.img pc-basic-doom.img $(SYSDIR)/*.o $(SYSDIR)/*.elf $(SYSDIR)/*.SYS $(SYSDIR)/*.APP apps/*.o apps/*.elf
 	$(MAKE) -C test clean
 
-.PHONY: all 64 32 doom video videos bfs bfs-test bn-crypto-test bn-tls-test bn-x509-test roots super bas2bin juegos run run32 test clean store net
+.PHONY: all 64 32 doom video videos bfs bfs-test bosfs bosfs-test bn-crypto-test bn-tls-test bn-x509-test roots super bas2bin juegos run run32 test clean store net

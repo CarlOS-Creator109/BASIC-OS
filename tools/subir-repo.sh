@@ -21,7 +21,7 @@ subir() {                      # sin fuerza: si en GitHub hay algo que aqui no, 
     git push && return 0
     echo "NO SE SUBIO. El commit esta guardado en $(pwd)."
     echo "  Permission denied (publickey): gh auth login"
-    echo "  rejected / non-fast-forward:   git pull --rebase"
+    echo "  rejected / non-fast-forward:   git pull --no-rebase -X ours --no-edit origin main"
     echo "Despues vuelve a correr este script: sube lo pendiente."
     exit 1
 }

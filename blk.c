@@ -222,13 +222,24 @@ static int bios_xfer(struct blk *b, u64 lba, int n, void *buf, int wr)
 
 /* lectura de un disco de la BIOS: nativa (AHCI) si esta enganchada; si falla, ese disco vuelve a la BIOS */
 int blk_read_bios(struct blk *b, u64 lba, int n, void *buf) { return bios_xfer(b, lba, n, buf, 0); }
+int blk_write_bios(struct blk *b, u64 lba, int n, const void *buf) { return bios_xfer(b, lba, n, (void *)buf, 1); }
 static int dev_leer(struct blk *b, u64 lba, int n, void *buf)
 {
     if (b->nat) {
         if (!b->nat(b, lba, n, buf)) return 0;
-        b->nat = 0;                             /* fallo: de aqui en adelante, la BIOS (que siempre ha funcionado) */
+        b->nat = 0; b->natw = 0;                /* fallo: de aqui en adelante, la BIOS (que siempre ha funcionado) */
     }
     return bios_xfer(b, lba, n, buf, 0);
+}
+
+static int dev_escribir(struct blk *b, u64 lba, int n, const void *buf)
+{
+    if (b->natw) {
+        if (!b->natw(b, lba, n, buf)) return 0;
+        b->nat = 0; b->natw = 0;                /* no se repite por la BIOS: no se sabe cuanto llego al disco */
+        return 1;
+    }
+    return bios_xfer(b, lba, n, (void *)buf, 1);
 }
 
 /* ---- cache de bloques (64 bits) ----
@@ -451,13 +462,13 @@ int blk_write(struct blk *b, u64 lba, int n, const void *buf)
         return 1;
 #ifdef __x86_64__
     if (cl_estado > 0 && b >= devs && b < devs + ndev) {
-        int r = bios_xfer(b, lba, n, (void *)buf, 1);
+        int r = dev_escribir(b, lba, n, buf);
         if (!r) cl_escrito(b, lba, n, (const u8 *)buf);
         else memset(cl_meta, 0, sizeof(struct cl_meta) * CL_N);   /* fallo: no se sabe que quedo en el disco */
         return r;
     }
 #endif
-    return bios_xfer(b, lba, n, (void *)buf, 1);
+    return dev_escribir(b, lba, n, buf);
 }
 
 /* kapi: op 0 leer, 1 escribir, 2 sectores (tope 2^31-1), 3 banderas (1 = BOOT, 2 = se puede escribir) */

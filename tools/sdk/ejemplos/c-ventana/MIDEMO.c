@@ -1,4 +1,4 @@
-/* MIDEMO.c - un programa con ventana para BASIC-OS 0007, hecho con WTK (el kit de ventanas del sistema).
+/* MIDEMO.c - un programa con ventana para BASIC-OS 0008, hecho con WTK (el kit de ventanas del sistema).
  *
  *   Compilar:   ../../tools/bos-gcc MIDEMO.c -o MIDEMO.BIN       (o "make" en la raiz del kit)
  *   Meterlo:    ../../tools/mkbfs meter super-basicos.img MIDEMO.BIN /APPS
@@ -159,7 +159,7 @@ static void cerrar(int id) { (void)id; wt_close(); }
 static const char *const m_prog[] = { "ACERCA DE", "REINICIAR BOLITAS", "CERRAR" };
 static void menu_prog(int i)
 {
-    if (i == 0) wt_msg("MIDEMO: demostracion de BASIC-OS 0007 hecha con el kit de desarrollo (WTK + kapi).");
+    if (i == 0) wt_msg("MIDEMO: demostracion de BASIC-OS 0008 hecha con el kit de desarrollo (WTK + kapi).");
     else if (i == 1) reiniciar(0);
     else wt_close();
 }

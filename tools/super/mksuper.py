@@ -85,7 +85,9 @@ def main():
         z = bytearray(d32)
         z[446:510] = mbr64[446:510]
         o.seek(B32 * SEC); o.write(z)
-    kind = {0xB0: "BFS", 0x0B: "FAT32", 0x0C: "FAT32"}.get(ptype, "FAT16")
+    with open(full64, "rb") as f:
+        f.seek(ZONE * SEC); mag = f.read(8)
+    kind = {0xB0: "BOSFS" if mag == b"BOSFS-02" else "BFS", 0x0B: "FAT32", 0x0C: "FAT32"}.get(ptype, "FAT16")
     print("super: %s  (%d MB; 64 bits en LBA %d, 32 bits en LBA %d, %s %d MB en LBA %d)"
           % (out, total * SEC >> 20, B64, B32, kind, psize * SEC >> 20, PART))
 

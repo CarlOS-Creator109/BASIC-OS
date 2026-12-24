@@ -7,6 +7,7 @@
 #include "basic.h"
 #include "store.h"
 #include "fs.h"
+#include "kapi.h"
 
 #define MAX_LINES 304
 #define LINE_LEN  128
@@ -1586,11 +1587,15 @@ static void fs_fail(int r)
     else if (r == FS_E2BIG)   fail("FILE TOO LARGE  ERROR");
     else if (r == FS_EIO)     fail("DISK READ  ERROR");
     else if (r == FS_EISDIR)  fail("FILE IS A DIRECTORY  ERROR");
-    else if (r == FS_EROFS)   fail("READ ONLY DISK (SOLO BFS SE ESCRIBE)  ERROR");
+    else if (r == FS_EROFS)   fail("READ ONLY DISK  ERROR");
     else if (r == FS_ENOSPC)  fail("DISK FULL  ERROR");
     else if (r == FS_EEXIST)  fail("FILE EXISTS  ERROR");
     else if (r == FS_ENOTEMPTY) fail("DIRECTORY NOT EMPTY  ERROR");
     else if (r == FS_ENAME)   fail("BAD FILE NAME  ERROR");
+#ifdef __x86_64__
+    else if (r == FS_ENOATTR) fail("ATTRIBUTE NOT FOUND  ERROR");
+    else if (r == FS_ENOSUP)  fail("NO ATTRIBUTES ON THIS DISK (SOLO BOSFS)  ERROR");
+#endif
     else                      fail("DEVICE NOT PRESENT  ERROR");
 }
 
@@ -1803,6 +1808,9 @@ static void st_dir(int ls)
                 puts_(" (");
                 puts_(fs_kind());
                 puts_(")\n");
+#ifdef __x86_64__
+                if (fs_aviso()[0]) { puts_(fs_aviso()); plat_putc('\n'); }
+#endif
             }
         }
         return;
@@ -1880,6 +1888,43 @@ static void st_mv_cp(int copy)
         fs_fail(r);
 }
 
+#ifdef __x86_64__
+/* ATTR "ARCHIVO"  /  ATTR "ARCHIVO","NOMBRE"  /  ATTR "ARCHIVO","NOMBRE","VALOR" ("" lo quita)    FIND "NOMBRE[=VALOR]" */
+static void ver_buf(int r, int nl)
+{
+    int i;
+    if (r < 0) { fs_fail(r); return; }
+    for (i = 0; i < r && i < STORE_SLOT_BYTES && !plat_break(); i++) plat_putc(blob[i]);
+    if (nl) plat_putc('\n');
+    if (r > STORE_SLOT_BYTES) puts_("...\n");
+}
+static int coma(void) { skip_ws(); if (*tp != ',') return 0; tp++; return 1; }
+static void st_attr(int find)
+{
+    char f[STR_MAX + 1], nom[STR_MAX + 1];
+    int i, r;
+    if (!get_spec()) return;
+    if (find) {
+        scopy_(nom, spec);
+        spec[0] = 0;
+        rel_spec(spec);
+        r = fs_attr(FSOP_FIND, spec, nom, blob, STORE_SLOT_BYTES);
+        ver_buf(r, 0);
+        if (!r) puts_("NINGUNO\n");
+        return;
+    }
+    rel_spec(spec);
+    scopy_(f, spec);
+    if (!coma()) { ver_buf(fs_attr(FSOP_ATTR_LIST, f, 0, blob, STORE_SLOT_BYTES), 0); return; }
+    if (!get_spec()) return;
+    scopy_(nom, spec);
+    if (!coma()) { ver_buf(fs_attr(FSOP_ATTR_GET, f, nom, blob, STORE_SLOT_BYTES), 1); return; }
+    if (!get_spec()) return;
+    for (i = 0; spec[i]; i++) ;
+    if ((r = fs_attr(FSOP_ATTR_SET, f, nom, spec, i))) fs_fail(r);
+}
+#endif
+
 static void st_list(void)
 {
     int i;
@@ -1938,7 +1983,10 @@ static void st_help(void)
     puts_("SPRITE OFF [N]  SPRITE COPY A,B  FRAME [FPS]  HIT(A,B)  KEYDOWN(K)\n");
     puts_("SAVE \"N\"  LOAD \"N\"  DIR  SCRATCH \"N\"\n");
     puts_("DRIVES  DIR \"HD0:\"  TYPE \"HD0:F.TXT\"  LOAD \"HD0:F.BAS\"\n");
-    puts_("BFS: SAVE \"HD0.1:/X.BAS\"  MKDIR  CP \"A\",\"B\"  MV  SCRATCH \"HD0.1:/X\"\n");
+    puts_("DISCO: SAVE \"HD0.1:/X.BAS\"  MKDIR  CP \"A\",\"B\"  MV  SCRATCH \"HD0.1:/X\"\n");
+#ifdef __x86_64__
+    puts_("BOSFS: ATTR \"F\"[,\"NOMBRE\"[,\"VALOR\"]]  FIND \"NOMBRE=VALOR\"\n");
+#endif
     puts_("SOUND SINE|SQUARE|TRIANGLE|SAW,HZ,MS\n");
     puts_("SOUND KICK|SNARE,HZ,MS  HIHAT,MS  OFF\n");
     puts_("SOUND DRUMKIT,HZ,KIT(0-3),MS  SNDWAIT\n");
@@ -2321,11 +2369,32 @@ static void exec_statement(void)
         plat_cache(op, ln);
         puts_(ln);
         plat_putc('\n');
-    } else if (kw("DISCO")) {              /* DISCO, DISCO AHCI, DISCO BIOS */
-        char ln[256];
+    } else if (kw("ATTR")) {               /* 0008: atributos de un archivo (BOSFS) */
+        st_attr(0);
+    } else if (kw("FIND")) {
+        st_attr(1);
+    } else if (kw("CRASH")) {              /* 0008: prueba la pantalla de error */
+        int n = -1;
+        skip_ws();
+        if (*tp >= '0' && *tp <= '9') for (n = 0; *tp >= '0' && *tp <= '9' && n < 100; tp++) n = n * 10 + *tp - '0';
+        if (prompt_sig != '#') puts_("?SOLO ROOT\n");
+        else if (plat_crash(n) < 0)
+            puts_("CRASH N TRUENA EL SISTEMA A PROPOSITO (SE PIERDE LO QUE NO GUARDASTE)\nN: 0 DIVISION, 6 INSTRUCCION, 13 PROTECCION, 14 MEMORIA\n");
+    } else if (kw("ZONA")) {               /* 0008: zona horaria */
+        char a[16];
+        int n = 0;
+        skip_ws();
+        while (*tp && n < 15)                   /* hasta el final: "ZONA 5:30" lleva dos puntos */
+            a[n++] = *tp++;
+        while (n && a[n - 1] == ' ') n--;
+        a[n] = 0;
+        if (plat_zona(a) < 0)
+            fail("USE ZONA -6, ZONA 5.5, ZONA UTC O ZONA LOCAL");
+    } else if (kw("DISCO")) {              /* DISCO, DISCO AHCI [ESCRIBE], DISCO BIOS */
+        char ln[400];
         int op = 0;
         skip_ws();
-        if (kw("AHCI")) op = 1;
+        if (kw("AHCI")) { skip_ws(); op = kw("ESCRIBE") ? 3 : 1; }
         else if (kw("BIOS")) op = 2;
         plat_disco(op, ln);
         puts_(ln);

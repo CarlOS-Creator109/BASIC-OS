@@ -24,10 +24,10 @@
 #define TBAR   28                       /* barra de tareas */
 #define ICON_W 96
 #define ICON_H 84
-#define NBG    14
-enum { BG_CUBO = 6, BG_B3D, BG_MAR, BG_COMP, BG_IMG, BG_GAL, BG_AUR, BG_TUN };   /* 0007: los nuevos van despues de
+#define NBG    15
+enum { BG_CUBO = 6, BG_B3D, BG_MAR, BG_COMP, BG_IMG, BG_GAL, BG_AUR, BG_TUN, BG_W98 };   /* 0007: los nuevos van despues de
                                                                                * IMAGEN, para no cambiar el FONDO= guardado */
-#define BG_ESFX(m) (((m) >= BG_B3D && (m) <= BG_COMP) || (m) >= BG_GAL)   /* los de gui_fx.h / FONDOFX.ELF */
+#define BG_ESFX(m) (((m) >= BG_B3D && (m) <= BG_COMP) || ((m) >= BG_GAL && (m) <= BG_TUN))   /* los de gui_fx.h / FONDOFX.ELF */
 #define BG_FXM(m)  ((m) >= BG_GAL ? (m) - BG_GAL + 3 : (m) - BG_B3D)
 
 /* ---- estado ---- */
@@ -69,7 +69,9 @@ enum { P_NONE, P_CLIENT, P_TITLE, P_CLOSE, P_MAX, P_RR, P_RB, P_RC };
 
 static int fx_drawn;                    /* el fondo de gui_fx ya se pinto entero una vez */
 static int bgmode = BG_B3D;             /* 0 = liso, 1 = azul... 6 = cubo, 7 = B 3D... 10 = imagen (siempre opacos) */
-static unsigned bg_t, bg_last;
+static unsigned bg_t, bg_last, borde_t;
+static int es98, fondo_antes = -1;       /* 0008: tema 98BOS2 puesto, y el fondo que habia antes de el (-1 = no esta puesto) */
+static int borde_fondo = 1;               /* 0008: el anillo de la pantalla lo pone el fondo (0 = siempre el del tema) */
 static unsigned bg_cost;                  /* ms que costo (suavizado) el ultimo cuadro animado completo: fija el ritmo del fondo */
 static int bg_ticked;
 static int hover_icon = -1;
@@ -86,7 +88,8 @@ static int cb_win = -1, nested;
 static int last_sec = -1;
 
 static const char *const bgname[NBG] = { "LISO", "AZUL", "PLASMA", "ESTRELLAS", "BARRAS", "FUEGO", "CUBO",
-                                         "B 3D", "MAR", "COMPUTADORA", "IMAGEN", "GALAXIA", "AURORA", "TUNEL" };
+                                         "B 3D", "MAR", "COMPUTADORA", "IMAGEN", "GALAXIA", "AURORA", "TUNEL",
+                                         "W98" };
 
 struct item { const char *label, *icon, *app; char key; };
 static const struct item items[] = {
@@ -359,6 +362,9 @@ static void bg_draw(void)
     case BG_GAL: case BG_AUR: case BG_TUN:              /* 0007 */
         fx_draw(BG_FXM(bgmode));
         break;
+    case BG_W98:                                        /* 0008: liso, verde azulado */
+        d_rect(cl_x0, cl_y0, cl_x1 - cl_x0, cl_y1 - cl_y0, pal_ok ? SP_BEIGE1 : C_CYAN);
+        break;
     case 4:
         for (y = cl_y0; y < cl_y1; y++) {
             int p = (y + (isin(y * 2 + t * 3) >> 2) + isin(t) / 2) & 63;
@@ -575,6 +581,8 @@ static void cfg_save(void)
 #define PUTN(v) do { char t_[12]; int k_ = 0, v_ = (v); if (v_ < 0) { buf[n++] = '-'; v_ = -v_; } \
                      do { t_[k_++] = (char)('0' + v_ % 10); v_ /= 10; } while (v_); while (k_) buf[n++] = t_[--k_]; } while (0)
     PUT("FONDO="); PUTN(bgmode); PUT("\n");
+    if (!borde_fondo) PUT("BORDE=0\n");
+    if (fondo_antes >= 0) { PUT("ANTES98="); PUTN(fondo_antes); PUT("\n"); }
     if (wall_spec[0]) { PUT("IMAGEN="); PUT(wall_spec); PUT("\n"); }
     for (i = 0; i < npin; i++) { PUT("ANCLA="); PUT(pinlab[i]); PUT("\n"); }
     for (i = 0; i < nipos && n < (int)sizeof buf - 40; i++) {
@@ -619,6 +627,11 @@ static void cfg_load(void)
         if (l[0] == 'F' && l[1] == 'O' && l[2] == 'N' && l[3] == 'D' && l[4] == 'O' && l[5] == '=') {
             p = l + 6; k = pnum(&p);
             if (k >= 0 && k < NBG) bgmode = k;
+        } else if (l[0] == 'B' && l[1] == 'O' && l[2] == 'R' && l[3] == 'D' && l[4] == 'E' && l[5] == '=') {
+            borde_fondo = l[6] != '0';
+        } else if (l[0] == 'A' && l[1] == 'N' && l[2] == 'T' && l[5] == '9' && l[6] == '8' && l[7] == '=') {
+            p = l + 8; k = pnum(&p);
+            if (k >= 0 && k < NBG) fondo_antes = k;
         } else if (l[0] == 'I' && l[1] == 'M' && l[2] == 'A' && l[3] == 'G' && l[4] == 'E' && l[5] == 'N' && l[6] == '=') {
             scopy(wall_spec, l + 7, (int)sizeof wall_spec);
         } else if (l[0] == 'A' && l[1] == 'N' && l[2] == 'C' && l[3] == 'L' && l[4] == 'A' && l[5] == '=' && npin < MAXPIN) {
@@ -864,7 +877,7 @@ static void icons_draw(void)
         icon_pos(i, &x, &y);
         if (x >= cl_x1 || x + ICON_W <= cl_x0 || y >= cl_y1 || y + ICON_H <= cl_y0)
             continue;
-        if (hot) {                                   /* solo el que esta bajo el raton lleva caja: los demas flotan */
+        if (hot && !es98) {                          /* solo el que esta bajo el raton lleva caja: los demas flotan */
             d_rect(x, y, ICON_W, ICON_H, C_T_ACENTO_OS);
             d_rect(x, y, ICON_W, 1, C_T_RESALTE);
             d_rect(x, y, 1, ICON_H, C_T_RESALTE);
@@ -876,15 +889,17 @@ static void icons_draw(void)
             int n = ren_n + 1, tx = x + ICON_W / 2 - n * 4, ty = y + 6 + 48 + 6;
             d_rect(tx - 3, ty - 2, n * 8 + 6, 20, C_BLACK);
             d_rect(tx - 2, ty - 1, n * 8 + 4, 18, C_WHITE);
-            if (ren_sel) d_rect(tx, ty, ren_n * 8, 16, C_BLUE);
+            if (ren_sel) d_rect(tx, ty, ren_n * 8, 16, C_T_ACENTO_OS);
             d_text(tx, ty, ren_buf, ren_sel ? C_WHITE : C_BLACK, -1);
             d_rect(tx + ren_n * 8, ty + 13, 8, 2, C_BLACK);
             continue;
         }
         {   /* etiqueta con sombra para que se lea sobre cualquier fondo */
             int tx = x + ICON_W / 2 - len * 4, ty = y + 6 + 48 + 6;
-            if (!hot)
-                d_rect(tx - 3, ty - 1, len * 8 + 6, 18, C_T_ACENTO_OS);
+            /* 98BOS2: el nombre va sobre el color del escritorio (con W98 no se nota la caja) y se pone azul con el raton */
+            if (!hot || es98)
+                d_rect(tx - 3, ty - 1, len * 8 + 6, 18, !es98 || hot || !pal_ok ? C_T_ACENTO_OS :
+                       bgmode == BG_W98 ? SP_BEIGE1 : CUBE0 + 2 * 5 + 2);
             d_text(tx, ty, label_of(i), C_WHITE, -1);
         }
     }
@@ -901,9 +916,16 @@ static int rtc_read(int reg)
 static void clock_text(char *t)
 {
     int b = rtc_read(0x0B), h = rtc_read(4), m = rtc_read(2);
+    int pm = !(b & 2) && (h & 0x80);
+    h &= 0x7F;
     if (!(b & 4)) {
         h = (h & 15) + (h >> 4) * 10;
         m = (m & 15) + (m >> 4) * 10;
+    }
+    if (!(b & 2)) h = h % 12 + (pm ? 12 : 0);           /* reloj de 12 horas */
+    if (K->ver >= 25 && !K->net_state(9, 0)) {          /* 0008: el reloj esta en UTC: sumarle la zona (ZONA, CONFIG) */
+        m = (h * 60 + m + K->net_state(7, 0) + 1440) % 1440;
+        h = m / 60; m %= 60;
     }
     t[0] = (char)('0' + h / 10 % 10);
     t[1] = (char)('0' + h % 10);
@@ -1225,12 +1247,105 @@ static void menu_escritorio(int px, int py)
     menu_place(m, px, py, 0);
 }
 
+/* el color de W98 (#008080) no esta en la paleta: se le presta el indice SP_BEIGE1, que solo usa la computadora del
+ * fondo COMPUTADORA, y al cambiar de fondo se le devuelve el suyo */
+static void w98_pal(int on)
+{
+    static const unsigned teal = 0x008080;
+    unsigned beige = (unsigned)(sp_rgb[SP_BEIGE1 - 247][0] << 16 | sp_rgb[SP_BEIGE1 - 247][1] << 8 | sp_rgb[SP_BEIGE1 - 247][2]);
+    if (pal_ok) K->pal_set(SP_BEIGE1, 1, on ? &teal : &beige);
+}
+
+/* 0008: el anillo de la pantalla acompana al fondo (K->net_state op 12). Con BORDE=0 en DESK.CFG se queda el del tema. */
+#define BORDE_TEMA 0xFFFFFFFFu
+static unsigned mezcla(unsigned a, unsigned b, int k)          /* de a (k = 0) a b (k = 64) */
+{
+    int s, r = 0;
+    for (s = 16; s >= 0; s -= 8) {
+        int x = (int)(a >> s & 255), y = (int)(b >> s & 255);
+        r |= (x + (y - x) * k / 64) << s;
+    }
+    return (unsigned)r;
+}
+static unsigned borde_imagen(void)                             /* el promedio de la orilla de la imagen */
+{
+    const u8 *p = wall_n ? wall_fr[wall_cur] : 0;
+    unsigned r = 0, g = 0, b = 0, n = 0;
+    int i, m = 2 * (SW + SH);
+    if (!p) return BORDE_TEMA;
+    for (i = 0; i < m; i += 3) {
+        int x = i < SW ? i : i < 2 * SW ? i - SW : i < 2 * SW + SH ? 0 : SW - 1;
+        int y = i < SW ? 0 : i < 2 * SW ? SH - TBAR - 1 : i < 2 * SW + SH ? i - 2 * SW : i - 2 * SW - SH;
+        int c = p[y * SW + x];
+        if (c >= CUBE0 && c < CUBE0 + 180) {
+            c -= CUBE0;
+            r += (unsigned)(c / 30 * 51); g += (unsigned)(c / 5 % 6 * 51); b += (unsigned)(c % 5 * 255 / 4);
+        } else if (c >= 247 && c < 255) { r += sp_rgb[c - 247][0]; g += sp_rgb[c - 247][1]; b += sp_rgb[c - 247][2]; }
+        else continue;
+        n++;
+    }
+    return n ? r / n << 16 | g / n << 8 | b / n : BORDE_TEMA;
+}
+static void borde_pon(unsigned now)
+{
+    static const unsigned char arco[6][3] = { {150,40,120}, {60,50,170}, {30,120,170}, {40,140,80}, {170,130,40}, {170,60,40} };
+    unsigned c = BORDE_TEMA, a, b;
+    int k = (int)(now / 40 & 127);
+    if (k > 64) k = 128 - k;                                   /* va y viene, unos 5 s */
+    if (borde_fondo && !es98)                                  /* en 98BOS2 el anillo es siempre el del tema */
+        switch (bgmode) {
+        case 1: c = 0x352879; break;                           /* AZUL: el mismo del fondo, sin orilla a la vista */
+        case 2:                                                /* PLASMA: da la vuelta al arco iris */
+            a = now / 3000 % 6; b = (a + 1) % 6;
+            c = mezcla((unsigned)(arco[a][0] << 16 | arco[a][1] << 8 | arco[a][2]),
+                       (unsigned)(arco[b][0] << 16 | arco[b][1] << 8 | arco[b][2]), (int)(now % 3000 * 64 / 3000));
+            break;
+        case 3: c = 0x000000; break;                           /* ESTRELLAS: el espacio sigue */
+        case 5: c = mezcla(0x7A2408, 0xC85A10, (int)(rnd() & 63)); break;      /* FUEGO: parpadea */
+        case BG_MAR: c = 0xB0583A; break;                      /* el atardecer */
+        case BG_COMP: c = 0x3A0E5C; break;
+        case BG_IMG: c = borde_imagen(); break;
+        case BG_GAL: c = mezcla(0x0C0820, 0x2A1450, k); break;
+        case BG_AUR: c = mezcla(0x0C3A3A, 0x1E7A4A, k); break;
+        case BG_TUN: c = mezcla(0x10204A, 0x3A1E7A, k); break;
+        case BG_W98: c = 0x008080; break;
+        }                                                      /* LISO, BARRAS, CUBO y B 3D: el del tema */
+    if (K->ver >= 20 && K->net_state) K->net_state(12, c);
+}
+
 static void bg_set(int mode)
 {
+    if (mode == BG_W98 || bgmode == BG_W98) w98_pal(mode == BG_W98);
     bgmode = mode;
     fx_drawn = 0;
     cb_ready = 0;
     desk_dirty(0, 0, SW, SH);
+    borde_pon(K->ms());
+}
+
+/* 0008: el tema 98BOS2 cambia tambien el fondo (W98), el anillo y los nombres de los iconos. El tema lo pueden cambiar CONFIG
+ * o TEMA de BASIC, tambien con el escritorio cerrado: se mira por su nombre. Al quitarlo regresa el fondo que habia, salvo
+ * que ya se haya puesto otro a mano. */
+static void tema_mira(void)
+{
+    char nom[16];
+    int si;
+    if (K->ver < 23 || !K->tema) return;
+    nom[0] = 0;
+    K->tema(-1, nom, (int)sizeof nom);
+    si = seq(nom, "98BOS2");
+    if (si == es98 && si == (fondo_antes >= 0)) return;
+    es98 = si;
+    if (si && fondo_antes < 0) {
+        fondo_antes = bgmode;
+        bg_set(BG_W98);
+        cfg_save();
+    } else if (!si && fondo_antes >= 0) {
+        int f = fondo_antes;
+        fondo_antes = -1;
+        bg_set(bgmode != BG_W98 ? bgmode : f == BG_IMG && !wall_n ? BG_B3D : f);
+        cfg_save();
+    } else bg_set(bgmode);                      /* ya estaba puesto al abrir el escritorio */
 }
 
 static void menu_do(struct menu *m, int i)
@@ -1330,7 +1445,7 @@ static void taskbar_draw(void)
     /* inicio */
     d_bevel(4, y + 3, TB_START_W, TBAR - 5, menus[0].open && menus[0].strip ? C_T_SOMBRA : C_T_CARA,
             menus[0].open && menus[0].strip);
-    d_rect(8, y + 5, 20, 20, SP_DARK);
+    d_rect(8, y + 5, 20, 20, SP_EDGE);                  /* el borde de la pantalla, como en el logo */
     d_art(art_bstart, ART_BSTART_W, ART_BSTART_H, 9, y + 6);
     d_text(34, y + 6, "INICIO", C_T_TEXTO, -1);
     /* anclados */
@@ -1356,7 +1471,7 @@ static void taskbar_draw(void)
         if (x + TB_BTN_W > tb_tray_x() - 4)
             break;
         d_bevel(x, y + 3, TB_BTN_W, TBAR - 5, zord[i] == focus_w ? C_T_SOMBRA : C_T_CARA, zord[i] == focus_w);
-        d_text(x + 6, y + 6, lab, C_T_TEXTO, -1);
+        d_text(x + 6, y + 6, lab, zord[i] == focus_w ? C_T_RESALTE2 : C_T_TEXTO, -1);
         x += TB_BTN_W + 4;
     }
     if (toast[0]) {
@@ -1416,7 +1531,7 @@ static void win_draw(struct win *w, int foc)
         for (k = 0; k < maxc && k < 31 && w->title[k]; k++)
             t[k] = w->title[k];
         t[k] = 0;
-        d_text(x + BD + 6, y + BD + 2, t, foc ? C_T_TIT_TXT : C_T_TEXTO_DIS, -1);
+        d_text(x + BD + 6, y + BD + 2, t, foc ? C_T_TIT_TXT : C_T_RESALTE, -1);   /* 0008: antes C_T_TEXTO_DIS, gris sobre gris */
     }
     d_bevel(x + ww - BD - 18, y + BD + 2, 16, 16, C_LRED, 0);
     d_text(x + ww - BD - 18 + 4, y + BD + 2, "X", C_WHITE, -1);
@@ -1749,6 +1864,12 @@ static void launch(const char *name)
             int n = 0;
             while (a && *a >= '0' && *a <= '9') n = n * 10 + *a++ - '0';
             if (n >= 0 && n < NBG && (n != BG_IMG || wall_n)) { bg_set(n); cfg_save(); }
+        }
+        if (name[1] == 'B' && K->ver >= 22 && K->app_arg) {      /* "!BORDE 0": el anillo del tema; 1: el del fondo */
+            const char *a = K->app_arg(0);
+            borde_fondo = !(a && *a == '0');
+            borde_pon(K->ms());
+            cfg_save();
         }
         return;
     }
@@ -2638,12 +2759,16 @@ static void service(void)
                     desk_dirty(r[0], r[1], r[2], r[3]);
                 else
                     fx_compose_rect(r[k * 4], r[k * 4 + 1], r[k * 4 + 2], r[k * 4 + 3]);
-    } else if (bgmode >= 2 && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {   /* ~25 cuadros/s si hay tiempo */
+    } else if (bgmode >= 2 && bgmode != BG_W98 && now - bg_last >= (38u + 3u * bg_cost) * (was ? 2u : 1u)) {   /* ~25 cuadros/s si hay tiempo */
         bg_last = now;
         bg_ticked = 1;
         bg_t += 3;
         bg_step();
         desk_dirty(0, 0, SW, SH);
+    }
+    if (borde_fondo && !es98 && now - borde_t > 200u && (bgmode == 2 || bgmode == 5 || (bgmode >= BG_GAL && bgmode <= BG_TUN))) {
+        borde_t = now;                           /* fondos con el anillo en movimiento: 5 veces por segundo */
+        borde_pon(now);
     }
     if (sub_close_t && now - sub_close_t > 400u) {
         sub_close_t = 0;
@@ -2813,6 +2938,8 @@ int mod_main(const struct kapi *api)
     wall_luts();
     fx_setup();
     cfg_load();
+    if (bgmode == BG_W98) w98_pal(1);
+    borde_pon(K->ms());
     bg_init();
     K->mouse(&mx, &my, &mb);
     pmb = mb;
@@ -2827,8 +2954,10 @@ int mod_main(const struct kapi *api)
             win_new(0, a, a->title ? a->title : "PROGRAMA");
     }
 
+    tema_mira();
     while (!quit) {
-        static unsigned last_desk;
+        static unsigned last_desk, last_tema;
+        if (K->ms() - last_tema > 150u) { last_tema = K->ms(); tema_mira(); }
         k = K->poll();
         service();
         if (K->ms() - last_desk > 2000u && !K->basic_busy()) {   /* alguien creo o borro algo en ~/DESKTOP */

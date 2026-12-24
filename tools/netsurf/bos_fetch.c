@@ -202,7 +202,8 @@ static void bos_do(struct bos_ctx *c)
         dhcp_ip = 0; gw_mac_ok = 0;                    /* que la siguiente vuelva a hacer DHCP y ARP */
         free(buf);
         send_error(c, r.err == BNRAW_NONIC ? "BN: no hay tarjeta de red e1000" :
-                      r.err == BNRAW_NODHCP ? "BN: sin DHCP (cable o red?)" : "BN: no se pudo bajar la pagina");
+                      r.err == BNRAW_NODHCP ? "BN: sin DHCP (cable o red?)" :
+                      r.err == BNRAW_CERT ? "El certificado del servidor no es de fiar" : "BN: no se pudo bajar la pagina");
         return;
     }
     buf[r.len] = 0;

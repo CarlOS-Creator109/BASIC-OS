@@ -1,4 +1,4 @@
-# Kit de desarrollo de BASIC-OS 0007
+# Kit de desarrollo de BASIC-OS 0008
 
 Todo lo que hace falta para hacer un programa para BASIC-OS **sin tener el árbol entero del sistema**: las cabeceras de
 la API del kernel (`kapi.h`), el kit de ventanas (`sys/wtk.h`), una libc pequeña, `bos-gcc` (compila con el `gcc` de tu
@@ -8,7 +8,7 @@ Linux), `mkbfs` (mete archivos en la imagen del disco) y ejemplos que ya funcion
 
 - Linux de 64 bits con `gcc`, `binutils` (`ld`, `objcopy`, `nm`, `objdump`), `bash` y `make`.
 - `qemu-system-x86_64` para probar.
-- Una imagen del sistema: `super-basicos.img` de la release 0007 (te la pasa Carlos o se baja de la release).
+- Una imagen del sistema: `super-basicos.img` de la release 0008 (te la pasa Carlos o se baja de la release).
 - Opcional: `musl-gcc` para programas de anillo 3 (Arch: `sudo pacman -S musl`; Debian/Ubuntu: `sudo apt install musl-tools`).
 
 ## En 3 pasos
@@ -111,16 +111,16 @@ LEEME.md         esto
 Makefile         make / make meter / make probar / make herramientas
 probar.sh        QEMU con KVM, 2 núcleos, 4 GB, red, sonido y virtio
 kapi.h           la API del kernel (struct kapi): lo que un programa le puede pedir al sistema
-mod_head.h       la cabecera PCBM de los .BIN          version.h   PCB_VERSION ("0007")
+mod_head.h       la cabecera PCBM de los .BIN          version.h   PCB_VERSION ("0008")
 sys/wtk.h        WTK, el kit de ventanas                sys/ui.h    dibujo (s_rect, s_text...) y colores
 sys/binicon.h    icono de escritorio dentro del .BIN    sys/binmeta.h  ficha para PKG
 lib.o, mod.ld    lo que se enlaza en cada .BIN          libc/       libc (libc.o, libm.o, include/)
 tools/bos-gcc    el compilador (gcc + enlazado doble + tabla de reubicación)
-tools/mkbfs      meter / sacar / ls / mkdir / rm en el disco BFS de la imagen
+tools/mkbfs      meter / sacar / ls / mkdir / rm en el disco (BOSFS o BFS) de la imagen
 tools/mkreloc    lo usa bos-gcc                          tools/src/  fuentes de mkbfs y mkreloc
 docs/            KAPI.md, RING3.md, RUBY-WTK.md, PYTHON.md
 ejemplos/        c-ventana, c-consola, anillo3, ruby, python, basic
 ```
 
-Los `.BIN` de este kit son para el sistema de **64 bits** (el normal de la 0007). Los de 32 bits necesitan el árbol
+Los `.BIN` de este kit son para el sistema de **64 bits** (el normal de la 0008). Los de 32 bits necesitan el árbol
 completo.

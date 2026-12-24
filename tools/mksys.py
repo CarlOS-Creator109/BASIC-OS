@@ -5,7 +5,7 @@ uso: mksys.py imagen.img NOMBRE=ruta [NOMBRE=ruta ...]
 """
 import struct, sys
 
-DIR_LBA, DIR_SECT, DATA_LBA, END_LBA = 312, 4, 316, 512   # antes del 312: el kernel (KSECT del Makefile)
+DIR_LBA, DIR_SECT, DATA_LBA, END_LBA = 328, 4, 332, 512   # antes del 328: el kernel (KSECT del Makefile)
 # segunda zona: despues de las 16 ranuras de SAVE (520 + STORE_SLOTS*80 = 1800) y hasta el final del disquete.
 # Las entradas de /SYS guardan el LBA de cada archivo, asi que el kernel los lee igual en cualquiera de las dos.
 # Si cambias STORE_SLOTS (store.h) hay que mover esto y SYS_EXTRA_LBA (sys.h) con el.

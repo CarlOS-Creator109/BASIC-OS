@@ -754,6 +754,27 @@ static int dep_lista(const char *lista, int prof, const char *que)
     return fallos;
 }
 
+/* lo que diga la ficha, como atributos del archivo en /APPS (solo si el disco es BOSFS): FIND "AUTOR=..." lo encuentra */
+static void meta_attrs(const char *name, const char *txt)
+{
+    static const char *const cl[][3] = { { "VERSION", "Version", "Version" }, { "AUTOR", "Autor", "Author" },
+                                         { "LICENCIA", "Licencia", "License" }, { "DESCRIPCION", "Description", "Descripcion" } };
+    char sp[40], v[120], era[64];
+    int i, n, r;
+    if (!fw.ok || K->ver < 26) return;
+    fw_spec(sp, name);
+    for (i = 0; i < 4; i++) {
+        if (!meta_field(txt, cl[i][1], v, sizeof v) && !meta_field(txt, cl[i][2], v, sizeof v)) continue;
+        for (n = 0; v[n]; n++) ;
+        if (!n) continue;
+        if (!i && (r = K->fsop(FSOP_ATTR_GET, sp, era, sizeof era - 1, "VERSION")) > 0 && r < (int)sizeof era) {
+            era[r] = 0;
+            if (!streq(era, v)) { pr("Version "); pr(era); pr(" -> "); pr(v); pr("\n"); }
+        }
+        if (K->fsop(FSOP_ATTR_SET, sp, v, (unsigned)n, cl[i][0])) return;      /* BFS, FAT: no los guardan */
+    }
+}
+
 /* Lee la ficha de lo que haya en APP_BASE (n bytes) y atiende sus campos.
  * Los valores se COPIAN antes de tocar nada: instalar una dependencia vuelve a usar APP_BASE y se llevaria
  * por delante el texto de la ficha que estamos leyendo.
@@ -765,6 +786,7 @@ static int meta_aplicar(const char *name, u32 n, int prof)
     int hay_dentro, hay_nec, meta = 0;
     if (!txt)
         return 0;
+    meta_attrs(name, txt);
     hay_dentro = meta_field(txt, "Contains", dentro, sizeof dentro);
     hay_nec    = meta_field(txt, "Dependences", necesita, sizeof necesita) ||
                  meta_field(txt, "Dependencies", necesita, sizeof necesita);

@@ -52,7 +52,10 @@ tools/bcc/*.elf
 # BFS
 tools/mkbfs
 tools/bfstest
+tools/bosfstest
 basic-os-bfs.img
+basic-os-bosfs.img
+.bfs-antes.img
 
 # BN: raices de confianza (generadas con 'make roots') y binarios de prueba
 ROOTS.DER
@@ -97,5 +100,6 @@ tools/python/micropython/
 codigo.txt
 arsenal.txt
 
+# van dentro de su .PKG: sueltos saldrian dos veces en la tienda
 store/MPLAY.BIN
 store/NETSURF.BIN

@@ -33,5 +33,7 @@ ls -l release
 echo
 echo "Etiqueta: $TAG"
 FLAG=--latest; [ -n "$E" ] && FLAG=--prerelease     # la final sale como la ultima version, no como pre-release
-echo "Subir con gh (desde el repo):"
-echo "  gh release create $TAG $FLAG --title \"BASIC-OS $V${E:+ ($(sed -n 's/^.define PCB_ETAPA *"\(..*\)".*/\1/p' version.h))}\" --notes-file docs/RELEASE-$TAG.md $(pwd)/release/*"
+GT=Main-$V; [ -n "$E" ] && GT=Pre-$TAG             # las etiquetas del repo: Main-0008 la final, Pre-0008-... las de prueba
+echo "Con el codigo ya en main, desde el clon del repo:"
+echo "  git tag $GT && git push origin $GT"
+echo "  gh release create $GT $FLAG --title \"Basic OS Release $TAG\" --notes-file docs/RELEASE-$TAG.md $(pwd)/release/*"

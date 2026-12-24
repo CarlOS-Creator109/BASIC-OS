@@ -17,6 +17,7 @@ typedef struct {
     const u8 *issuer; int issuer_len;       /* Name DER del emisor */
     const u8 *subject; int subject_len;     /* Name DER del sujeto */
     const u8 *san; int san_len;             /* extensión SubjectAltName (contenido), 0 si no hay */
+    u32 desde, hasta;                       /* validez: segundos UTC desde 1970 (0xFFFFFFFF = mas alla de 2106) */
     int is_ca;                              /* basicConstraints CA=TRUE */
     int unsupported;                        /* clave pública con curva/algoritmo que BN no soporta (P-521, Ed25519...) */
 } cert;

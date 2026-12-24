@@ -12,10 +12,10 @@
 #include "sys/wtk.h"
 #include "mod_head.h"
 
-static const char *const temas[] = { "MORADO", "CARBON", "PLATA", "SELVA", "TEMA 5", "TEMA 6", "TEMA 7", "TEMA 8" };
+static const char *const temas[] = { "MORADO", "CARBON", "PLATA", "SELVA", "98BOS", "98BOS2", "TEMA 7", "TEMA 8" };
 static const char *const fondos[] = { "LISO", "AZUL", "PLASMA", "ESTRELLAS", "BARRAS", "FUEGO", "CUBO",
-                                      "B 3D", "MAR", "COMPUTADORA", "IMAGEN", "GALAXIA", "AURORA", "TUNEL" };
-#define NFONDOS 14
+                                      "B 3D", "MAR", "COMPUTADORA", "IMAGEN", "GALAXIA", "AURORA", "TUNEL", "W98" };
+#define NFONDOS 15
 static const char *const modos[] = { "AUTO (LA DE QEMU)", "800 X 600", "1024 X 768", "1280 X 720", "1280 X 800",
                                      "1366 X 768", "1440 X 900", "1600 X 900", "1920 X 1080", "BIOS (VBE)" };
 static const char *const margs[] = { "AUTO", "800,600", "1024,768", "1280,720", "1280,800",
@@ -154,13 +154,36 @@ static int dia_semana(int d, int m, int a)                     /* 0 = domingo (S
     return (a + a / 4 - a / 100 + a / 400 + t[(m - 1) % 12] + d) % 7;
 }
 static int dias_mes(int m, int a) { static const int d[12] = { 31,28,31,30,31,30,31,31,30,31,30,31 }; return m == 2 && ((a % 4 == 0 && a % 100) || a % 400 == 0) ? 29 : d[(m - 1) % 12]; }
+/* 0008: zona horaria (kapi 25). El reloj de la placa puede estar en UTC (QEMU, Linux) o en hora local (Windows). */
+static int v25(void) { return K->ver >= 25 && K->net_state; }
+static const char *const zonn[] = { "-10:00 HAWAI", "-09:00 ALASKA", "-08:00 TIJUANA", "-07:00 SONORA", "-06:00 MEXICO CENTRO",
+    "-05:00 CANCUN, LA HABANA", "-04:00 CARACAS, LA PAZ", "-03:00 BUENOS AIRES", "+00:00 UTC, LONDRES",
+    "+01:00 MADRID", "+02:00 ATENAS", "+03:00 MOSCU", "+05:30 INDIA", "+08:00 PEKIN", "+09:00 TOKIO", "+10:00 SIDNEY" };
+static const short zonm[] = { -600, -540, -480, -420, -360, -300, -240, -180, 0, 60, 120, 180, 330, 480, 540, 600 };
+#define NZONAS ((int)(sizeof zonm / sizeof zonm[0]))
+static int zona_sel = -1, reloj_utc = 1;
+static int desfase(void) { return v25() && !K->net_state(9, 0) ? K->net_state(7, 0) : 0; }   /* de la placa a lo que se ve */
+static void fh_suma(struct fh *f, int min)             /* min: menos de un dia, con signo */
+{
+    int t = f->hora * 60 + f->min + min;
+    if (f->mes < 1 || f->mes > 12) return;
+    if (t < 0) {
+        t += 1440;
+        if (--f->dia < 1) { if (--f->mes < 1) { f->mes = 12; f->anio--; } f->dia = dias_mes(f->mes, f->anio); }
+    } else if (t >= 1440) {
+        t -= 1440;
+        if (++f->dia > dias_mes(f->mes, f->anio)) { f->dia = 1; if (++f->mes > 12) { f->mes = 1; f->anio++; } }
+    }
+    f->hora = t / 60; f->min = t % 60;
+}
+static void hora_lee(struct fh *f) { rtc_lee(f); fh_suma(f, desfase()); }
 static int c_reloj, c_fecha;
 static char t_reloj[16], t_fecha[40], in_hora[8], in_fecha[12];
 static void reloj_ver(void)
 {
     struct fh f;
     char *o;
-    rtc_lee(&f);
+    hora_lee(&f);
     o = num(t_reloj, (unsigned)f.hora, 2); *o++ = ':'; o = num(o, (unsigned)f.min, 2); *o++ = ':'; num(o, (unsigned)f.seg, 2);
     scopy(t_fecha, f.mes >= 1 && f.mes <= 12 ? dsem[dia_semana(f.dia, f.mes, f.anio)] : "?", 12);
     o = t_fecha + slen(t_fecha);
@@ -173,7 +196,7 @@ static void fecha_llena(void)                       /* las cajas con lo que marc
 {
     struct fh f;
     char *o;
-    rtc_lee(&f);
+    hora_lee(&f);
     o = num(in_hora, (unsigned)f.hora, 2); *o++ = ':'; num(o, (unsigned)f.min, 2);
     o = num(in_fecha, (unsigned)f.dia, 2); *o++ = '/'; o = num(o, (unsigned)f.mes, 2); *o++ = '/'; num(o, (unsigned)f.anio, 4);
 }
@@ -201,9 +224,27 @@ static void on_poner(int id)
     if (f.hora < 0 || f.hora > 23 || f.min < 0 || f.min > 59) { avisa("HORA NO VALIDA (HH:MM, 24 HORAS)"); return; }
     if (f.mes < 1 || f.mes > 12 || f.anio < 2000 || f.anio > 2099 || f.dia < 1 || f.dia > dias_mes(f.mes, f.anio))
         { avisa("FECHA NO VALIDA (DD/MM/AAAA)"); return; }
+    fh_suma(&f, -desfase());                        /* lo escrito es la hora de aqui: a la placa va como este su reloj */
+    if (f.anio < 2000 || f.anio > 2099) { avisa("FECHA NO VALIDA (DD/MM/AAAA)"); return; }
     rtc_pon(&f);
     reloj_ver();
     avisa("RELOJ PUESTO (QUEDA EN LA PLACA)");
+}
+
+static void on_zona(int id)
+{
+    (void)id;
+    if (!v25() || zona_sel < 0 || zona_sel >= NZONAS) return;
+    avisa(K->net_state(8, (unsigned)(int)zonm[zona_sel]) ? "NO SE PUDO GUARDAR EN EL DISCO" : "ZONA HORARIA GUARDADA");
+    reloj_ver(); fecha_llena(); wt_redraw();
+}
+static void on_utc(int id)
+{
+    (void)id;
+    if (!v25()) return;
+    avisa(K->net_state(10, reloj_utc ? 0 : 1) ? "NO SE PUDO GUARDAR EN EL DISCO"
+          : reloj_utc ? "EL RELOJ DE LA PLACA SE TOMA COMO UTC" : "EL RELOJ DE LA PLACA SE TOMA COMO HORA LOCAL");
+    reloj_ver(); fecha_llena(); wt_redraw();
 }
 
 /* ---- pestanas ---- */
@@ -220,7 +261,7 @@ static void tab_pon(int t)
     if (t == T_FECHA) { reloj_ver(); fecha_llena(); }
     avisa(t == T_PANTALLA ? (K->ver < 23 || !K->vgpu || K->vgpu() == 0 ? "SIN VIRTIO-GPU: LA PONE LA BIOS (QEMU: -vga virtio)"
                                                                          : "AL APLICAR, EL ESCRITORIO SE CIERRA Y VUELVE SOLO")
-          : t == T_FECHA ? "LA HORA ES LA DEL RELOJ DE LA PLACA (SIN ZONA HORARIA)"
+          : t == T_FECHA ? (v25() ? "ELIGE TU ZONA; EN BASIC: ZONA -6" : "LA HORA ES LA DEL RELOJ DE LA PLACA (SIN ZONA HORARIA)")
           : v24() ? "" : "ESTO NECESITA EL SISTEMA DE 64 BITS (KAPI 24)");
     wt_redraw();
 }
@@ -247,6 +288,20 @@ static void on_tema(int id)
     scopy(t + 5, nom, 40);
     scopy(t + slen(t), " (GUARDADO)", 20);
     avisa(t);
+    {   /* 98BOS2 trae su fondo (lo pone el escritorio, y al salir regresa el de antes): que la lista lo diga */
+        static int antes = -1, en98;
+        const char *a = nom, *b = "98BOS2";
+        while (*a && *a == *b) { a++; b++; }
+        if (*a == *b) {
+            if (!en98 && fondo_sel != 14) antes = fondo_sel;
+            fondo_sel = 14;
+            en98 = 1;
+        } else if (en98 || fondo_sel == 14) {
+            if (fondo_sel == 14 && antes >= 0) fondo_sel = antes;
+            en98 = 0;
+        }
+        wt_redraw();
+    }
 }
 
 static void on_fondo(int id)
@@ -276,6 +331,17 @@ static void on_aplicar(int id)
 }
 
 /* el fondo puesto: la linea FONDO= de DESK.CFG */
+static int borde_f = 1;
+static void on_borde(int id)
+{
+    char ln[16];
+    struct wctx *w = wt_ctx();
+    (void)id;
+    if (!w) return;
+    scopy(ln, borde_f ? "!BORDE 1" : "!BORDE 0", 16);
+    w->launch(ln);
+    avisa(borde_f ? "EL BORDE DE LA PANTALLA LO PONE EL FONDO" : "EL BORDE DE LA PANTALLA ES EL DEL TEMA");
+}
 static int fondo_actual(void)
 {
     static const char *const p[] = { "HD0.1:/DESK.CFG", "HD1.1:/DESK.CFG", "HD0:/DESK.CFG", "USB0.1:/DESK.CFG", 0 };
@@ -286,6 +352,9 @@ static int fondo_actual(void)
         n = K->read(p[i], buf, (int)sizeof buf - 1, &total);
         if (n > 0) {
             buf[n] = 0;
+            for (n = 0; buf[n]; n++)
+                if ((n == 0 || buf[n - 1] == '\n') && buf[n] == 'B' && buf[n + 1] == 'O' && buf[n + 2] == 'R' && buf[n + 5] == '=')
+                    borde_f = buf[n + 6] != '0';
             for (n = 0; buf[n]; n++)
                 if ((n == 0 || buf[n - 1] == '\n') && buf[n] == 'F' && buf[n + 1] == 'O' && buf[n + 5] == '=') {
                     int v = 0;
@@ -323,10 +392,12 @@ static void armar(void)
     if (!ntemas)
         wt_label(x + 12, y + 24, "NECESITA KAPI 23");
 
+    fondo_sel = fondo_actual();
+    wt_check(x + 12, y + 222, "BORDE DEL FONDO", &borde_f, on_borde);
+
     /* FONDO */
     x += 178;
     wt_box(x, y, 170, 250, "FONDO");
-    fondo_sel = fondo_actual();
     wt_list(x + 8, y + 22, 154, 220, fondos, NFONDOS, &fondo_sel, on_fondo);
 
     /* MONITOR */
@@ -387,7 +458,17 @@ static void armar(void)
     wt_input(x + 136, y + 88, 80, in_hora, (int)sizeof in_hora, on_poner);
     wt_label(x + 16, y + 124, "FECHA (DD/MM/AAAA):");
     wt_input(x + 176, y + 120, 120, in_fecha, (int)sizeof in_fecha, on_poner);
-    tab_a[T_FECHA] = wt_button(x + 16, y + 160, 220, 28, "PONER EN EL RELOJ", on_poner);
+    wt_button(x + 16, y + 160, 220, 28, "PONER EN EL RELOJ", on_poner);
+    if (v25()) {
+        int z = K->net_state(7, 0);
+        reloj_utc = !K->net_state(9, 0);
+        for (i = 0; i < NZONAS; i++) if (zonm[i] == z) { zona_sel = i; break; }
+    }
+    wt_label(x + 320, y + 30, "ZONA HORARIA:");
+    g = wt_list(x + 320, y + 52, 216, 160, zonn, NZONAS, &zona_sel, on_zona);
+    if (!v25()) wt_enable(g, 0);
+    tab_a[T_FECHA] = wt_check(x + 16, y + 206, "EL RELOJ DE LA PLACA ESTA EN UTC", &reloj_utc, on_utc);
+    if (!v25()) wt_enable(tab_a[T_FECHA], 0);
 
     c_estado = wt_label(8, Y0 + 258, "");
     wt_on_tick(tic);

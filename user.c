@@ -599,11 +599,11 @@ int npa_line(int i, char *out)
 
 /* hora real (para date, ls -l...): el reloj CMOS al lanzar la sesion + lo que corrio el reloj desde entonces */
 static int cmos(int r) { outb(0x70, (u8)r); return inb(0x71); }
-static void rtc_init(void)
+static u64 rtc_epoch(void)                       /* la hora de la placa, en UTC (segundos desde 1970) */
 {
     int b, s_, mi, h, d, mo, y;
     long days;
-    while (cmos(0x0A) & 0x80) ;                 /* que no este a media actualizacion */
+    for (b = 0; b < 100000 && (cmos(0x0A) & 0x80); b++) ;                 /* que no este a media actualizacion */
     s_ = cmos(0); mi = cmos(2); h = cmos(4); d = cmos(7); mo = cmos(8); y = cmos(9); b = cmos(0x0B);
     if (!(b & 4)) {                             /* BCD */
         s_ = (s_ & 15) + (s_ >> 4) * 10; mi = (mi & 15) + (mi >> 4) * 10; h = (h & 15) + ((h & 0x70) >> 4) * 10;
@@ -615,9 +615,10 @@ static void rtc_init(void)
         int doy = (153 * mp + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         days = (long)era * 146097 + doe - 719468;
     }
-    epoch0 = (u64)days * 86400 + (u64)h * 3600 + (u64)mi * 60 + (u64)s_;
-    ticks0 = irq_ticks;
+    return (u64)days * 86400 + (u64)h * 3600 + (u64)mi * 60 + (u64)s_ - (u64)(long)reloj_utc_resta();   /* siempre en UTC (ZONA, 0008) */
 }
+u32 reloj_utc(void) { return (u32)rtc_epoch(); }
+static void rtc_init(void) { epoch0 = rtc_epoch(); ticks0 = irq_ticks; }
 static u64 now_ms(void) { return epoch0 * 1000 + (irq_ticks - ticks0); }
 
 /* ---- llamadas al sistema (numeros de Linux x86-64) ---- */
@@ -1266,6 +1267,7 @@ static int elf_alias(char *sp, u64 *size)
 }
 
 /* que es la ruta: 1 carpeta, 2 archivo (*size), 0 no existe */
+static u64 st_fecha;                            /* la de lo que acaba de ver stat_path (solo BOSFS las guarda) */
 static int stat_path(char *sp, u64 *size)
 {
     unsigned total = 0;
@@ -1273,8 +1275,10 @@ static int stat_path(char *sp, u64 *size)
     int r, l = (int)strlen(sp);
     if (l && (sp[l - 1] == ':' || sp[l - 1] == '/')) return fs_dir(sp, nocb) >= 0 ? 1 : 0;
     r = fs_read(sp, b, 0, &total);
+    st_fecha = fs_fecha;                        /* (en una carpeta fs_read da error, pero la fecha si la leyo) */
     if (r >= 0) { *size = total; return 2; }
     if (fs_dir(sp, nocb) >= 0) return 1;
+    st_fecha = 0;
     return elf_alias(sp, size);
 }
 
@@ -1291,7 +1295,8 @@ static void put_stat(u64 va, u32 mode, u64 size, u64 ino)
     st[6] = size;                               /* st_size */
     st[7] = 4096;                               /* st_blksize */
     st[8] = (size + 511) / 512;                 /* st_blocks */
-    st[9] = st[11] = st[13] = epoch0;           /* fechas: BFS no las guarda; la hora en que arranco la sesion */
+    st[9] = st[11] = st[13] = st_fecha ? st_fecha : epoch0;   /* sin fecha guardada: la hora en que arranco la sesion */
+    st_fecha = 0;
 }
 
 /* getdents64: llena buf con entradas linux_dirent64 desde la posicion pos de la carpeta */

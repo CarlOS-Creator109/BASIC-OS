@@ -23,7 +23,7 @@ struct fxclip { int x0, y0, x1, y1; };        /* lo que se puede pintar (una fra
 #define SP_SLATE 254
 
 static const unsigned char sp_rgb[8][3] = {
-    {53,40,121},{109,88,214},{108,94,181},{214,204,170},{180,170,138},{140,130,104},{90,80,70},{30,30,40}
+    {53,40,121},{166,149,250},{108,94,181},{214,204,170},{180,170,138},{140,130,104},{90,80,70},{30,30,40}
 };
 
 /* color mas cercano del cubo (sin tramado) */

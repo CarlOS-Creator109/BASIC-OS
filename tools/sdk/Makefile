@@ -1,4 +1,4 @@
-# Makefile del kit de desarrollo de BASIC-OS 0007
+# Makefile del kit de desarrollo de BASIC-OS 0008
 #   make                 compila los ejemplos de C (MIDEMO.BIN, HOLAC.BIN y, si tienes musl-gcc, HOLA3.ELF)
 #   make meter IMG=super-basicos.img    los mete en la imagen (y los de Ruby, Python y BASIC a /HOME/BOS)
 #   make probar IMG=super-basicos.img   abre QEMU con esa imagen

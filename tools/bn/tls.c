@@ -297,6 +297,16 @@ static void log_cert(tls_conn *c, const char *tag, const cert *x)
     log_(c, "\n");
 }
 
+/* ---- fechas (0008) ---- */
+#define RELOJ_MIN 1796083200u              /* 1 dic 2026: con una hora anterior el reloj esta mal y no se puede juzgar */
+static int reloj_bien(const tls_conn *c) { return c->ahora >= RELOJ_MIN; }
+/* 0 = vigente, 1 = vencido, -1 = todavia no vale. Un dia de margen al principio, por relojes un poco atrasados */
+static int fecha(const tls_conn *c, const cert *x)
+{
+    if (c->ahora > x->hasta) return 1;
+    return x->desde > c->ahora && x->desde - c->ahora > 86400u ? -1 : 0;
+}
+
 /* ¿el chain[m-1] encadena a una raíz de confianza?
    1 = sí (firma de la raíz verificada), 0 = ninguna raíz coincide, -1 = coincide por nombre pero no puedo verificar */
 static int anchored(tls_conn *c, const cert *top)
@@ -308,7 +318,7 @@ static int anchored(tls_conn *c, const cert *top)
         else used = 2 + l;
         if (used > left) break;
         { cert R; if (x509_parse(p, used, &R) == 0) {
-            if (top->issuer_len == R.subject_len && !diff(top->issuer, R.subject, R.subject_len)) {
+            if (!(reloj_bien(c) && fecha(c, &R)) && top->issuer_len == R.subject_len && !diff(top->issuer, R.subject, R.subject_len)) {
                 int v = x509_check_sig(top, &R);
                 if (v == 1) return 1;                 /* raíz encontrada y firma buena */
                 if (v < 0) unsup = 1;                 /* raíz encontrada pero algoritmo no soportado (P-521, Ed25519) */
@@ -319,8 +329,32 @@ static int anchored(tls_conn *c, const cert *top)
     }
     return unsup ? -1 : 0;
 }
+/* ¿el usuario acepto justo este certificado para este host? (BN "confiar host") */
+static int exceptuado(const tls_conn *c)
+{
+    const char *p = c->excep;
+    while (p && *p) {
+        const char *h = c->host; int i, ok = 1;
+        while (*h && *p && *p != ' ' && *p != '\n') {
+            char a = *p++, b = *h++;
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (b >= 'A' && b <= 'Z') b += 32;
+            if (a != b) ok = 0;
+        }
+        if (*h || *p != ' ') ok = 0; else p++;
+        for (i = 0; ok && i < 64; i++) {
+            int v = c->huella[i / 2] >> (i & 1 ? 0 : 4) & 15, d = p[i] >= '0' && p[i] <= '9' ? p[i] - '0' : p[i] >= 'a' && p[i] <= 'f' ? p[i] - 'a' + 10 : -1;
+            if (d != v) ok = 0;                       /* incluye el fin del texto (0): no sigue leyendo */
+        }
+        if (ok) return 1;
+        while (*p && *p != '\n') p++;
+        if (*p) p++;
+    }
+    return 0;
+}
 static int tls_verify(tls_conn *c)
 {
+    c->verified = 0; c->firma_ok = 0;
     cert chain[5]; int m = 0; const u8 *p = c->certmsg; int left = c->certmsg_len;
     if (left < 4) { log_(c, "TLS: sin certificado\n"); return 1; }
     { int ctx = p[0]; p += 1 + ctx; left -= 1 + ctx; }       /* certificate_request_context */
@@ -328,6 +362,7 @@ static int tls_verify(tls_conn *c)
     while (left > 3 && m < 5) {
         int clen = p[0] << 16 | p[1] << 8 | p[2]; p += 3; left -= 3;
         if (clen > left) break;
+        if (!m) sha256(p, (u64)clen, c->huella);
         if (x509_parse(p, clen, &chain[m])) { log_(c, "TLS: certificado ilegible\n"); return 1; }
         m++; p += clen; left -= clen;
         if (left >= 2) { int el = p[0] << 8 | p[1]; p += 2 + el; left -= 2 + el; }   /* extensiones por cert */
@@ -340,8 +375,11 @@ static int tls_verify(tls_conn *c)
         log_cert(c, t, &chain[i]); } }
 
     /* invalid = algo DEFINITIVAMENTE malo (firma inválida) -> cancelar.
-       unsup   = solo que no soporto el algoritmo (p.ej. P-384) -> seguir cifrado pero sin verificar. */
-    int invalid = 0, unsup = 0;
+       anonimo = no se sabe quien es (no llega a una raiz, o un algoritmo que no soporto) -> cancelar tambien (0008),
+                 salvo que el usuario haya aceptado ese certificado. Antes seguia "cifrado sin autenticar", y eso deja
+                 pasar a cualquiera que se ponga en medio con un certificado hecho en casa.
+       sinhora = todo bien menos que no se sabe la fecha -> seguir, con aviso. */
+    int invalid = 0, anonimo = 0, sinhora = 0;
 
     /* 1) CertificateVerify: firma del servidor con la clave de la hoja, sobre el transcript */
     {
@@ -358,28 +396,46 @@ static int tls_verify(tls_conn *c)
         hash_by_len(hl, buf, n, h);
         r = verify_with(&chain[0], scheme, sig, slen, h, hl);
         if (r == 0) { log_(c, "TLS: la firma del handshake (CertificateVerify) es INVALIDA\n"); invalid = 1; }
-        else if (r < 0) { log_(c, "TLS: no soporto el esquema del CertificateVerify\n"); unsup = 1; }
+        else if (r < 0) { log_(c, "TLS: no soporto el esquema del CertificateVerify\n"); anonimo = 1; }
+        else c->firma_ok = 1;
     }
-    /* 2) cadena: cada cert firmado por el siguiente */
-    { int i; for (i = 0; i + 1 < m; i++) {
+    /* 2) raiz de confianza. Cualquier eslabon puede ser el que cuelga de una raiz: p.ej. Render manda GTS Root R4 firmada
+       en cruz por GlobalSign Root CA (que ya no esta en las raices), pero R4 si esta y firma el intermedio.
+       hasta_k = el eslabon que cuelga de la raiz: los de mas alla no se usan ni se revisan. */
+    int hasta_k = m - 1;
+    if (c->roots) {
+        int a = 0, k;
+        for (k = 0; k < m && a != 1; k++) { int v = anchored(c, &chain[k]); if (v == 1 || (v < 0 && a == 0)) { a = v; hasta_k = k; } }
+        if (a == 0) { log_(c, "TLS: no llega a ninguna autoridad conocida\n"); anonimo = 1; }
+        else if (a < 0) { log_(c, "TLS: la autoridad existe pero usa un algoritmo que no soporto (P-521 o Ed25519)\n"); anonimo = 1; }
+    }
+    /* 3) cadena: cada cert firmado por el siguiente, y solo una autoridad puede firmar. Sin esto ultimo, quien tenga un
+       cert normal de SU pagina podria firmar uno para cualquier otra, y la cadena saldria "verificada". */
+    { int i; for (i = 0; i < hasta_k; i++) {
         int r = x509_check_sig(&chain[i], &chain[i + 1]);
         if (r == 0) { log_(c, "TLS: un eslabon de la cadena es INVALIDO\n"); invalid = 1; }
-        else if (r < 0) { log_(c, "TLS: un eslabon usa un algoritmo que no soporto (P-384?)\n"); unsup = 1; }
+        else if (r < 0) { log_(c, "TLS: un eslabon usa un algoritmo que no soporto\n"); anonimo = 1; }
+        if (!chain[i + 1].is_ca) { log_(c, "TLS: un certificado de la cadena firma sin ser una autoridad (CA)\n"); invalid = 1; }
     } }
-    /* 3) raíz de confianza */
-    if (c->roots) {
-        /* cualquier eslabon puede ser el que cuelga de una raiz: p.ej. Render manda GTS Root R4 firmada en cruz por
-           GlobalSign Root CA (que ya no esta en las raices), pero R4 si esta y firma el intermedio. */
-        int a = 0, k;
-        for (k = 0; k < m && a != 1; k++) { int v = anchored(c, &chain[k]); if (v == 1 || (v < 0 && a == 0)) a = v; }
-        if (a == 0) { log_(c, "TLS: no encadena a ninguna raiz de confianza\n"); unsup = 1; }   /* no es "malicioso": puede faltar la raíz o ser P-384 */
-        else if (a < 0) { log_(c, "TLS: la raiz existe pero es de un algoritmo que no soporto (P-521 o Ed25519)\n"); unsup = 1; }
-    }
     /* 4) nombre del host: esto SÍ lo puedo comprobar siempre y un fallo es sospechoso */
     if (!x509_match_host(&chain[0], c->host)) { log_(c, "TLS: el certificado no es para este host\n"); invalid = 1; }
 
-    if (invalid) { c->verified = 0; return 1; }          /* cert malo de verdad: cancelar */
-    if (unsup || !c->roots) { c->verified = 0; return 2; } /* no lo pude verificar del todo: cifrado pero sin autenticar */
+    /* 5) fechas: solo de los eslabones que se usan (los servidores a veces mandan de mas uno cruzado ya vencido) */
+    if (reloj_bien(c)) {
+        int i; for (i = 0; i <= hasta_k; i++) {
+            int f = fecha(c, &chain[i]);
+            if (f > 0) { log_(c, i ? "TLS: un certificado intermedio esta VENCIDO\n" : "TLS: el certificado esta VENCIDO\n"); invalid = 1; }
+            else if (f < 0) { log_(c, "TLS: el certificado todavia no es valido (revisa la fecha del sistema y ZONA)\n"); invalid = 1; }
+        }
+    } else { log_(c, "TLS: el reloj esta mal o no se sabe la hora: no reviso las fechas (CONFIG, FECHA Y HORA)\n"); sinhora = 1; }
+
+    if (c->firma_ok && exceptuado(c)) {                   /* el usuario acepto este certificado exacto */
+        log_(c, "TLS: certificado aceptado por el usuario (BN \"confiar\")\n");
+        c->verified = 2;
+        return 0;
+    }
+    if (invalid || (anonimo && c->roots)) return 1;       /* malo, o no se sabe quien es: cancelar */
+    if (sinhora || !c->roots) return 2;                   /* cifrado, con la identidad sin confirmar del todo */
     c->verified = 1;                                      /* cadena completa verificada contra una raíz */
     return 0;
 }
@@ -426,12 +482,11 @@ int tls_connect(tls_conn *c, void *io, tls_send_fn snd, tls_recv_fn rcv, const c
      * (ECDSA/RSA) es cara — no tiene sentido pagarla para tirarla.
      *   0 = verificado   -> todo bien
      *   1 = INVALIDO      -> cert malo/suplantación: cancelo (fatal)
-     *   2 = no verificable (no encadena a ninguna raiz, o algoritmo que no soporto: P-521, Ed25519,
-     *       o un cert firmado con SHA-1) -> sigo CIFRADO pero sin autenticar, con aviso */
+     *   2 = bien, pero sin saber la fecha -> sigo CIFRADO, con aviso */
     if (c->roots) {
         int v = tls_verify(c);
         if (v == 1) { log_(c, "TLS: el certificado no es de fiar (invalido), cancelo\n"); return -2; }
-        if (v == 2) log_(c, "TLS: no pude verificar la identidad (algoritmo no soportado); sigo CIFRADO pero SIN autenticar\n");
+        if (v == 2) log_(c, "TLS: no pude confirmar del todo la identidad (el motivo, arriba); sigo CIFRADO\n");
     } else c->verified = 0;
 
     /* claves de aplicacion (con el transcript hasta el Finished del servidor) */

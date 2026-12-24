@@ -88,6 +88,28 @@ static void parse_exts(der exts, cert *c)
     }
 }
 
+/* UTCTime AAMMDDHHMMSSZ o GeneralizedTime AAAAMMDDHHMMSSZ -> segundos desde 1970. 0 = bien, -1 = mal escrita */
+static int d_time(der *in, u32 *out)
+{
+    static const int dm[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    der x; int t, i, k, v[6], y, yy, era, yoe, doy, doe; const u8 *p; long long s;
+    if (d_tag(in, &t, &x)) return -1;
+    k = t == 0x17 ? 2 : t == 0x18 ? 4 : 0;                             /* cifras del año */
+    if (!k || x.len != k + 11 || x.p[k + 10] != 'Z') return -1;
+    for (i = 0; i < k + 10; i++) if (x.p[i] < '0' || x.p[i] > '9') return -1;
+    p = x.p;
+    for (y = 0, i = 0; i < k; i++) y = y * 10 + *p++ - '0';
+    if (k == 2) y += y >= 50 ? 1900 : 2000;
+    for (i = 0; i < 5; i++, p += 2) v[i] = (p[0] - '0') * 10 + p[1] - '0';     /* mes dia hora min seg */
+    if (v[0] < 1 || v[0] > 12 || v[1] < 1 || v[1] > dm[v[0] - 1] || v[2] > 23 || v[3] > 59 || v[4] > 60) return -1;
+    if (y < 1970) { *out = 0; return 0; }
+    yy = v[0] <= 2 ? y - 1 : y; era = yy / 400; yoe = yy - era * 400;  /* dias desde 1970 (calendario civil) */
+    doy = (153 * ((v[0] + 9) % 12) + 2) / 5 + v[1] - 1; doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    s = ((long long)era * 146097 + doe - 719468) * 86400 + v[2] * 3600 + v[3] * 60 + v[4];
+    *out = s > 0xFFFFFFFFll ? 0xFFFFFFFFu : (u32)s;
+    return 0;
+}
+
 int x509_parse(const u8 *der_, int len, cert *c)
 {
     der top = { der_, len }, cc, inner, x, alg, oid, sv; int t, tt, i;
@@ -100,7 +122,8 @@ int x509_parse(const u8 *der_, int len, cert *c)
     if (d_into(&inner, 0x02, &x)) return -1;                          /* serial */
     if (d_into(&inner, 0x30, &x)) return -1;                          /* signature algid */
     { der w = inner; if (d_tag(&w, &t, &x) || t != 0x30) return -1; c->issuer = inner.p; c->issuer_len = (int)(w.p - inner.p); inner = w; }
-    if (d_into(&inner, 0x30, &x)) return -1;                          /* validity */
+    if (d_into(&inner, 0x30, &x)) return -1;                          /* validity { notBefore, notAfter } */
+    if (d_time(&x, &c->desde) || d_time(&x, &c->hasta)) return -1;
     { der w = inner; if (d_tag(&w, &t, &x) || t != 0x30) return -1; c->subject = inner.p; c->subject_len = (int)(w.p - inner.p); inner = w; }
     { der w = inner; if (d_tag(&w, &t, &x) || t != 0x30) return -1; parse_spki(&x, c); inner = w; }   /* SPKI */
     while (inner.len > 0) { der w = inner; if (d_tag(&w, &t, &x)) break; if (t == 0xA3) { parse_exts(x, c); break; } inner = w; }

@@ -428,6 +428,7 @@ static void on_del(int id)
 }
 
 /* copiar un archivo entero: se lee a un banco de RAM y se escribe de un golpe (sirve para cualquier tamano) */
+static int sin_at;
 static int copiar_archivo(const char *de, const char *a, unsigned size)
 {
     unsigned n = size / 0x2000000u + 1, total = 0;
@@ -437,6 +438,7 @@ static int copiar_archivo(const char *de, const char *a, unsigned size)
     r = K->read(de, (char *)(unsigned long)bank, (int)(n * 0x2000000u - 1), &total);
     e = r < 0 ? -1 : K->fsop(FSOP_WRITE, a, (const void *)(unsigned long)bank, (unsigned)r, 0);
     K->ram(RAM_FREE, bank, 0, 0);
+    if (!e && K->ver >= 26 && K->fsop(FSOP_ATTR_COPY, de, 0, 0, a) == -13) sin_at = 1;   /* tenia atributos y ese disco no los guarda */
     return e;
 }
 /* una carpeta con todo lo de adentro (hasta 6 niveles y 64 cosas por carpeta) */
@@ -518,7 +520,8 @@ static void al_escritorio(int i)
     unir(a, d, nom);
     cpd = 0;
     msg = copiar(de, a, ents[i].kind == 1, ents[i].size) ? "NO SE PUDO COPIAR" : 0;
-    if (!msg) scopy(hecho, "COPIADO AL ESCRITORIO", 48);
+    if (!msg) scopy(hecho, sin_at ? "COPIADO (SIN SUS ATRIBUTOS)" : "COPIADO AL ESCRITORIO", 48);
+    sin_at = 0;
 }
 static void mover_a(int i, int dest)                /* soltar el renglon i sobre la carpeta dest (o "..") */
 {
@@ -540,6 +543,8 @@ static void mover_a(int i, int dest)                /* soltar el renglon i sobre
     }
     scopy(hecho, "MOVIDO A ", 48);
     scopy(hecho + 9, ents[dest].kind == 3 ? ".." : ents[dest].name, 38);
+    if (sin_at) scopy(hecho, "MOVIDO (ESE DISCO NO GUARDA SUS ATRIBUTOS)", 48);
+    sin_at = 0;
     list();
 }
 

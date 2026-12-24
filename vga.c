@@ -143,7 +143,9 @@ static int sel_on, sel_a, sel_b, hl_lo = -1, hl_hi = -1;
 static u8 clip[1024];
 static int clip_n;
 
-static int border_c = 14;
+#define BORDE_TEMA 16                    /* border_c: el color lo pone el tema (o el fondo del escritorio); 0-15 = POKE 53280 */
+static int border_c = BORDE_TEMA;
+static u32 borde_rgb = 0xFFFFFFFFu;      /* 0008: el que pidio el fondo del escritorio (0xRRGGBB), o todo unos = el del tema */
 
 /* ---- pixeles ---- */
 
@@ -172,6 +174,7 @@ struct tema {
     u8 txt[3],   txt2[3];                 /* 64 texto normal, 65 texto apagado */
     u8 papel[3];                          /* 66: fondo de listas y cajas de texto */
     u8 fondo;                             /* indice para el fondo del escritorio */
+    u8 borde[3];                          /* 0008: el anillo alrededor de la pantalla */
 };
 
 static const struct tema temas[] = {
@@ -179,25 +182,36 @@ static const struct tema temas[] = {
       { 0x18,0x18,0x1C }, { 0xE8,0xE8,0xF0 },
       { 0x3A,0x24,0x6E }, { 0xB0,0x92,0xE8 },
       { 0x3A,0x26,0x7C }, { 0x7B,0x5A,0xCA },
-      { 0x10,0x10,0x14 }, { 0x78,0x78,0x84 }, { 0xFC,0xFC,0xFF },  33 },
+      { 0x10,0x10,0x14 }, { 0x78,0x78,0x84 }, { 0xFC,0xFC,0xFF },  33, { 0x6C,0x5E,0xB5 } },
     { "CARBON",
       { 0x10,0x10,0x10 }, { 0xC8,0xC8,0xC8 },
       { 0x20,0x50,0x70 }, { 0x78,0xC0,0xE0 },
       { 0x18,0x2A,0x38 }, { 0x3C,0x6E,0x8E },
-      { 0xE0,0xE0,0xE4 }, { 0x80,0x80,0x88 }, { 0x1A,0x1A,0x1E },  17 },
+      { 0xE0,0xE0,0xE4 }, { 0x80,0x80,0x88 }, { 0x1A,0x1A,0x1E },  17, { 0x26,0x32,0x3C } },
     { "PLATA",
       { 0x30,0x30,0x30 }, { 0xFF,0xFF,0xFF },
       { 0x40,0x50,0x78 }, { 0xA8,0xBC,0xE0 },
       { 0x60,0x68,0x88 }, { 0xB8,0xC0,0xD8 },
-      { 0x00,0x00,0x00 }, { 0x70,0x70,0x78 }, { 0xFF,0xFF,0xFF },  28 },
+      { 0x00,0x00,0x00 }, { 0x70,0x70,0x78 }, { 0xFF,0xFF,0xFF },  28, { 0x9A,0xA2,0xB8 } },
     { "SELVA",
       { 0x14,0x1A,0x14 }, { 0xDC,0xE8,0xDC },
       { 0x1E,0x50,0x2A }, { 0x90,0xD8,0xA0 },
       { 0x1C,0x46,0x28 }, { 0x4E,0x92,0x60 },
-      { 0x0C,0x16,0x0E }, { 0x6C,0x80,0x70 }, { 0xF4,0xFA,0xF4 },  33 },
+      { 0x0C,0x16,0x0E }, { 0x6C,0x80,0x70 }, { 0xF4,0xFA,0xF4 },  33, { 0x2E,0x62,0x3C } },
+    { "98BOS",                            /* 0008: gris oscuro 0x42 para que la cara (indice 26) sea justo #C0C0C0 */
+      { 0x42,0x42,0x42 }, { 0xFF,0xFF,0xFF },
+      { 0x00,0x00,0x80 }, { 0x10,0x84,0xD0 },
+      { 0x00,0x00,0x80 }, { 0x10,0x84,0xD0 },
+      { 0x00,0x00,0x00 }, { 0x80,0x80,0x80 }, { 0xFF,0xFF,0xFF },  33, { 0xC0,0xC0,0xC0 } },
+    { "98BOS2",                           /* los mismos colores; el escritorio lo reconoce por el nombre y cambia tambien el fondo y los nombres (sys/gui.c) */
+      { 0x42,0x42,0x42 }, { 0xFF,0xFF,0xFF },
+      { 0x00,0x00,0x80 }, { 0x10,0x84,0xD0 },
+      { 0x00,0x00,0x80 }, { 0x10,0x84,0xD0 },
+      { 0x00,0x00,0x00 }, { 0x80,0x80,0x80 }, { 0xFF,0xFF,0xFF },  33, { 0xC0,0xC0,0xC0 } },
 };
 #define NTEMAS ((int)(sizeof temas / sizeof temas[0]))
 static int tema_n;
+static void paint_ring(void);
 
 static void rampa(int base, const u8 a[3], const u8 b[3])
 {
@@ -255,8 +269,12 @@ int vga_tema(int n)
         return -1;
     tema_n = n;
     pal_tema();
-    if (gui)
+    border_c = BORDE_TEMA;                /* 0008: el anillo tambien es del tema (quita el de un POKE 53280) */
+    paint_ring();
+    if (gui) {
         fb_repal();
+        fb_dirty(0, 0, 4096, 4096);       /* 0008: toda la pantalla: con un fondo quieto se quedaban los colores viejos */
+    }
     return 0;
 }
 
@@ -494,20 +512,46 @@ static void put_cell(int r, int c, u32 v)
     }
 }
 
+/* manda POKE 53280; si no, el fondo del escritorio; si no, el tema */
+static u32 borde_col(void)
+{
+    const u8 *b = temas[tema_n].borde;
+    if (border_c != BORDE_TEMA) return pal[border_c];
+    if (borde_rgb != 0xFFFFFFFFu) return rgb((u8)(borde_rgb >> 16), (u8)(borde_rgb >> 8), (u8)borde_rgb);
+    return rgb(b[0], b[1], b[2]);
+}
+
+static void paint_ring(void)             /* solo el anillo, sin tocar lo de dentro */
+{
+    int tw = con_all[0].ncol * 8 * scale, th = con_all[0].nrow * 16 * scale;
+    u32 k = borde_col();
+    if (!gfx)
+        return;
+    fill_rect(0, 0, scr_w, (u32)y0, k);
+    fill_rect(0, (u32)(y0 + th), scr_w, scr_h - (u32)(y0 + th), k);
+    fill_rect(0, (u32)y0, (u32)x0, (u32)th, k);
+    fill_rect((u32)(x0 + tw), (u32)y0, scr_w - (u32)(x0 + tw), (u32)th, k);
+}
+
+/* kapi (net_state 12): el fondo del escritorio elige el color del anillo; todo unos = el del tema. Al salir se olvida. */
+void vga_borde(u32 c)
+{
+    if (c != 0xFFFFFFFFu) c &= 0xFFFFFF;
+    if (!gui || c == borde_rgb) return;
+    borde_rgb = c;
+    if (border_c == BORDE_TEMA) paint_ring();
+}
+
 static void paint_border(void)
 {
     int i;
     if (!gfx)
         return;
     if (gui) {                           /* con el escritorio solo se repinta el marco, no lo de dentro */
-        int tw = con_all[0].ncol * 8 * scale, th = con_all[0].nrow * 16 * scale;
-        fill_rect(0, 0, scr_w, (u32)y0, pal[border_c]);
-        fill_rect(0, (u32)(y0 + th), scr_w, scr_h - (u32)(y0 + th), pal[border_c]);
-        fill_rect(0, (u32)y0, (u32)x0, (u32)th, pal[border_c]);
-        fill_rect((u32)(x0 + tw), (u32)y0, scr_w - (u32)(x0 + tw), (u32)th, pal[border_c]);
+        paint_ring();
         return;
     }
-    fill_rect(0, 0, scr_w, scr_h, pal[border_c]);
+    fill_rect(0, 0, scr_w, scr_h, borde_col());
     for (i = 0; i < MAXR * MAXC; i++)
         shown[i] = 0xFFFFFFFFu;       /* valor imposible: fuerza redibujar */
 }
@@ -562,7 +606,7 @@ void vga_clear(void)
 }
 
 
-/* ---- pantalla de carga "BOS - BASIC OS": la B de BASIC-OS ondeando como una bandera sobre fondo negro, y debajo
+/* ---- pantalla de carga "BOS - BASIC OS": el logo de BASIC-OS ondeando como una bandera sobre fondo negro, y debajo
  * los creditos y unos mensajes que van cambiando mientras el sistema arranca ---- */
 #include "splash_logo.h"
 #define SPL_RAM_ALLOC 0                     /* = RAM_ALLOC / RAM_FREE de kapi.h (no se incluye aqui: choca con los macros de esta unidad) */
@@ -590,11 +634,19 @@ static void sp_text(int x, int y, const char *t, int s, int r, int g, int b)
 static int sp_len(const char *t) { int n = 0; while (t[n]) n++; return n; }
 
 #define SPL_MAXD 1400
-static u8 *spl_img;                                 /* el logo descomprimido: una clase (0..2) por pixel, en un banco de RAM */
+static u8 *spl_img;                                 /* el logo ya dibujado: un color de spl_pal por pixel, en un banco de RAM */
+static int spl_navidad;                             /* 0008: con el gorro rojo (lo decide kernel.c con la fecha) */
 static u32 spl_t0, spl_last;
 static int spl_x0, spl_y0, spl_d, spl_a, spl_msgy, spl_msgx, spl_bs;
 static s16 spl_dy[SPL_MAXD];
-static u32 spl_col[SPL_MAXD][3];
+/* colores del logo; los dos degradados (titulo y B) se calculan */
+enum { LG_NEGRO, LG_ANILLO, LG_BLANCO, LG_CLARO, LG_MARCO, LG_OSCURO, LG_DENTRO, LG_CANTO, LG_SOMBRA, LG_LADRILLO,
+       LG_ROJO, LG_ROJO2, LG_PELUCHE, LG_TIT, LG_B = LG_TIT + 8, LG_N = LG_B + 16 };
+static u8 spl_pal[LG_N][3] = { {0,0,0}, {0x6C,0x5E,0xB5}, {255,255,255}, {0xE0,0xE0,0xE8}, {0xA2,0xA2,0xA9}, {0x55,0x55,0x5C},
+    {0x35,0x28,0x79}, {0x5A,0x45,0xBD}, {0x22,0x19,0x50}, {0x9B,0x67,0x58}, {0xD8,0x1E,0x2C}, {0x9A,0x10,0x20}, {0xF4,0xF4,0xFA} };
+#define SPL_LUZ 32                                  /* niveles de luz de la tela */
+static u32 spl_luz[SPL_LUZ][LG_N];
+static u8 spl_nl[SPL_MAXD];                         /* el nivel de cada columna */
 
 /* mensajes que rotan (cada uno con sus puntos que van creciendo) */
 static u8 spl_order[64];                            /* orden al azar de los mensajes (el primero, "Booting", siempre abre) */
@@ -679,19 +731,74 @@ static void spl_wrap(const char *t, int x, int y, int ncols, int s)
     }
 }
 
+static void lg_rect(int x, int y, int w, int h, int c)
+{
+    int i, j;
+    for (j = y; j < y + h; j++)
+        for (i = x; i < x + w; i++) spl_img[j * SPL_W + i] = (u8)c;
+}
+static void lg_bisel(int x, int y, int w, int h, int t, int c)
+{
+    lg_rect(x, y, w, h, LG_OSCURO);
+    lg_rect(x, y, w - t, h - t, LG_CLARO);
+    lg_rect(x + t, y + t, w - 2 * t, h - 2 * t, c);
+}
+/* una pieza de splash_logo.h; tono: 0 = la B en degradado, 1 = el gorro, si no, ese color (solo dentro de la ventana) */
+static void lg_pieza(const u8 *p, int n, int x0, int y, int w, int dx, int dy, int tono)
+{
+    int i, x = 0, y0 = y;
+    for (i = 0; i < n; i++) {
+        int c = p[i] >> 6, k = p[i] & 63;
+        if (c) lg_rect(x0 + x + dx, y + dy, k, 1, tono == 0 ? LG_B + (y - y0) / 15 : tono == 1 ? LG_ROJO + c - 1 : tono);
+        x += k;
+        if (x >= w) { x = 0; y++; }
+    }
+}
+
+/* dibuja el logo (docs/logo-bos.svg) en spl_img: la ventana con rectangulos, y la B y el gorro de splash_logo.h */
 static void spl_decode(void)
 {
-    int n = 0, i, k = 0;
+    static const u8 bos[3][6] = { {14,9,14,9,9,14}, {6,9,9,9,9,6}, {6,9,4,2,9,6} };
+    static const s16 est[7][3] = { {66,25,8}, {117,32,5}, {234,21,5}, {328,26,8}, {94,368,8}, {195,363,5}, {297,368,6} };
+    int i, j, k;
     if (spl_img)
         return;
     spl_img = (u8 *)(unsigned long)ram_api(SPL_RAM_ALLOC, 0, 1, "SPLASH");
     if (!spl_img)
         return;
-    for (i = 0; i < SPL_N && n < SPL_W * SPL_H; i++) {
-        int c = spl_rle[i] >> 6, run = spl_rle[i] & 63;
-        for (k = 0; k < run && n < SPL_W * SPL_H; k++)
-            spl_img[n++] = (u8)c;
+    for (k = 0; k < 3; k++) {
+        static const u8 t0[3] = { 0x7B,0x5A,0xCA }, t1[3] = { 0x35,0x28,0x79 }, b0[3] = { 0xC3,0xB6,0xFF }, b1[3] = { 0x8A,0x74,0xF5 };
+        for (i = 0; i < 8; i++) spl_pal[LG_TIT + i][k] = (u8)(t0[k] + (t1[k] - t0[k]) * i / 7);
+        for (i = 0; i < 16; i++) spl_pal[LG_B + i][k] = (u8)(b0[k] + (b1[k] - b0[k]) * i / 15);
     }
+    for (i = 0; i < SPL_LUZ; i++)                   /* de 200/256 a 312/256 de luz */
+        for (j = 0; j < LG_N; j++) {
+            int c[3];
+            for (k = 0; k < 3; k++) { c[k] = spl_pal[j][k] * (200 + i * 112 / (SPL_LUZ - 1)) / 256; if (c[k] > 255) c[k] = 255; }
+            spl_luz[i][j] = rgb((u8)c[0], (u8)c[1], (u8)c[2]);
+        }
+    for (j = 0; j < SPL_H; j++)                     /* el anillo morado, con las esquinas redondas */
+        for (i = 0; i < SPL_W; i++) {
+            int x = i < 56 ? 56 - i : i > 343 ? i - 343 : 0, y = j < 56 ? 56 - j : j > 343 ? j - 343 : 0, d = x * x + y * y;
+            spl_img[j * SPL_W + i] = (u8)(d <= 56 * 56 && (d > 44 * 44 || (!(x && y) && (x > 44 || y > 44))) ? LG_ANILLO : LG_NEGRO);
+        }
+    for (i = 0; i < 7; i++) lg_rect(est[i][0], est[i][1], est[i][2], est[i][2], LG_BLANCO);
+    lg_bisel(28, 44, 344, 312, 3, LG_MARCO);
+    for (i = 0; i < 32; i++) lg_rect(36, 52 + i, 328, 1, LG_TIT + i / 4);
+    lg_rect(36, 84, 328, 264, LG_DENTRO);
+    lg_bisel(319, 58, 20, 20, 2, LG_MARCO);
+    lg_rect(324, 63, 10, 10, LG_OSCURO); lg_rect(326, 66, 6, 5, LG_MARCO);
+    lg_bisel(341, 58, 20, 20, 2, LG_LADRILLO);
+    for (i = 0; i < 10; i++) { lg_rect(345 + i, 63 + i, 2, 2, LG_BLANCO); lg_rect(354 - i, 63 + i, 2, 2, LG_BLANCO); }
+    for (k = 0; k < 3; k++)
+        for (j = 0; j < 6; j++)
+            for (i = 0; i < 4; i++)
+                if (bos[k][j] & (8 >> i)) lg_rect(46 + k * 13 + i * 2 + i / 2, 61 + j * 3 - j / 2, 3, 3, LG_BLANCO);
+    lg_rect(47, 95, 19, 30, LG_BLANCO);
+    lg_pieza(spl_b, SPL_BN, SPL_BX, SPL_BY, SPL_BW, 11, 7, LG_SOMBRA);
+    for (i = 12; i > 0; i--) lg_pieza(spl_b, SPL_BN, SPL_BX, SPL_BY, SPL_BW, -i, i / 2, LG_CANTO);
+    lg_pieza(spl_b, SPL_BN, SPL_BX, SPL_BY, SPL_BW, 0, 0, 0);
+    if (spl_navidad) lg_pieza(spl_g, SPL_GN, SPL_GX, SPL_GY, SPL_GW, 0, 0, 1);
 }
 
 /* un cuadro de la bandera: cada columna sube o baja segun una onda que crece desde el asta (a la izquierda) y se
@@ -706,16 +813,10 @@ static void spl_frame(u32 t)
     for (x = 0; x < D; x++) {
         int ramp = x * 256 / D;
         int ang = ((x * 320 / D) - phase) & 255;
-        int s = spl_sin(ang), sh = spl_sin((ang + 64) & 255), f, k;
+        int s = spl_sin(ang), sh = spl_sin((ang + 64) & 255), f;
         spl_dy[x] = (s16)(A * ramp / 256 * s / 127);
         f = 256 + 56 * ramp / 256 * sh / 127;
-        for (k = 0; k < 3; k++) {
-            int r = spl_pal[k][0] * f / 256, g = spl_pal[k][1] * f / 256, b = spl_pal[k][2] * f / 256;
-            if (r > 255) r = 255;
-            if (g > 255) g = 255;
-            if (b > 255) b = 255;
-            spl_col[x][k] = rgb((u8)r, (u8)g, (u8)b);
-        }
+        spl_nl[x] = (u8)((f - 200) * (SPL_LUZ - 1) / 112);
     }
     xs = (u32)(((u64)SPL_W << 16) / (u32)D);
     vgpu_dirty(spl_x0, spl_y0 - A, D, D + 2 * A);
@@ -725,7 +826,7 @@ static void spl_frame(u32 t)
             int sy = (int)(((u32)(yy - spl_dy[x]) * scale) >> 16);
             u32 v = black;
             if (yy - spl_dy[x] >= 0 && yy - spl_dy[x] < D && sy < SPL_H)
-                v = spl_col[x][spl_img[sy * SPL_W + (int)(((u32)x * xs) >> 16)]];
+                v = spl_luz[spl_nl[x]][spl_img[sy * SPL_W + (int)(((u32)x * xs) >> 16)]];
             if (bytes == 4) ((volatile u32 *)drow)[x] = v;
             else px_put((volatile u8 *)drow + x * bytes, v);
         }
@@ -750,6 +851,8 @@ static void spl_msg_line(u32 t)
     int n = 0, i;
     for (i = 0; spl_msgs[idx][i] && n < 100; i++) line[n++] = spl_msgs[idx][i];
     for (i = 0; i < dots && n < 150; i++) line[n++] = '.';
+    i = ((int)scr_w - 2 * spl_msgx) / (8 * spl_bs);  /* 0008: que no se salga por la derecha (quedaban puntos sin borrar) */
+    if (n > i) n = i;
     line[n] = 0;
     sp_rect(spl_msgx, spl_msgy, scr_w - 2 * spl_msgx, 16 * spl_bs, 0, 0, 0);
     sp_text(spl_msgx, spl_msgy, line, spl_bs, 108, 86, 214);
@@ -766,6 +869,8 @@ void vga_splash_tick(void)
     spl_frame(now - spl_t0);
     spl_msg_line(now - spl_t0);
 }
+
+void vga_splash_navidad(int si) { spl_navidad = si; }
 
 void vga_splash(int pct, const char *msg)
 {
@@ -1009,7 +1114,7 @@ void vga_init(void)
     C->used = 1;
     fg_c = 1;                            /* texto blanco */
     bg_c = 6;                            /* fondo azul */
-    border_c = 14;                       /* borde azul claro */
+    border_c = BORDE_TEMA;               /* el del tema: en MORADO, el azul claro del C64 */
     rev = 0;
     scale = 1;
     gdirty = 0;
@@ -1080,7 +1185,7 @@ int vga_set_scale(int s)
     sel_on = 0;
     mx = cols * 4;
     my = rows * 8;
-    fill_rect(0, 0, scr_w, scr_h, pal[border_c]);    /* lo de afuera de la cuadricula nueva */
+    fill_rect(0, 0, scr_w, scr_h, borde_col());    /* lo de afuera de la cuadricula nueva */
     paint_border();
     vga_clear();
     return scale;
@@ -1248,6 +1353,27 @@ static void main_dirty(void *u, int x, int y, int w, int h)
     fb_dirty(x, y, w, h);
 }
 
+#ifdef __x86_64__
+/* Purple Display (0008): deja la consola del kernel sola, en morado y vacia. No pide memoria, no usa las capas del
+ * escritorio ni espera a nadie: dibuja directo en el framebuffer, porque cualquiera de esas cosas puede ser la rota. */
+void vga_panico(void)
+{
+    int i;
+    splash_on = 0;
+    gui = 0;
+    mshow = 0;
+    C = &con_all[0];
+    C->ptxt = C->pgfx = NULL;
+    C->cover = NULL;
+    fg_c = 1; bg_c = 4; border_c = 4; rev = 0; gdirty = 0;
+    sel_on = 0; hl_lo = hl_hi = -1;
+    for (i = 0; i < MAXR * MAXC; i++) cells[i] = CELL(' ', 1, 4);
+    row = col = 0;
+    paint_border();
+    refresh();
+}
+#endif
+
 /* Modo escritorio: la consola del kernel pasa a dibujar en las capas 0 (texto) y 1 (PLOT);
  * lo que habia en pantalla se conserva debajo de las ventanas. Al salir se repinta tal cual. */
 int vga_gui(int on)
@@ -1277,6 +1403,7 @@ int vga_gui(int on)
         fb_cursor_show(0);
         fb_close();
         gui = 0;
+        borde_rgb = 0xFFFFFFFFu;            /* el anillo del fondo se va con el escritorio */
         C = &con_all[0];
         C->ptxt = C->pgfx = NULL;
         paint_border();
@@ -1310,14 +1437,14 @@ void vga_set_bg(int c)
 
 void vga_set_border(int c)
 {
-    border_c = c & 15;
+    border_c = c == BORDE_TEMA ? c : c & 15;
     paint_border();
     refresh();
 }
 
 int vga_get_fg(void)     { return fg_c; }
 int vga_get_bg(void)     { return bg_c; }
-int vga_get_border(void) { return border_c; }
+int vga_get_border(void) { return border_c == BORDE_TEMA ? 14 : border_c; }
 
 void vga_setcolor(int fg, int bg)
 {

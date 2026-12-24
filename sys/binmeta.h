@@ -19,7 +19,8 @@
  *   Contains:     [a, b, c]   esto es un METAPAQUETE: no es un programa, es una lista. PKG instala lo que
  *                 nombra y no intenta ejecutar nada. Sirve para empaquetar varias cosas de un tiron
  *                 (por ejemplo RUBY = mruby + irb + la kapi en Ruby).
- *   Version:      texto libre, solo informativo.
+ *   Version:, Author: (o Autor:), License: (o Licencia:)   texto libre. En un disco BOSFS, PKG los deja como atributos
+ *                 del archivo (VERSION, AUTOR, LICENCIA, DESCRIPCION); ATTR los muestra y FIND los busca.
  *
  * Los nombres de las listas van sin extension y sin importar mayusculas: "netsurf", "NETSURF.BIN" y
  * "NetSurf" valen igual. Las comas y los espacios separan; los corchetes son opcionales.

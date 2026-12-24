@@ -23,7 +23,9 @@ void plat_clear(void)                     { vga_clear(); bmg_api(8, 0, 0, 0, 0);
 
 static int cfg_tema;                       /* sector de ajustes [15]: tema + 1 (0 = el de fabrica) */
 #ifdef __x86_64__
-static int cfg_disco;                      /* [16]: 1 = DISCO AHCI (se engancha al arrancar) */
+static int cfg_zona, cfg_local;            /* [17..18]: minutos respecto a UTC; [19]: 1 = el reloj de la placa esta en hora local */
+static u32 cfg_sector(void);
+static int cfg_disco;                      /* [16]: 1 = DISCO AHCI (se engancha al arrancar), 2 = tambien escribe */
 #endif
 static int keyb_save(int l);
 int plat_tema(int n, char *nombre, int max)
@@ -65,6 +67,10 @@ int plat_copy(const char *from, const char *to)
     r = fs_read(from, (char *)(unsigned long)buf, (int)(total > 0x7FFFFFFFu ? 0x7FFFFFFFu : total), &total);
     if (r >= 0)
         r = fs_write(to, (const void *)(unsigned long)buf, (unsigned int)r);
+#ifdef __x86_64__
+    if (r == 0)
+        fs_attr(FSOP_ATTR_COPY, from, to, 0, 0);        /* y sus atributos, si los dos discos son BOSFS */
+#endif
     ram_api(RAM_FREE, buf, 0, 0);
     return r < 0 ? r : 0;
 }
@@ -82,12 +88,12 @@ static unsigned int api_ms(void);
 int  plat_perfil_on(void)                 { return perf_start(); }
 int  plat_cache(int op, char *out)        { return blk_cache(op, out); }
 #ifdef __x86_64__
-/* DISCO: 0 = como esta, 1 = AHCI, 2 = BIOS. Una linea en out (hasta 240) */
+/* DISCO: 0 = como esta, 1 = AHCI (solo leer), 2 = BIOS, 3 = AHCI y que tambien escriba. Una linea en out (hasta 240) */
 static char *ln_txt(char *o, const char *t) { while (*t) *o++ = *t++; *o = 0; return o; }
 static char *ln_num(char *o, u64 v) { char t[24]; int k = 0; do { t[k++] = (char)('0' + v % 10); v /= 10; } while (v); while (k) *o++ = t[--k]; *o = 0; return o; }
 void plat_disco(int op, char *out)
 {
-    u64 l = 0, f = 0;
+    u64 v[4];
     int n;
     char *o = out;
     if (op == 2) {
@@ -96,14 +102,22 @@ void plat_disco(int op, char *out)
         ln_txt(out, "DISCO: POR LA BIOS (GUARDADO)");
         return;
     }
-    if (op == 1) {
+    if (op == 1 || op == 3) {
+        int c = 1;
         ahci_apagar();
-        if (ahci_activar(blk_cache_zona()) > 0 && !cfg_disco) { cfg_disco = 1; keyb_save(kbd_get_layout()); }
+        if (ahci_activar(blk_cache_zona()) > 0) {
+            if (op == 3) {
+                if (ahci_escrituras(1, cfg_sector()) > 0) c = 2;
+                else o = ln_txt(o, "LA PRUEBA DE ESCRITURA NO PASO: SE SIGUE ESCRIBIENDO POR LA BIOS\n");
+            }
+            if (cfg_disco != c) { cfg_disco = c; keyb_save(kbd_get_layout()); }
+        }
     }
-    n = ahci_estado(&l, &f);
+    n = ahci_estado(v);
     if (n > 0) {
         o = ln_txt(o, "DISCO: AHCI (DMA) EN "); o = ln_num(o, (u64)n); o = ln_txt(o, n == 1 ? " DISCO, " : " DISCOS, ");
-        o = ln_num(o, l); o = ln_txt(o, " LECTURAS, "); o = ln_num(o, f); o = ln_txt(o, " FALLOS");
+        o = ln_num(o, v[0]); o = ln_txt(o, " LECTURAS, "); o = ln_num(o, v[1]); o = ln_txt(o, " ESCRITURAS, "); o = ln_num(o, v[2]); o = ln_txt(o, " FALLOS");
+        o = ln_txt(o, v[3] ? "\n  LEE Y ESCRIBE POR AHCI" : "\n  LEE POR AHCI Y ESCRIBE POR LA BIOS (DISCO AHCI ESCRIBE LO CAMBIA)");
     } else {
         o = ln_txt(o, n < 0 ? "DISCO: POR LA BIOS" : "DISCO: POR LA BIOS (AHCI NO ENGANCHO NINGUNO)");
     }
@@ -324,7 +338,11 @@ static int api_fsop_raw(int op, const char *spec, const void *data, unsigned lon
         unsigned long long *o = (unsigned long long *)data;
         return fs_space(spec, o, o + 1);
     }
-    case FSOP_FORMAT: return fs_format(spec, data ? (const char *)data : "BASIC-OS");
+    case FSOP_FORMAT: return fs_format(spec, data ? (const char *)data : "BASIC-OS", spec2 && !memcmp(spec2, "BOSFS", 6));
+#ifdef __x86_64__
+    case FSOP_ATTR_GET: case FSOP_ATTR_SET: case FSOP_ATTR_LIST: case FSOP_ATTR_COPY: case FSOP_FIND:
+        return fs_attr(op, spec, spec2, (char *)data, size > 0x7FFFFFFF ? 0x7FFFFFFF : (int)size);
+#endif
     case FSOP_KIND: {
         int r = fs_space(spec, 0, 0), i;
         const char *k = fs_kind();
@@ -469,7 +487,7 @@ static int api_vgpu(void) { return vgpu_active() ? 2 : vgpu_present() ? 1 : 0; }
 extern const struct wtk_api wtk_core;    /* wtkcore.c */
 const struct kapi kernel_api = {
 #ifdef __x86_64__
-    24,                                         /* 0007: net_state con los ajustes de CONFIG (solo 64 bits) */
+    26,                                         /* 0007: net_state con los ajustes de CONFIG; 0008: y la zona horaria (solo 64 bits) */
 #else
     KAPI_VER,
 #endif
@@ -665,7 +683,7 @@ int plat_peek(unsigned int addr)
 
 void plat_poke(unsigned int addr, int v)
 {
-    if (addr == C64_BORDER) { vga_set_border(v); return; }
+    if (addr == C64_BORDER) { vga_set_border(v & 15); return; }
     if (addr == C64_BG)     { vga_set_bg(v); return; }
     if (addr == C64_FG)     { vga_set_fg(v); return; }
     if (!ram_ok(addr))      return;
@@ -724,11 +742,17 @@ static int keyb_load(void)
     cfg_cpu = sec[14] <= SMP_TODO ? sec[14] : 0;  /* NUCLEOS (0 = no se eligio: ayudantes) */
     cfg_tema = sec[15];
 #ifdef __x86_64__
-    cfg_disco = sec[16] == 1;
+    cfg_disco = sec[16] <= 2 ? sec[16] : 0;
+    cfg_zona = (short)(sec[17] | sec[18] << 8);
+    if (cfg_zona < -720 || cfg_zona > 840) cfg_zona = 0;
+    cfg_local = sec[19] == 1;
 #endif
     return sec[8] < KB_COUNT ? sec[8] : -1;
 }
 
+#ifdef __x86_64__
+static u32 cfg_sector(void) { return KEYB_LBA; }
+#endif
 static int keyb_save(int l)
 {
     u8 sec[512];
@@ -745,6 +769,8 @@ static int keyb_save(int l)
     sec[15] = (u8)cfg_tema;
 #ifdef __x86_64__
     sec[16] = (u8)cfg_disco;
+    sec[17] = (u8)cfg_zona; sec[18] = (u8)(cfg_zona >> 8);
+    sec[19] = (u8)cfg_local;
 #endif
     return plat_disk_write(KEYB_LBA, sec);
 }
@@ -848,7 +874,7 @@ static void keyb_boot(void)
         vga_tema(cfg_tema - 1);
 #ifdef __x86_64__
     if (cfg_disco)                                      /* DISCO AHCI guardado: se vuelve a enganchar */
-        ahci_activar(blk_cache_zona());
+        if (ahci_activar(blk_cache_zona()) > 0 && cfg_disco == 2) ahci_escrituras(0, 0);
 #endif
     if (cfg_mw && vgpu_present())                       /* resolucion guardada con MONITOR (virtio-gpu) */
         moved = monitor_apply(cfg_mw, cfg_mh) == 0;
@@ -874,6 +900,58 @@ static void keyb_boot(void)
     keyb_apply(r, r != saved);
     vga_puts("(PARA CAMBIARLO DESPUES: KEYB, KEYB ES, KEYB LA O KEYB US)\n\n");
 }
+
+#ifdef __x86_64__
+/* lo que hay que restarle al reloj de la placa para tener UTC, en segundos (user.c) */
+int reloj_utc_resta(void) { return cfg_local ? cfg_zona * 60 : 0; }
+
+/* comando CRASH de BASIC (0008): truena el kernel a proposito, para probar la Purple Display. -1 = numero que no hay */
+int plat_crash(int n)
+{
+    if (n == 0) __asm__ volatile("xorl %%ecx, %%ecx; movl $1, %%eax; cltd; idivl %%ecx" ::: "eax", "ecx", "edx", "cc");   /* con 1/z, GCC evita la division */
+    else if (n == 6) __asm__ volatile("ud2");
+    else if (n == 13) (void)*(volatile u8 *)0x8000000000000000ull;      /* direccion no canonica */
+    else if (n == 14) *(volatile u8 *)0x00007F0000000000ull = 1;        /* pagina que no existe */
+    return -1;
+}
+
+/* comando ZONA de BASIC (0008): ZONA, ZONA -6, ZONA 5.5, ZONA 5:30, ZONA UTC / ZONA LOCAL (como esta el reloj de la placa) */
+int plat_zona(const char *a)
+{
+    char ln[24], *o = ln;
+    int z, neg = 0, h = 0, m = 0, n = 0;
+    while (*a == ' ') a++;
+    if ((a[0] & ~32) == 'U' && (a[1] & ~32) == 'T' && (a[2] & ~32) == 'C') cfg_local = 0;
+    else if ((a[0] & ~32) == 'L' && (a[1] & ~32) == 'O' && (a[2] & ~32) == 'C') cfg_local = 1;
+    else if (*a) {
+        if (*a == '-' || *a == '+') neg = *a++ == '-';
+        while (*a >= '0' && *a <= '9' && n < 2) { h = h * 10 + *a++ - '0'; n++; }
+        if (!n) return -1;
+        if (*a == '.') {                                /* decimal: .5 = media hora, .75 = 45 minutos */
+            int d = 0, p = 1;
+            for (a++; *a >= '0' && *a <= '9' && p < 100; a++) { d = d * 10 + *a - '0'; p *= 10; }
+            m = d * 60 / p;
+        } else if (*a == ':') {
+            for (a++, n = 0; *a >= '0' && *a <= '9' && n < 2; n++) m = m * 10 + *a++ - '0';
+        }
+        while (*a == ' ') a++;
+        z = h * 60 + m;
+        if (neg) z = -z;
+        if (*a || m > 59 || z < -720 || z > 840) return -1;
+        cfg_zona = z;
+    } else n = -1;                                      /* ZONA solo: ver */
+    z = cfg_zona < 0 ? -cfg_zona : cfg_zona;
+    *o++ = cfg_zona < 0 ? '-' : '+';
+    *o++ = (char)('0' + z / 600); *o++ = (char)('0' + z / 60 % 10); *o++ = ':';
+    *o++ = (char)('0' + z % 60 / 10); *o++ = (char)('0' + z % 10); *o = 0;
+    if (n >= 0 && keyb_save(kbd_get_layout()))
+        vga_puts("(NO SE PUDO GUARDAR EN EL DISCO)\n");
+    vga_puts("ZONA: UTC");
+    vga_puts(ln);
+    vga_puts(cfg_local ? "   RELOJ DE LA PLACA: EN HORA LOCAL\n" : "   RELOJ DE LA PLACA: EN UTC\n");
+    return 0;
+}
+#endif
 
 /* comando NUCLEOS de BASIC: sin argumento lista los nucleos; NUCLEOS SMP / AYUDANTES / UNO lo cambia (al reiniciar) */
 int plat_nucleos(const char *arg)
@@ -1219,6 +1297,7 @@ int net_state(int op, unsigned v)
 {
     int b, d, f;
     if (op == 1) { net_ip = v; return 0; }
+    if (op == 12) { vga_borde(v); return 0; }          /* 0008 (32 y 64 bits): color del anillo que pide el fondo */
 #ifdef __x86_64__
     /* kapi 24 (CONFIG): 2 = la IP (orden de red); 3 = el teclado (KB_*), 4 = ponerlo (v) y guardarlo;
      * 5 = el modo de nucleos guardado (el del proximo arranque), 6 = guardarlo (v = SMP_UNO..SMP_TODO) */
@@ -1227,6 +1306,13 @@ int net_state(int op, unsigned v)
     if (op == 4) { if (v >= KB_COUNT) return -1; kbd_set_layout((int)v); return keyb_save((int)v) ? -1 : 0; }
     if (op == 5) return cfg_cpu ? cfg_cpu : smp_mode_now();
     if (op == 6) { if (v < 1 || v > SMP_TODO) return -1; cfg_cpu = (int)v; return keyb_save(kbd_get_layout()) ? -1 : 0; }
+    /* kapi 25 (0008): 7 = la zona horaria (minutos respecto a UTC, con signo), 8 = guardarla;
+     * 9 = 1 si el reloj de la placa esta en hora local (0 = UTC), 10 = guardarlo */
+    if (op == 11) return (int)reloj_utc();              /* la hora en UTC (sin signo), para los certificados de TLS */
+    if (op == 7) return cfg_zona;
+    if (op == 8) { if ((int)v < -720 || (int)v > 840) return -1; cfg_zona = (int)v; return keyb_save(kbd_get_layout()) ? -1 : 0; }
+    if (op == 9) return cfg_local;
+    if (op == 10) { if (v > 1) return -1; cfg_local = (int)v; return keyb_save(kbd_get_layout()) ? -1 : 0; }
 #endif
     return (pci_find(2, 0, -1, 0, &b, &d, &f) ? 1 : 0) | (net_ip ? 2 : 0);
 }
@@ -1234,6 +1320,28 @@ int net_state(int op, unsigned v)
 static void live_prog(int pct)               /* la barra del arranque mientras se copia el CD a RAM */
 {
     vga_splash(15 + pct * 25 / 100, "CARGANDO EL SISTEMA EN RAM (LIVE)");
+}
+
+/* del 24 de noviembre al 1 de enero, el logo del arranque lleva gorro. En 64 bits, con la fecha de aqui (UTC + ZONA);
+ * en 32 bits no hay ZONA: la fecha de la placa tal cual */
+static int es_navidad(void)
+{
+    int m, d;
+#ifdef __x86_64__
+    int doe, yoe, doy, mp;
+    doe = (int)((((long)reloj_utc() + cfg_zona * 60) / 86400 + 719468) % 146097);      /* fecha civil a partir de los dias */
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp = (5 * doy + 2) / 153;
+    d = doy - (153 * mp + 2) / 5 + 1;
+    m = mp < 10 ? mp + 3 : mp - 9;
+#else
+    outb(0x70, 8); m = inb(0x71);
+    outb(0x70, 7); d = inb(0x71);
+    outb(0x70, 0x0B);
+    if (!(inb(0x71) & 4)) { m = (m & 15) + (m >> 4) * 10; d = (d & 15) + (d >> 4) * 10; }
+#endif
+    return (m == 11 && d >= 24) || m == 12 || (m == 1 && d == 1);
 }
 
 void kmain(void)
@@ -1248,6 +1356,9 @@ void kmain(void)
     *(volatile u32 *)0xB2F0004ul = 0;           /* "hay un programa de la tienda con ventana" y ya no se podria abrir otro */
     irq_init();
     vga_init();
+    keyb_load();                            /* 0008: antes que nada, el tema (el color del anillo) y la zona horaria */
+    if (cfg_tema) vga_tema(cfg_tema - 1);
+    vga_splash_navidad(es_navidad());
     vga_splash(0, "INICIANDO...");
     audio_tune_boot();                      /* suena desde que aparece la B (no bloquea; sin tarjeta de sonido no hace nada) */
     mouse_init();
@@ -1294,6 +1405,7 @@ void kmain(void)
         vga_puts(mn[smp_mode_now()]);
         vga_puts("  (PARA CAMBIARLO: NUCLEOS; ESC AL ARRANCAR = UNO)\n\n");
     }
+    perf_precarga();                        /* los nombres de funcion para la Purple Display */
 #ifdef BOS_MINI
     { void mini_init_loop(void); mini_init_loop(); }    /* BOS Kernel: init en ring 3 (nobasic.c) */
 #endif

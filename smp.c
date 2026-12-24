@@ -403,6 +403,14 @@ void smp_park(void)
     la[0x300 / 4] = 0x000C4500u;            /* INIT, a todos menos a mi */
 }
 
+/* Purple Display: un NMI a los demas nucleos; el que lo recibe se queda parado (nmi_entry, irq.c). No sirve un INIT: si el que
+ * fallo no es el nucleo 0, el INIT reiniciaria al 0 y con el la maquina. */
+void smp_panico(void)
+{
+    if (!smp_started || !lapic) return;
+    lw(0x300, 0x000C4400u);
+}
+
 /* al arrancar (kmain), con el modo guardado */
 static u8 font_hi[0x800];                /* 0x7000-0x77FF: la mitad alta de la fuente, mientras esta el trampolin */
 

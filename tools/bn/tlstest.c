@@ -1,5 +1,5 @@
 /* tlstest.c - prueba el cliente TLS 1.3 de BN en Linux, contra un servidor real (sockets).
- * uso: tlstest <host> <puerto> [ruta]      (ej: tlstest 127.0.0.1 8443 /) */
+ * uso: tlstest <host> <puerto> [ruta] [raices.der] [hora UTC en segundos; por omision, ahora] [excepciones]      (ej: tlstest 127.0.0.1 8443 /) */
 #include "tls.h"
 #include <stdio.h>
 #include <string.h>
@@ -36,9 +36,11 @@ int main(int argc, char **argv)
     static u8 roots[16384];
     c.log = s_log;
     if (rootfile) { FILE *rf = fopen(rootfile, "rb"); if (rf) { int rl = (int)fread(roots, 1, sizeof roots, rf); fclose(rf); tls_trust(&c, roots, rl); fprintf(stderr, "raíz de confianza: %s (%d bytes)\n", rootfile, rl); } }
+    c.ahora = argc > 5 ? (u32)strtoul(argv[5], 0, 10) : (u32)time(0);
+    { static char ex[8192]; FILE *ef = argc > 6 ? fopen(argv[6], "r") : 0; if (ef) { fread(ex, 1, sizeof ex - 1, ef); fclose(ef); c.excep = ex; } }
     tls_seed((u32)time(0) ^ (u32)getpid());
     if (tls_connect(&c, &fd, s_send, s_recv, host)) { fprintf(stderr, "handshake FALLO\n"); return 1; }
-    fprintf(stderr, "== handshake TLS 1.3 OK == (certificado %s)\n", c.verified ? "VERIFICADO contra la raíz" : "sin raíz / no verificado");
+    fprintf(stderr, "== handshake TLS 1.3 OK == (certificado %s)\n", c.verified == 2 ? "ACEPTADO por excepcion" : c.verified ? "VERIFICADO contra la raíz" : "sin raíz / no verificado");
 
     n = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: BN/1\r\nConnection: close\r\n\r\n", path, host);
     if (tls_write(&c, (u8 *)req, n)) { fprintf(stderr, "write FALLO\n"); return 1; }

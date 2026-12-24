@@ -1,3 +1,48 @@
+# 0008 Release final (23 de diciembre de 2026)
+
+Sigue a la 0007. Notas para bajar y probar: `docs/RELEASE-0008.md`. El plan está en `docs/PLAN.md`.
+
+* **Logo nuevo**: la B dentro de una ventana del sistema (`docs/LOGO.md`), con icono `BOS.ICB`. Está en el arranque,
+  el botón INICIO, el cubo B 3D, el fondo COMPUTADORA, `BASICOS.PNG`, `LOGOGIRA.GIF` y el hub.
+* **Pantalla de arranque con el logo nuevo**, ondeando como antes. Del 24 de noviembre al 1 de enero lleva un **gorro rojo**,
+  según la fecha de aquí (UTC + `ZONA`; en 32 bits, la fecha de la placa).
+* **El anillo de la pantalla cambia de color**: cada tema trae el suyo y los fondos pueden poner otro (PLASMA, FUEGO,
+  GALAXIA, AURORA y TUNEL lo mueven; con una foto es el promedio de su orilla). CONFIG → BORDE DEL FONDO lo apaga.
+  `POKE 53280` sigue mandando hasta el siguiente `TEMA`.
+* **TLS más estricto**: BN rechaza certificados vencidos o que todavía no valen, y los firmados por alguien que no es una
+  autoridad (antes, quien tuviera un certificado de su propia página podía firmar uno para cualquier otra y salía
+  `VERIFICADO`). No reintenta con un certificado malo. Si el reloj está mal, avisa y sigue sin confirmar la identidad.
+  Prueba: `make bn-cert-test`.
+* **BN cancela si no sabe con quién habla**: antes, un certificado hecho en casa solo daba un aviso y seguía. Ahora no se
+  abre, y tampoco se intenta por iPXE. Para un servidor tuyo: `BN "confiar miserver.local:8443"` enseña la huella y pregunta;
+  `BN "olvidar miserver.local"` lo quita. Se guarda en `/ETC/TLS.CFG` y vale solo para ese certificado: si cambia, hay
+  que aceptarlo otra vez. Sin `ROOTS.DER` no se revisa nada, como antes.
+* **Purple Display** (`docs/PURPLE-DISPLAY.md`): el "ERROR GRAVE" es ahora una pantalla morada completa que dice en español
+  qué pasó, en qué función y desde dónde. Para los demás núcleos, copia todo al puerto serie (`-serial stdio`) y con una
+  tecla reinicia. Los nombres de función se cargan al arrancar con 768 MB de RAM o más. Solo 64 bits.
+* **`CRASH 0|6|13|14`**: truena el sistema a propósito para probarla. Solo root.
+* **BOSFS** (`docs/BOSFS.md`), la mejora de BFS y **el sistema de archivos por defecto**, con atributos como los de BeOS/Haiku y grupos como los de XFS: grupos de 128 MB, fechas, atributos, CRC32C en los metadatos y
+  volúmenes que crecen solos al agrandar la partición. INSTALL y `make super` lo usan.
+  **Los discos BFS siguen sirviendo**, leer y escribir. El BASIC de 32 bits lee BOSFS pero no escribe en él. Para usar el BFS de
+  antes: opción 2 de INSTALL o `make super DISK_FS=bfs`.
+* **Atributos**: `ATTR "F"`, `ATTR "F","AUTOR"`, `ATTR "F","AUTOR","CARLOS"` y `FIND "AUTOR=CAR*"`. PKG guarda la versión de
+  lo que instala y dice de cuál a cuál pasó. Por la kapi, `FSOP_ATTR_*` y `FSOP_FIND`.
+* **`DISCO AHCI ESCRIBE`**: las escrituras también van por AHCI, después de una prueba. Antes solo las lecturas.
+* `ls -l` de anillo 3 muestra la fecha de verdad de cada archivo en BOSFS.
+* INSTALL: FAT32 y FAT16 son ahora las opciones 3 y 4.
+* `tools/mkbfs`: `--bfs` (ahora crea BOSFS si no dices nada), `attr`, `buscar` y `crecer`. Pruebas: `make bosfs-test`; disco: `make bosfs`.
+* **Tema 98BOS** (`TEMA 4` o CONFIG) y **fondo W98**, verde azulado liso. **98BOS2** (`TEMA 5`) cambia el escritorio entero:
+  pone el fondo W98, deja el marco gris del tema y los nombres de los iconos sin caja, azules con el ratón encima.
+* **Zona horaria**: comando `ZONA` y lista en CONFIG → FECHA Y HORA. La barra muestra la hora de tu zona, y anillo 3 recibe
+  siempre UTC. De fábrica, `ZONA 0` con la placa en UTC: igual que antes. Solo 64 bits.
+* **kapi 26** (64 bits): `K->net_state` 7 a 11, la zona y la hora; y 12, el color del anillo (también en 32 bits). `K->fsop` 7 a 11, atributos; y `FSOP_FORMAT` con `spec2 = "BOSFS"`.
+* Las opciones de una sola elección (`wt_radio`) son redondas; las casillas siguen cuadradas.
+* Arreglo: en la pantalla de arranque, los mensajes largos se salían por la derecha y dejaban puntos sin borrar.
+* Arreglo: el título de una ventana sin foco y la ventana activa en la barra casi no se leían.
+* Arreglo: al cambiar de tema con un fondo quieto (LISO, AZUL), la barra y los marcos se quedaban con los colores de antes.
+* El kernel de 32 bits se compila con `-Oz` (gcc 12 o más nuevo): la 0007 cabía por 8 bytes; además `/SYS` empieza 16 sectores después, así
+  que el tope pasó de 306 a 322 sectores.
+
 # 0007 Release final (19 de diciembre de 2026)
 
 Sigue a la 0654, que cuenta como la 0006. Notas para bajar y probar: `docs/RELEASE-0007.md`.

@@ -71,6 +71,7 @@ void vga_clear(void);
 #define SPLASH_MS 1500
 
 void vga_splash(int pct, const char *msg);
+void vga_splash_navidad(int si);         /* 0008: el logo con gorro (antes del primer vga_splash) */
 void vga_splash_end(void);
 void vga_splash_tick(void);              /* repinta un cuadro de la bandera (si ya pasaron 40 ms) */
 void vga_splash_wait(int min_ms);        /* mantiene la pantalla de carga al menos min_ms; una tecla la salta */
@@ -140,6 +141,7 @@ int  vga_capa_put(int r, int c, unsigned g, int fg, int bg);  /* glifo 0 = borra
 void vga_capa_limpia(void);                    /* fuente del logo: 1 on, 0 off, -1 solo preguntar */
 void fb_repal(void);
 int  vga_pal_set(int first, int n, const unsigned *rgbv);   /* kapi v20 */
+void vga_borde(u32 c);                                      /* 0008: anillo de la pantalla (0xRRGGBB; todo unos = el del tema) */
 int  net_state(int op, unsigned v);                         /* kapi v20 */
 /* smp.c: varios nucleos (kapi v21) */
 int  cpu_self(void);
@@ -211,7 +213,8 @@ struct blk {
     blk_scsi_fn scsi;                   /* comandos SCSI (lectoras de CD); NULL = no */
     void *priv;
     u8  *ram;                           /* ISO live: el disco entero copiado a RAM (lee y escribe aqui) */
-    blk_read_fn nat;                    /* lectura nativa (ahci.c) en vez de la BIOS; NULL = BIOS. Escribe por BIOS */
+    blk_read_fn nat;                    /* lectura nativa (ahci.c) en vez de la BIOS; NULL = BIOS */
+    int (*natw)(struct blk *b, u64 lba, int n, const void *buf);   /* y escritura nativa; NULL = BIOS */
 };
 int  blk_count(void);
 struct blk *blk_get(int i);
@@ -223,15 +226,26 @@ struct blk *blk_boot_ram(void);          /* la de arranque si esta en RAM (live)
 int  blk_api(const char *name, int op, u64 lba, unsigned n, void *buf);
 int  blk_cache(int op, char *out);       /* CACHE: 0 estado, 1 vaciar, 2 apagar, 3 encender -> linea en out */
 int  blk_read_bios(struct blk *b, u64 lba, int n, void *buf);   /* siempre por la BIOS (ahci.c compara con esto) */
+int  blk_write_bios(struct blk *b, u64 lba, int n, const void *buf);
 int  blk_ocupado(void);                  /* 64 bits: hay un blk_read/blk_write a medias */
 void perf_panico(u64 rip, u64 rsp);     /* ERROR GRAVE: nombres de funcion (perf.c) */
+void perf_precarga(void);                /* KSYMS.TXT a la RAM al arrancar */
+void panico_puts(const char *t);         /* irq.c: a la pantalla y al puerto serie */
+void vga_panico(void);                   /* vga.c: pantalla morada limpia, sin escritorio ni capas */
+void smp_panico(void);                   /* smp.c: parar los demas nucleos */
 u8  *blk_cache_zona(void);               /* 128 KB al final del banco de la cache (tablas y bufer de ahci.c) */
 int  ahci_activar(u8 *zona);             /* DISCO AHCI: engancha los discos que coincidan; -> cuantos (<0: no) */
 void ahci_apagar(void);                  /* DISCO BIOS */
-int  ahci_estado(u64 *lecturas, u64 *fallos);   /* -> discos con AHCI, o -1 si esta apagado */
+int  ahci_estado(u64 *v);                /* -> discos con AHCI, o -1 si esta apagado; v[4], ver ahci.c */
+int  ahci_escrituras(int probar, u32 cfg);   /* DISCO AHCI ESCRIBE: -> discos que escriben por AHCI */
+int  ahci_flush(struct blk *b);         /* que el disco vacie su cache (0 = bien, o no hay como pedirlo) */
 extern char ahci_diag[200];              /* por que no engancho */
 void blk_add(struct blk *b);            /* alta de un dispositivo (USB) */
 int  blk_line(int i, char *out);
+#ifdef __x86_64__
+u32  reloj_utc(void);                    /* user.c: la hora de la placa en UTC, segundos desde 1970 */
+int  reloj_utc_resta(void);              /* kernel.c: segundos que hay que restar al reloj de la placa para tener UTC */
+#endif
 
 /* mouse.c */
 void mouse_init(void);

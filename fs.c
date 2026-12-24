@@ -1,10 +1,11 @@
-/* fs.c - FAT12/16/32 e ISO9660 (solo lectura, nombres 8.3 / ISO nivel 1) y BFS (bfs.c: lectura y escritura,
+/* fs.c - FAT12/16/32 e ISO9660 (solo lectura, nombres 8.3 / ISO nivel 1), BFS y BOSFS (bfs.c, bosfs.c: lectura y escritura,
  * nombres largos). Sin libc. */
 #include "kernel.h"
 #include "fs.h"
 #include "sys.h"
 #include "kapi.h"
 #include "bfs.h"
+#include "bosfs.h"
 #include "ext4.h"
 
 /* Puertas del sistema de archivos con candado: ver io_pump() en kbd.c */
@@ -15,18 +16,21 @@ static int fs_mkdir_raw(const char *spec);
 static int fs_remove_raw(const char *spec);
 static int fs_rename_raw(const char *spec, const char *to);
 static int fs_space_raw(const char *spec, unsigned long long *free_bytes, unsigned long long *total_bytes);
-static int fs_format_raw(const char *spec, const char *label);
+static int fs_format_raw(const char *spec, const char *label, int bosfs);
 
 #define SECBUF 4096
 
 static struct blk *dev;
 static u32 part_lba;                    /* inicio de la particion (sectores del dispositivo) */
 static int is_iso;
-static int is_bfs;
+static int is_bfs;                      /* 1 = BFS, 2 = BOSFS (en 32 bits solo se lee) */
 static int is_ext;                      /* ext2/3/4 (ext4.c, solo lectura) */
 
 /* ---- BFS: el volumen montado y sus lecturas/escrituras por sectores ---- */
-static struct bfs kbfs;
+static union { struct bfs a; struct bosfs b; } vol;    /* uno solo montado a la vez */
+static int vol_es;                      /* lo que hay en vol: 1 BFS, 2 BOSFS */
+#define kbfs vol.a
+#define kbos vol.b
 /* el diario necesita 512 KB: los ultimos del banco SISTEMA (0xB000000-0xC000000), que nadie mas usa. Fijo y no un
  * banco aparte para no caer encima de la memoria de programas que usan direcciones fijas (INSTALL desde 0xC000000). */
 #define BFS_TXMEM 0xBF80000ull
@@ -45,15 +49,49 @@ static int kb_io(int write, u64 lba, u32 n, u8 *p)
 }
 static int kb_rd(void *ctx, u64 lba, u32 n, void *buf) { (void)ctx; return kb_io(0, lba, n, buf); }
 static int kb_wr(void *ctx, u64 lba, u32 n, const void *buf) { (void)ctx; return kb_io(1, lba, n, (u8 *)buf); }
-static int bfs_try(u32 lba0)
+static u8 *txmem(void) { return ram_ok(BFS_TXMEM + 0x80000ull - 1) ? (u8 *)(unsigned long)BFS_TXMEM : 0; }
+#ifdef __x86_64__
+static int kb_fl(void *ctx) { (void)ctx; return ahci_flush(dev); }
+#endif
+static void vol_para(int cual)
+{
+    if (vol_es != cual) memset(&vol, 0, sizeof vol);
+    vol_es = cual;
+    if (cual == 1) return;
+#ifndef __x86_64__
+    kbos.rd = kb_rd;
+    kbos.tx = txmem();
+#else
+    u64 t;
+    __asm__ volatile("rdtsc; shl $32, %%rdx; or %%rdx, %0" : "=a"(t) : : "rdx");
+    kbos.rd = kb_rd; kbos.wr = kb_wr; kbos.flush = kb_fl;
+    kbos.tx = txmem();
+    kbos.now = reloj_utc();
+    kbos.seed[0] = (u32)t; kbos.seed[1] = (u32)kbos.now; kbos.seed[2] = (u32)(t >> 32) ^ 0xB05F5; kbos.seed[3] = (u32)(t * 0x9E3779B1u);
+#endif
+}
+static int bos_try(u32 lba0, u32 size)
+{
+    part_lba = lba0;
+    vol_para(2);
+    if (bosfs_mount(&kbos, size)) return FS_EFMT;
+    is_bfs = 2;
+    is_iso = 0;
+    return FS_OK;
+}
+static int bfs_try(u32 lba0, u32 size)
 {
     part_lba = lba0;
     if (dev->bps != 512)
         return FS_EFMT;
+    {
+        u8 s[512];
+        if (blk_read(dev, lba0, 1, s) || memcmp(s, "BFS-BOS1", 8)) return bos_try(lba0, size);
+    }
+    vol_para(1);
     kbfs.rd = kb_rd;
     kbfs.wr = kb_wr;
-    if (!kbfs.tx && ram_ok(BFS_TXMEM + 0x80000ull - 1))  /* memoria para el diario (sin ella: solo leer) */
-        kbfs.tx = (u8 *)(unsigned long)BFS_TXMEM;
+    if (!kbfs.tx) kbfs.tx = txmem();                    /* memoria para el diario (sin ella: solo leer) */
     if (bfs_mount(&kbfs))
         return FS_EFMT;
     is_bfs = 1;
@@ -83,7 +121,8 @@ static int bfs_err(int e)
     case BFS_ENOTEMPTY: return FS_ENOTEMPTY;
     case BFS_ENAME: return FS_ENAME;
     case BFS_E2BIG: return FS_E2BIG;
-    case BFS_EBUSY: return FS_EROFS;
+    case BFS_EBUSY: case BOSFS_EROFS: return FS_EROFS;
+    case BOSFS_ENOATTR: return FS_ENOATTR;
     }
     return FS_EIO;
 }
@@ -479,7 +518,7 @@ static int mount_spec(const char *spec, const char **rest)
             return FS_OK;
         for (i = 0; i < 4; i++) {
             u8 t = mbr[446 + i * 16 + 4];
-            if (t == BFS_PTYPE && mbr[510] == 0x55 && bfs_try(le32(mbr + 446 + i * 16 + 8)) == FS_OK)
+            if (t == BFS_PTYPE && mbr[510] == 0x55 && bfs_try(le32(mbr + 446 + i * 16 + 8), le32(mbr + 446 + i * 16 + 12)) == FS_OK)
                 return FS_OK;
             if (t == 0x83 && mbr[510] == 0x55 && ext_try(le32(mbr + 446 + i * 16 + 8)) == FS_OK)
                 return FS_OK;
@@ -492,7 +531,7 @@ static int mount_spec(const char *spec, const char **rest)
     if (part < 1 || part > 4 || mbr[510] != 0x55 || mbr[511] != 0xAA)
         return FS_EFMT;
     if (mbr[446 + (part - 1) * 16 + 4] == BFS_PTYPE)
-        return bfs_try(le32(mbr + 446 + (part - 1) * 16 + 8));
+        return bfs_try(le32(mbr + 446 + (part - 1) * 16 + 8), le32(mbr + 446 + (part - 1) * 16 + 12));
     if (mbr[446 + (part - 1) * 16 + 4] == 0x83)        /* Linux: ext2/3/4 */
         return ext_try(le32(mbr + 446 + (part - 1) * 16 + 8));
     return fat_mount(le32(mbr + 446 + (part - 1) * 16 + 8));
@@ -587,6 +626,14 @@ static int fs_dir_raw(const char *spec, fs_cb cb)
     if (r)
         return r;
     user_cb = cb;
+    if (is_bfs == 2) {
+        struct bosfs_inode in;
+        u32 ino;
+        r = bosfs_lookup(&kbos, rest, &ino, &in);
+        if (r)
+            return bfs_err(r);
+        return in.type != BOSFS_T_DIR ? FS_ENOENT : bfs_err(bosfs_list(&kbos, ino, bfs_list_cb, NULL));
+    }
     if (is_bfs) {
         struct bfs_inode in;
         u32 ino;
@@ -612,6 +659,7 @@ static int fs_dir_raw(const char *spec, fs_cb cb)
     return walk_dir(e.clus, e.size, list_cb, NULL);
 }
 
+unsigned int fs_fecha;
 static int fs_read_raw(const char *spec, char *buf, int max, unsigned int *total)
 {
     const char *rest;
@@ -619,11 +667,26 @@ static int fs_read_raw(const char *spec, char *buf, int max, unsigned int *total
     u32 left, got = 0;
     int r;
 
+    fs_fecha = 0;
     if (is_sys(spec, &rest))
         return sys_read(rest, buf, max, total);
     r = mount_spec(spec, &rest);
     if (r)
         return r;
+    if (is_bfs == 2) {
+        struct bosfs_inode in;
+        long long n;
+        r = bosfs_lookup(&kbos, rest, 0, &in);
+        if (r)
+            return bfs_err(r);
+        fs_fecha = (unsigned int)in.mtime;
+        if (in.type == BOSFS_T_DIR)
+            return FS_EISDIR;
+        if (total)
+            *total = in.size > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned int)in.size;
+        n = bosfs_read(&kbos, &in, 0, buf, (u64)(in.size < (u64)(unsigned)max ? in.size : (u64)(unsigned)max));
+        return n < 0 ? FS_EIO : (int)n;
+    }
     if (is_bfs) {
         struct bfs_inode in;
         long long n;
@@ -1299,7 +1362,12 @@ static int fat_mkfs(u32 start, u32 size, int f32, const char *label)
     return fat_mount(start);
 }
 
-/* ---- escritura: BFS o FAT16/32 ---- */
+/* ---- escritura: BFS, BOSFS o FAT16/32 ---- */
+#ifdef __x86_64__
+#define SI_BOS(x) if (is_bfs == 2) return bfs_err(x)
+#else
+#define SI_BOS(x) ((void)0)                      /* en 32 bits wmount ya dijo que es de solo lectura */
+#endif
 static int wmount(const char *spec, const char **rest)
 {
     int r;
@@ -1308,6 +1376,8 @@ static int wmount(const char *spec, const char **rest)
     r = mount_spec(spec, rest);
     if (r)
         return r;
+    if (is_bfs == 2)
+        return kbos.ro ? FS_EROFS : FS_OK;
     if (is_bfs)
         return kbfs.tx ? FS_OK : FS_EROFS;
     if (is_iso || is_ext || (fat_type != 16 && fat_type != 32) || bpb_bps != 512)
@@ -1321,6 +1391,7 @@ static int fs_write_raw(const char *spec, const void *data, unsigned int size)
     const char *rest;
     int r = wmount(spec, &rest);
     if (r) return r;
+    SI_BOS(bosfs_write(&kbos, rest, data, size));
     return is_bfs ? bfs_err(bfs_write(&kbfs, rest, data, size)) : fat_wfile(rest, data, size);
 }
 
@@ -1329,6 +1400,7 @@ static int fs_mkdir_raw(const char *spec)
     const char *rest;
     int r = wmount(spec, &rest);
     if (r) return r;
+    SI_BOS(bosfs_mkdir(&kbos, rest));
     return is_bfs ? bfs_err(bfs_mkdir(&kbfs, rest)) : fat_wmkdir(rest);
 }
 
@@ -1337,6 +1409,7 @@ static int fs_remove_raw(const char *spec)
     const char *rest;
     int r = wmount(spec, &rest);
     if (r) return r;
+    SI_BOS(bosfs_remove(&kbos, rest));
     return is_bfs ? bfs_err(bfs_remove(&kbfs, rest)) : fat_wremove(rest);
 }
 
@@ -1351,6 +1424,7 @@ static int fs_rename_raw(const char *spec, const char *to)
             to += i + 1;
             break;
         }
+    SI_BOS(bosfs_rename(&kbos, rest, to));
     return is_bfs ? bfs_err(bfs_rename(&kbfs, rest, to)) : fat_wrename(rest, to);
 }
 
@@ -1371,6 +1445,11 @@ static int fs_space_raw(const char *spec, unsigned long long *free_bytes, unsign
         if (total_bytes) *total_bytes = (u64)nclusters * cs;
         return FS_OK;
     }
+    if (is_bfs == 2) {
+        if (free_bytes) *free_bytes = kbos.sb.free_blocks * BOSFS_BS;
+        if (total_bytes) *total_bytes = bosfs_data_blocks(&kbos) * BOSFS_BS;
+        return FS_OK;
+    }
     if (free_bytes) *free_bytes = kbfs.sb.free_blocks * BFS_BS;
     if (total_bytes) *total_bytes = (kbfs.sb.nblocks - kbfs.sb.data_start) * BFS_BS;
     return FS_OK;
@@ -1378,14 +1457,104 @@ static int fs_space_raw(const char *spec, unsigned long long *free_bytes, unsign
 
 const char *fs_kind(void)
 {
-    if (is_bfs) return "BFS";
+    if (is_bfs) return is_bfs == 2 ? "BOSFS" : "BFS";
     if (is_ext) return "EXT4";
     if (is_iso) return "ISO9660";
     return fat_type == 32 ? "FAT32" : (fat_type == 16 ? "FAT16" : "FAT12");
 }
 
-/* da formato BFS a la particion N del disco (su tipo en el MBR tiene que ser 0xB0): "HD1.1:" */
-static int fs_format_raw(const char *spec, const char *label)
+#ifdef __x86_64__
+const char *fs_aviso(void)
+{
+    static const char *const t[] = { "", "SOLO LECTURA: FALTA RAM PARA EL DIARIO", "SOLO LECTURA: SUPERBLOQUE DANADO, SE USA LA COPIA. SACA TUS ARCHIVOS",
+        "SOLO LECTURA: LA PARTICION ES MAS CHICA QUE EL VOLUMEN", "SOLO LECTURA: LO HIZO UN BASIC-OS MAS NUEVO", "SOLO LECTURA: FALLO UNA ESCRITURA" };
+    return is_bfs == 2 ? t[kbos.ro] : "";
+}
+
+/* ---- atributos (solo BOSFS) ---- */
+struct abuf { char *b; int n, max; const char *spec; };
+static void ab_mete(struct abuf *a, const char *t, int l)
+{
+    int i;
+    for (i = 0; i < l; i++, a->n++) if (a->n < a->max) a->b[a->n] = t[i];
+}
+static int at_lista(void *ctx, const char *n, int nl, int type, const void *v, int vl)
+{
+    struct abuf *a = ctx;
+    ab_mete(a, n, nl); ab_mete(a, "=", 1);
+    if (type == BOSFS_A_TEXT) ab_mete(a, v, vl); else ab_mete(a, "(BINARIO)", 9);
+    ab_mete(a, "\n", 1);
+    return 0;
+}
+static int at_halla(void *ctx, const char *path)
+{
+    struct abuf *a = ctx;
+    int l = 0;
+    while (a->spec[l] != ':') l++;
+    if (a->n + l + 2 + (int)strlen(path) > a->max) return 1;
+    ab_mete(a, a->spec, l + 1); ab_mete(a, path, (int)strlen(path)); ab_mete(a, "\n", 1);
+    return 0;
+}
+static u8 at_tmp[BOSFS_AMAX + 512];     /* los del origen, mientras se monta el destino */
+static struct { u8 *b; int n; } at_c;
+static int at_junta(void *ctx, const char *n, int nl, int type, const void *v, int vl)
+{
+    int t = 4 + nl + 1 + vl;                /* tipo, largo del nombre, largo del valor (2), nombre + 0, valor */
+    (void)ctx;
+    if (at_c.n + t > (int)sizeof at_tmp) return 1;
+    at_c.b[at_c.n] = (u8)type; at_c.b[at_c.n + 1] = (u8)nl;
+    at_c.b[at_c.n + 2] = (u8)vl; at_c.b[at_c.n + 3] = (u8)(vl >> 8);
+    memcpy(at_c.b + at_c.n + 4, n, (size_t)nl);
+    at_c.b[at_c.n + 4 + nl] = 0;
+    memcpy(at_c.b + at_c.n + 5 + nl, v, (size_t)vl);
+    at_c.n += t;
+    return 0;
+}
+int fs_attr(int op, const char *spec, const char *arg, char *buf, int size)
+{
+    const char *rest;
+    struct abuf a;
+    int r;
+    if (io_in_pump) return FS_EIO;
+    if (is_sys(spec, &rest)) return FS_ENOSUP;
+    r = mount_spec(spec, &rest);
+    if (r) return r;
+    if (is_bfs != 2) return FS_ENOSUP;
+    a.b = buf; a.n = 0; a.max = size; a.spec = spec;
+    switch (op) {
+    case FSOP_ATTR_GET:
+        r = bosfs_attr_get(&kbos, rest, arg, 0, buf, size);
+        return r < 0 ? bfs_err(r) : r;
+    case FSOP_ATTR_SET:
+        return bfs_err(bosfs_attr_set(&kbos, rest, arg, BOSFS_A_TEXT, buf, size ? size : -1));
+    case FSOP_ATTR_LIST:
+        r = bosfs_attr_list(&kbos, rest, at_lista, &a);
+        return r ? bfs_err(r) : a.n;
+    case FSOP_FIND:
+        r = bosfs_find(&kbos, arg, at_halla, &a);
+        return r ? bfs_err(r) : a.n;
+    case FSOP_ATTR_COPY: {
+        int p, puestos = 0;
+        at_c.b = at_tmp; at_c.n = 0;
+        r = bosfs_attr_list(&kbos, rest, at_junta, 0);
+        if (r || !at_c.n) return bfs_err(r);
+        r = is_sys(arg, &rest) ? FS_ENOSUP : wmount(arg, &rest);
+        if (r) return r;
+        if (is_bfs != 2) return FS_ENOSUP;
+        for (p = 0; p < at_c.n; puestos++) {
+            int nl = at_tmp[p + 1], vl = at_tmp[p + 2] | at_tmp[p + 3] << 8;
+            if ((r = bosfs_attr_set(&kbos, rest, (char *)at_tmp + p + 4, at_tmp[p], at_tmp + p + 5 + nl, vl))) return bfs_err(r);
+            p += 5 + nl + vl;
+        }
+        return puestos;
+    }
+    }
+    return FS_ENOENT;
+}
+#endif
+
+/* da formato BFS (o BOSFS) a la particion N del disco (su tipo en el MBR tiene que ser 0xB0): "HD1.1:" */
+static int fs_format_raw(const char *spec, const char *label, int bosfs)
 {
     int n = 0, len, part = 0, di, i;
     u8 mbr[512];
@@ -1417,10 +1586,20 @@ static int fs_format_raw(const char *spec, const char *label)
         if (t != BFS_PTYPE) return FS_EFMT;
     }
     part_lba = start;
+#ifdef __x86_64__
+    if (bosfs) {
+        vol_para(2);
+        if (!kbos.tx) return FS_ENOSPC;
+        i = bosfs_mkfs(&kbos, size, label);
+        return bfs_err(i ? i : bosfs_mount(&kbos, size));
+    }
+#else
+    if (bosfs) return FS_EFMT;                      /* el kernel de 32 bits no lo trae */
+#endif
+    vol_para(1);
     kbfs.rd = kb_rd;
     kbfs.wr = kb_wr;
-    if (!kbfs.tx && ram_ok(BFS_TXMEM + 0x80000ull - 1))
-        kbfs.tx = (u8 *)(unsigned long)BFS_TXMEM;
+    if (!kbfs.tx) kbfs.tx = txmem();
     if (!kbfs.tx)
         return FS_ENOSPC;
     i = bfs_mkfs(&kbfs, size, label);
@@ -1528,9 +1707,9 @@ int fs_space(const char *spec, unsigned long long *free_bytes, unsigned long lon
     return fs_space_raw(spec, free_bytes, total_bytes);
 }
 
-int fs_format(const char *spec, const char *label)
+int fs_format(const char *spec, const char *label, int bosfs)
 {
     if (io_in_pump)
         return -1;                      /* se esta atendiendo el escritorio en medio de otra operacion de disco: ocupado */
-    return fs_format_raw(spec, label);
+    return fs_format_raw(spec, label, bosfs);
 }

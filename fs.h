@@ -14,6 +14,8 @@
 #define FS_EEXIST  -9
 #define FS_ENOTEMPTY -10
 #define FS_ENAME   -11
+#define FS_ENOATTR -12      /* no tiene ese atributo */
+#define FS_ENOSUP  -13      /* ese disco no guarda atributos (solo BOSFS) */
 
 typedef void (*fs_cb)(const char *name, unsigned int size, int isdir);
 
@@ -30,6 +32,11 @@ int fs_remove(const char *spec);                                          /* arc
 int fs_rename(const char *spec, const char *to);                          /* to: otra ruta del mismo disco */
 int fs_space(const char *spec, unsigned long long *free_bytes, unsigned long long *total_bytes);
 const char *fs_kind(void);
-int fs_format(const char *spec, const char *label);                      /* "HD1.1:" (particion tipo 0xB0) */                                                /* "BFS", "FAT16"... del ultimo montado */
+                                                                          /* ^ "BFS", "BOSFS", "FAT16"... del ultimo montado */
+int fs_format(const char *spec, const char *label, int bosfs);           /* "HD1.1:"; con tipo 0xB0: BFS o BOSFS */
+/* atributos de BOSFS (64 bits); op = FSOP_ATTR_* o FSOP_FIND, ver kapi.h */
+int fs_attr(int op, const char *spec, const char *arg, char *buf, int size);
+extern unsigned int fs_fecha;                                            /* la del ultimo archivo leido (UTC; 0 = ese disco no la guarda) */
+const char *fs_aviso(void);                                              /* algo que decir del ultimo montado, o "" */
 
 #endif

@@ -526,6 +526,7 @@ static int bfs_collect(void)
 }
 
 /* instalar por el kernel (K->fsop): BFS (tipo 0xB0) o FAT32 (tipo 0x0C) */
+static int inst_bos;                            /* BOSFS en vez de BFS (kapi 26) */
 static int bfs_install(const char *tn, u32 tsect, u8 ptype, const char *fsname)
 {
     static u8 mbr[512];
@@ -549,7 +550,7 @@ static int bfs_install(const char *tn, u32 tsect, u8 ptype, const char *fsname)
     pr("\nDando formato "); pr(fsname); pr(" ");
     mkspec(spec, sizeof spec, tn, "");
     spec[slen(spec) - 1] = 0;                       /* "HD1.1:" */
-    if ((r = K->fsop(FSOP_FORMAT, spec, ptype == 0xB0 ? "Boot Disk BFS" : "BASIC-OS", 0, 0))) { prnum((u32)-r); fail(" no pude dar formato"); return 0; }
+    if ((r = K->fsop(FSOP_FORMAT, spec, ptype == 0xB0 ? inst_bos ? "Boot Disk BOSFS" : "Boot Disk BFS" : "BASIC-OS", 0, inst_bos ? "BOSFS" : 0))) { prnum((u32)-r); fail(" no pude dar formato"); return 0; }
     pr("\nCopiando "); prnum(files_n); pr(" archivos ");
     for (i = 0; i < (u32)nfl; i++) {
         struct fl *f = &P_LIST[i];
@@ -557,6 +558,11 @@ static int bfs_install(const char *tn, u32 tsect, u8 ptype, const char *fsname)
         r = f->isdir ? K->fsop(FSOP_MKDIR, spec, 0, 0, 0)
                      : K->fsop(FSOP_WRITE, spec, (const void *)(unsigned long)f->addr, f->size, 0);
         if (r) { pr("\n"); pr(spec); fail(r == -8 ? ": el disco se lleno" : ": no pude escribirlo"); return 0; }
+        if (inst_bos && !f->isdir && !streq(tn, sname)) {   /* sus atributos, si el origen tambien es BOSFS */
+            char de[300];
+            mkspec(de, sizeof de, sname, f->path);
+            K->fsop(FSOP_ATTR_COPY, de, 0, 0, spec);
+        }
         done += f->size;
         if (done >= next_dot) { pr("."); next_dot = done + 4ull * 1024 * 1024; }
     }
@@ -631,18 +637,28 @@ int mod_main(const struct kapi *k)
     use_bfs = K->ver >= 9 && K->fsop;
     if (use_bfs) {
         pr("\nSistema de archivos:\n");
-        int f32 = K->ver >= 10;                     /* el kernel ya sabe escribir FAT32 */
-        pr("1) BFS   el de BASIC-OS: usa todo el disco, nombres largos, no se rompe si se va la luz (recomendado)\n");
-        if (f32)
-            pr("2) FAT32 todo el disco (hasta 2 TB), nombres largos; lo leen Linux, Windows y otras PCs\n");
-        pr(f32 ? "3" : "2");
+        int f32 = K->ver >= 10, bo = K->ver >= 26, op = 1;     /* el kernel ya sabe escribir FAT32 / BOSFS */
+        if (bo)
+            pr("1) BOSFS la mejora de BFS: todo el disco, no se rompe si se va la luz, fechas, atributos, sumas, y crece si agrandas la particion (recomendado)\n");
+        pr(bo ? "2) BFS   el de antes: el BASIC de 32 bits tambien puede escribir en el (BOSFS solo lo lee)\n"
+              : "1) BFS   el de BASIC-OS: usa todo el disco, nombres largos, no se rompe si se va la luz (recomendado)\n");
+        if (f32) {
+            pr(bo ? "3" : "2");
+            pr(") FAT32 todo el disco (hasta 2 TB), nombres largos; lo leen Linux, Windows y otras PCs\n");
+        }
+        prnum((u32)(2 + bo + f32));
         pr(") FAT16 el de siempre: maximo 2 GB, nombres cortos (el instalador viejo)\n");
         pr("Elige (Enter = 1): ");
         n = readline(line, sizeof line);
         if (n < 0) { pr("Cancelado.\n"); return 0; }
-        if (n > 0 && line[0] == (f32 ? '3' : '2'))
+        if (n > 0) op = line[0] - '0';
+        if (op < 1 || op > 2 + bo + f32) { fail("numero invalido"); return 1; }
+        if (op == 2 + bo + f32)
             use_bfs = 0;
-        else if (f32 && n > 0 && line[0] == '2') {
+        else if (bo && op == 1) {
+            inst_bos = 1;
+            inst_fs = "BOSFS";
+        } else if (f32 && op == 2 + bo) {
             if (tsect - PSTART < 70000) { fail("el disco es muy chico para FAT32 (minimo ~35 MB): usa BFS o FAT16"); return 1; }
             inst_ptype = 0x0C;
             inst_fs = "FAT32";

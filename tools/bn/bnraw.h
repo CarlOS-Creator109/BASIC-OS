@@ -7,7 +7,8 @@
 #ifndef BNRAW_H
 #define BNRAW_H
 #define BNRAW_MAGIC 0x51524E42u          /* 'BNRQ' */
-enum { BNRAW_OK = 0, BNRAW_NONIC, BNRAW_NODHCP, BNRAW_FAIL, BNRAW_SMALL };
+enum { BNRAW_OK = 0, BNRAW_NONIC, BNRAW_NODHCP, BNRAW_FAIL, BNRAW_SMALL,
+       BNRAW_CERT };                     /* 0008: el certificado del servidor no es de fiar (no se intenta por iPXE) */
 struct bnraw {
     unsigned int magic, size;            /* BNRAW_MAGIC, sizeof(struct bnraw) */
     unsigned long long method;           /* "GET", "POST"; "TCP" y "DNS" (anillo 3); "TCP-ABRE", "TCP-MANDA",

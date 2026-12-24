@@ -81,8 +81,15 @@ struct audio_ipa { unsigned ipa, rate, cola, pico; int gain; char nom[12]; };
 #define FSOP_RENAME    3    /* spec2 = ruta nueva (mismo disco) */
 #define FSOP_SPACE     4    /* data = unsigned long long[2]: bytes libres y totales */
 #define FSOP_KIND      5    /* data = char[8]: "BFS", "FAT16"... del disco de spec */
-#define FSOP_FORMAT    6    /* spec = "HD1.1:", data = etiqueta; segun el tipo en el MBR: 0xB0 BFS, 0x0B/0x0C FAT32,
-                               0x04/0x06/0x0E FAT16 (max 2 GB) */
+#define FSOP_FORMAT    6    /* spec = "HD1.1:", data = etiqueta; segun el tipo en el MBR: 0xB0 BFS (con spec2 = "BOSFS",
+                               BOSFS: v26), 0x0B/0x0C FAT32, 0x04/0x06/0x0E FAT16 (max 2 GB) */
+/* v26 (64 bits): atributos de un archivo, solo en BOSFS. Texto UTF-8; el nombre, hasta 63 letras sin espacios ni '='.
+ * -12 = no tiene ese atributo, -13 = ese disco no guarda atributos */
+#define FSOP_ATTR_GET  7    /* spec2 = nombre, data[size] = donde dejarlo (sin 0 al final) -> largo del valor */
+#define FSOP_ATTR_SET  8    /* spec2 = nombre, data[size] = valor; size 0 lo quita */
+#define FSOP_ATTR_LIST 9    /* data[size] <- "NOMBRE=VALOR\n" de cada uno -> bytes (puede ser mas que size) */
+#define FSOP_ATTR_COPY 10   /* copia los de spec a spec2 -> cuantos; -13 = tenia, y el destino no los guarda */
+#define FSOP_FIND      11   /* spec = "HD0.1:", spec2 = "NOMBRE" o "NOMBRE=VALOR" (* = lo que sea) -> data[size] con una ruta por renglon */
 
 /* v11: descriptores de archivo (f_open/f_read/f_write/f_seek/f_close). Cada descriptor lleva su
  * propia posicion, como en Unix: es la base para despues tener pipes y redireccion. */

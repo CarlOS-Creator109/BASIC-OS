@@ -36,7 +36,11 @@ typedef struct {
     u8 certmsg[16384]; int certmsg_len;    /* mensaje Certificate (contenido) */
     u8 cverify[1024]; int cverify_len;     /* mensaje CertificateVerify (contenido) */
     u8 th_cert[32];                        /* hash del transcript hasta Certificate (para CertificateVerify) */
-    int verified;                          /* 1 = cadena + firma + host verificados contra una raíz */
+    u32 ahora;                             /* hora UTC (segundos desde 1970) para las fechas de los certs; 0 = no se sabe */
+    const char *excep;                     /* excepciones: renglones "host huella-sha256-en-hex" (0 = ninguna) */
+    u8 huella[32];                         /* SHA-256 del certificado del servidor */
+    int firma_ok;                          /* el servidor demostro tener la clave de ese certificado */
+    int verified;                          /* 2 = lo acepto una excepcion; 1 = cadena + firma + host verificados contra una raíz */
 } tls_conn;
 
 /* raíces de confianza: certs DER concatenados. Llamar antes de tls_connect. */

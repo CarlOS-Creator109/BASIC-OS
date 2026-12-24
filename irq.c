@@ -16,6 +16,7 @@
  * a poner (irq_bios_enter / irq_bios_leave). Solo en 64 bits; en 32 bits todo sigue por sondeo.
  */
 #include "kernel.h"
+#include "version.h"
 #include "audio.h"
 #include "kapi.h"
 
@@ -50,6 +51,7 @@ u64 irq_rsp0;                                            /* copia de tss.rsp0 pa
 void irq_set_rsp0(u64 v) { tss.rsp0 = v; irq_rsp0 = v; }  /* pila del kernel para las interrupciones que llegan de ring 3 */
 
 /* ---- stubs ---- */
+volatile u32 nmi_alto;                          /* 1 = Purple Display: el NMI para a quien lo recibe (nmi_entry) */
 extern void irq0_entry(void), irq_other_m(void), irq_other_s(void), irq_spurious(void), nmi_entry(void);
 extern void irq0_tramp(void), irq_other_m_tramp(void), irq_other_s_tramp(void), irq_spurious_tramp(void);
 extern void irq_wake_tramp(void), irq_ap_timer_tramp(void);
@@ -70,8 +72,8 @@ __asm__(
     "EXC 12,1\nEXC 13,1\nEXC 14,1\nEXC 16,0\nEXC 17,1\nEXC 18,0\nEXC 19,0\nEXC 20,0\nEXC 21,1\n"
     "exc_common:\n PUSHALL\n mov %rsp, %rdi\n and $-16, %rsp\n cld\n call exc_handler\n"
     "1: cli\n hlt\n jmp 1b\n"
-    /* NMI: se ignora */
-    ".globl nmi_entry\nnmi_entry:\n iretq\n"
+    /* NMI: se ignora, salvo que otro nucleo este en la Purple Display (nmi_alto): entonces este se queda parado */
+    ".globl nmi_entry\nnmi_entry:\n cmpl $0, nmi_alto(%rip)\n je 1f\n2: cli\n hlt\n jmp 2b\n1: iretq\n"
     /* reloj (IRQ0) */
     ".globl irq0_entry\nirq0_entry:\n PUSHALL\n mov %rsp, %rdi\n mov %rsp, %rbx\n and $-16, %rsp\n cld\n"
     " call irq0_handler\n mov %rbx, %rsp\n test %rax, %rax\n jz 2f\n"
@@ -133,95 +135,33 @@ static void hex(char *o, u64 v)
     o[16] = 0;
 }
 
-void exc_handler(struct xframe *f)
+/* ---- Purple Display (0008): la pantalla de error del kernel. Ver docs/PURPLE-DISPLAY.md ---- */
+static void serie_c(char c)                     /* COM1 (0x3F8), por si alguien escucha (QEMU: -serial stdio) */
 {
-    static const char *const names[] = {
-        "DIVISION ENTRE CERO", "DEPURACION", "NMI", "BREAKPOINT", "DESBORDAMIENTO", "FUERA DE RANGO",
-        "INSTRUCCION INVALIDA", "SIN FPU", "FALLO DOBLE", "", "TSS INVALIDO", "SEGMENTO AUSENTE", "FALLO DE PILA",
-        "PROTECCION GENERAL", "FALLO DE PAGINA", "", "ERROR DE FPU", "ALINEACION", "MAQUINA", "SIMD", "VIRTUALIZACION",
-        "PROTECCION DE CONTROL" };
-    char b[20];
-    u64 cr2;
     int i;
-    __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
-    if ((f->cs & 3) == 3)
-        user_fault(f->vec, f->rip, cr2, f->err);    /* un programa de ring 3 fallo: muere el, no el sistema */
-    if (vga_gui_active()) {                     /* en el escritorio: volver a la consola del kernel para que se vea */
-        vga_con_select(0);
-        vga_gui(0);
-    }
-    vga_puts("\n\n*** BASIC-OS: ERROR GRAVE ***  EXCEPCION ");
-    b[0] = (char)('0' + f->vec / 10); b[1] = (char)('0' + f->vec % 10); b[2] = 0;
-    vga_puts(b);
-    vga_puts(" ");
-    if (f->vec < sizeof names / sizeof names[0]) vga_puts(names[f->vec]);
-    vga_puts("\nRIP "); hex(b, f->rip); vga_puts(b);
-    vga_puts("  RSP "); hex(b, f->rsp); vga_puts(b);
-    vga_puts("  CODIGO "); hex(b, f->err); vga_puts(b);
-    if (f->vec == 14) { vga_puts("\nDIRECCION "); hex(b, cr2); vga_puts(b); }
-    vga_puts("\nRAX "); hex(b, f->rax); vga_puts(b);
-    vga_puts("  RBX "); hex(b, f->rbx); vga_puts(b);
-    vga_puts("  RCX "); hex(b, f->rcx); vga_puts(b);
-    vga_puts("\nRDX "); hex(b, f->rdx); vga_puts(b);
-    vga_puts("  RSI "); hex(b, f->rsi); vga_puts(b);
-    vga_puts("  RDI "); hex(b, f->rdi); vga_puts(b);
-    if (f->rsp >= 0x1000 && f->rsp < 0x40000000ull && !(f->rsp & 7)) {     /* lo de arriba de la pila: de donde venia */
-        const u64 *st = (const u64 *)(unsigned long)f->rsp;
-        vga_puts("\nPILA ");
-        for (i = 0; i < 3; i++) { hex(b, st[i]); vga_puts(b); vga_puts(" "); }
-        /* Si lo de arriba de la pila parece un marco de IRET a ring 3 (CS = 0x23), enseñarlo entero:
-         * sin SS y RSP no se puede saber por que fallo el iretq. */
-        if (st[1] == 0x23) {
-            vga_puts("\nMARCO IRET  RIP "); hex(b, st[0]); vga_puts(b);
-            vga_puts("  CS "); hex(b, st[1]); vga_puts(b);
-            vga_puts("\n            FLAGS "); hex(b, st[2]); vga_puts(b);
-            vga_puts("  RSP "); hex(b, st[3]); vga_puts(b);
-            vga_puts("  SS "); hex(b, st[4]); vga_puts(b);
-            vga_puts(st[4] == 0x1B ? "  (SS correcto)" : "  <<< SS MALO: deberia ser 0x1B");
+    for (i = 0; i < 100000 && !(inb(0x3FD) & 0x20); i++) ;
+    outb(0x3F8, (u8)c);
+}
+void panico_puts(const char *t)
+{
+    static int hay = -1;
+    if (hay < 0) {
+        hay = inb(0x3FD) != 0xFF;               /* 0xFF = no hay puerto */
+        if (hay) {                              /* 115200 8N1 */
+            outb(0x3F9, 0); outb(0x3FB, 0x80); outb(0x3F8, 1); outb(0x3F9, 0); outb(0x3FB, 3); outb(0x3FA, 0xC7); outb(0x3FC, 3);
         }
     }
-    if (f->rip >= 0x9000000ull && f->rip < 0xB000000ull) {
-        /* cual: el que tiene ventana abierta (sys/binwin.h, lo anota PKG o el escritorio) o el ultimo de RUNBIN */
-        const char *who = 0;
-        const volatile u32 *bw = (const volatile u32 *)0xB2F0000ul;
-        if (ram_api(3 /* RAM_INFO */, 0, 3, 0) > 0xB2F1000ull && bw[0] == 0x4E494257u && bw[1] == ~0x4E494257u)
-            who = (const char *)(unsigned long)(0xB2F0000ul + 8);
-        else if (g_tienda[0])
-            who = g_tienda;
-        vga_puts("\n(EL FALLO FUE EN UN PROGRAMA DE LA TIENDA");
-        if (who) {
-            char nb[17];
-            int k;
-            for (k = 0; k < 16 && who[k] >= ' ' && who[k] < 127; k++) nb[k] = who[k];
-            nb[k] = 0;
-            vga_puts(": ");
-            vga_puts(nb);
-        }
-        vga_puts("; PARA addr2line: ");
-        hex(b, f->rip); vga_puts(b);
-        vga_puts(")");
-    }
-    else if (f->rip >= 0xB000000ull && f->rip < 0x80000000ull) {
-        u64 st = 0;
-        const char *who = ram_owner(f->rip, &st);
-        if (who && *who) {                      /* .BIN reubicable: decir cual y su direccion "de enlace" para addr2line */
-            vga_puts("\n(EL FALLO FUE EN EL PROGRAMA ");
-            vga_puts(who);
-            vga_puts(", CARGADO EN ");
-            hex(b, st); vga_puts(b);
-            vga_puts("; PARA addr2line: ");
-            hex(b, f->rip - st + 0x9000000ull); vga_puts(b);
-            vga_puts(")");
-        }
-    }
-    fb_flush();                                 /* que lo de arriba ya se vea aunque buscar nombres se atore */
-    vgpu_flush_now();
-    perf_panico(f->rip, f->rsp);
-    vga_puts("\n\nPULSA UNA TECLA PARA REINICIAR\n");
-    fb_flush();
-    vgpu_flush_now();                           /* con virtio-gpu la pantalla solo cambia si se la mandamos a QEMU */
+    vga_puts(t);
+    for (; hay && *t; t++) { if (*t == '\n') serie_c('\r'); serie_c(*t); }
+}
+static void p_hex(const char *nom, u64 v) { char b[20]; panico_puts(nom); hex(b, v); panico_puts(b); }
+
+static void panico_tecla(void) __attribute__((noreturn));
+static void panico_tecla(void)                  /* espera una tecla (no el raton) y reinicia */
+{
+    int i;
     for (i = 0; i < 2000000; i++) { if (inb(0x64) & 1) inb(0x60); }    /* vaciar lo que habia */
-    for (;;) {                                  /* una tecla (no el raton) */
+    for (;;) {
         u8 st = inb(0x64), d;
         if (!(st & 1)) continue;
         d = inb(0x60);
@@ -230,6 +170,99 @@ void exc_handler(struct xframe *f)
     }
     outb(0x64, 0xFE);                           /* reinicio por el controlador del teclado */
     for (;;) __asm__ volatile("cli; hlt");
+}
+
+/* de quien es la direccion: nombre en nb (hasta 16) y la direccion "de enlace" para addr2line en *link (0 = no aplica) */
+static void panico_quien(u64 rip, char *nb, u64 *link)
+{
+    const char *who = 0;
+    int k = 0;
+    *link = 0;
+    if (rip >= 0x9000000ull && rip < 0xB000000ull) {
+        /* zona fija: el que tiene ventana abierta (sys/binwin.h, lo anota PKG o el escritorio) o el ultimo de RUNBIN */
+        const volatile u32 *bw = (const volatile u32 *)0xB2F0000ul;
+        who = "PROGRAMA DE LA TIENDA";
+        if (ram_api(3 /* RAM_INFO */, 0, 3, 0) > 0xB2F1000ull && bw[0] == 0x4E494257u && bw[1] == ~0x4E494257u)
+            who = (const char *)(unsigned long)(0xB2F0000ul + 8);
+        else if (g_tienda[0])
+            who = g_tienda;
+        *link = rip;
+    } else if (rip >= 0xB000000ull && rip < 0x80000000ull) {
+        u64 st = 0;
+        who = ram_owner(rip, &st);
+        if (who && *who) *link = rip - st + 0x9000000ull;
+    } else if (rip >= 0x300000ull && rip < 0x9000000ull) who = "MODULO DE /SYS";
+    else if (rip >= 0x10000ull && rip < 0x300000ull) who = "KERNEL";
+    if (!who || !*who) who = "?";
+    for (; k < 23 && who[k] >= ' ' && who[k] < 127; k++) nb[k] = who[k];
+    nb[k] = 0;
+}
+
+void exc_handler(struct xframe *f)
+{
+    static const struct { u8 v; const char *corto, *que; } ex[] = {
+        { 0, "#DE", "SE DIVIDIO ENTRE CERO" }, { 1, "#DB", "PARADA DE DEPURACION" },
+        { 3, "#BP", "PUNTO DE PARADA" }, { 4, "#OF", "DESBORDAMIENTO" }, { 5, "#BR", "INDICE FUERA DE RANGO" },
+        { 6, "#UD", "INSTRUCCION QUE ESTE PROCESADOR NO CONOCE" }, { 7, "#NM", "SE USO LA FPU Y NO ESTA LISTA" },
+        { 8, "#DF", "FALLO DOBLE: FALLO HASTA EL MANEJO DEL ERROR" }, { 10, "#TS", "TSS INVALIDO" },
+        { 11, "#NP", "SEGMENTO AUSENTE" }, { 12, "#SS", "FALLO DE LA PILA" }, { 13, "#GP", "OPERACION NO PERMITIDA" },
+        { 14, "#PF", "SE USO MEMORIA QUE NO EXISTE O NO ES SUYA" }, { 16, "#MF", "ERROR DE LA FPU" },
+        { 17, "#AC", "DIRECCION MAL ALINEADA" }, { 18, "#MC", "FALLO DEL PROCESADOR O DE LA MEMORIA" },
+        { 19, "#XM", "ERROR DE CALCULO SSE" } };
+    static volatile int panico;
+    const char *corto = "?", *que = "ERROR DESCONOCIDO";
+    char b[24];
+    u64 cr2, link;
+    int i;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    if ((f->cs & 3) == 3)
+        user_fault(f->vec, f->rip, cr2, f->err);    /* un programa de ring 3 fallo: muere el, no el sistema */
+    if (__atomic_exchange_n(&panico, 1, __ATOMIC_SEQ_CST))
+        panico_tecla();                         /* fallo la propia pantalla (u otro nucleo a la vez): no borrar lo que ya salio */
+    nmi_alto = 1;
+    smp_panico();
+    for (i = 0; i < (int)(sizeof ex / sizeof ex[0]); i++)
+        if (ex[i].v == f->vec) { corto = ex[i].corto; que = ex[i].que; }
+
+    vga_panico();
+    panico_puts("\n ?SYSTEM ERROR\n NOT READY.\n\n ");
+    panico_puts(que);
+    panico_puts("\n EXCEPCION ");
+    b[0] = (char)('0' + f->vec / 10 % 10); b[1] = (char)('0' + f->vec % 10); b[2] = 0;
+    panico_puts(b[0] == '0' ? b + 1 : b);
+    panico_puts(" ("); panico_puts(corto); panico_puts(")");
+    if (f->vec == 14) {
+        p_hex("   DIRECCION ", cr2);
+        panico_puts(f->err & 16 ? "  (AL EJECUTAR)" : f->err & 2 ? "  (AL ESCRIBIR)" : "  (AL LEER)");
+    } else if (f->err) p_hex("   CODIGO ", f->err);
+    panico_puts("\n\n VERSION   BASIC-OS " PCB_NOMBRE " (64-BIT)\n PROGRAMA  ");
+    panico_quien(f->rip, b, &link);
+    panico_puts(b);
+    if (link) p_hex("   (PARA addr2line: ", link), panico_puts(")");
+    fb_flush();
+    vgpu_flush_now();                           /* que lo de arriba ya se vea, por si lo que sigue tambien falla */
+    perf_panico(f->rip, f->rsp);
+    panico_puts("\n\n REGISTROS");
+    p_hex("\n RIP ", f->rip); p_hex("  RSP ", f->rsp); p_hex("  RBP ", f->rbp);
+    p_hex("\n RAX ", f->rax); p_hex("  RBX ", f->rbx); p_hex("  RCX ", f->rcx);
+    p_hex("\n RDX ", f->rdx); p_hex("  RSI ", f->rsi); p_hex("  RDI ", f->rdi);
+    p_hex("\n R8  ", f->r8);  p_hex("  R9  ", f->r9);  p_hex("  R10 ", f->r10);
+    p_hex("\n R11 ", f->r11); p_hex("  R12 ", f->r12); p_hex("  R13 ", f->r13);
+    p_hex("\n R14 ", f->r14); p_hex("  R15 ", f->r15);
+    vgpu_flush_now();
+    if (f->rsp >= 0x1000 && f->rsp < 0x3FFFFFC0ull && !(f->rsp & 7)) {     /* lo de arriba de la pila */
+        const u64 *st = (const u64 *)(unsigned long)f->rsp;
+        p_hex("\n PILA ", st[0]); p_hex(" ", st[1]); p_hex(" ", st[2]);
+        /* Si parece un marco de IRET a ring 3 (CS = 0x23), enseñarlo entero: sin SS y RSP no se puede saber por que
+         * fallo el iretq. */
+        if (st[1] == 0x23) {
+            p_hex("\n IRET RIP ", st[0]); p_hex("  FLAGS ", st[2]); p_hex("  RSP ", st[3]); p_hex("  SS ", st[4]);
+            panico_puts(st[4] == 0x1B ? " (BIEN)" : " <<< MAL: DEBERIA SER 1B");
+        }
+    }
+    panico_puts("\n\n TOMALE UNA FOTO Y MANDALA CON LO QUE ESTABAS HACIENDO.\n PULSA UNA TECLA PARA REINICIAR\n");
+    vgpu_flush_now();                           /* con virtio-gpu la pantalla solo cambia si se la mandamos a QEMU */
+    panico_tecla();
 }
 
 /* ---- PIC y PIT ---- */

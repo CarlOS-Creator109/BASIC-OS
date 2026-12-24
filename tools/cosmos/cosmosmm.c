@@ -788,6 +788,7 @@ static long net_fetch1(const char *url, int *status, char *loc, int loccap)
         nraw_gwmac_ok = 0;
         net_print(r.err == BNRAW_NONIC  ? "BN: no hay tarjeta de red e1000, y iPXE de reserva tampoco pudo.\n" :
                   r.err == BNRAW_NODHCP ? "BN: sin DHCP. Revisa el cable o la red.\n" :
+                  r.err == BNRAW_CERT   ? "El certificado del servidor NO es de fiar: no se abre la pagina.\nSi es un servidor tuyo, en la terminal: BN \"confiar SERVIDOR\"\n" :
                                           "BN: no se pudo bajar la pagina (ni con iPXE de reserva).\n");
         return -1;
     }

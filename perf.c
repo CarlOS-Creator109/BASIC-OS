@@ -45,14 +45,20 @@ void perf_bios(u64 ms)
     while (ms--) anota(P_BIOS);
 }
 
+static int banco(const char *quien)
+{
+    u64 a;
+    if (buf) return 0;
+    a = ram_alloc_alto(1, quien);
+    if (!a) return -1;
+    buf = (u64 *)(unsigned long)a;
+    cap = (0x2000000u - 0x200000u) / 8;     /* los ultimos 2 MB: KSYMS.TXT y su tabla */
+    return 0;
+}
+
 int perf_start(void)
 {
-    if (!buf) {
-        u64 a = ram_alloc_alto(1, "PERFIL");
-        if (!a) return -1;
-        buf = (u64 *)(unsigned long)a;
-        cap = 0x2000000u / 8;
-    }
+    if (banco("PERFIL")) return -1;
     n = 0;
     t_ini = irq_ticks;
     on = 1;
@@ -90,13 +96,14 @@ static u64 hexa(const char **p)
 
 static void cargar_simbolos(void)
 {
+    if (nsym) return;                       /* ya estan (perf_precarga) */
     static const char *const donde[] = { "HD0.1:KSYMS.TXT", "HD1.1:KSYMS.TXT", "HD0:KSYMS.TXT", "HD1:KSYMS.TXT",
                                          "USB0.1:KSYMS.TXT", "USB0:KSYMS.TXT", "CD0:KSYMS.TXT", 0 };
     unsigned total_b = 0;
     int i, r = -1;
     char *p;
     nsym = 0;
-    txt = (char *)(buf + cap - (0x200000 / 8));    /* los ultimos 2 MB del banco */
+    txt = (char *)(buf + cap);                      /* los ultimos 2 MB del banco (las muestras no llegan ahi) */
     for (i = 0; donde[i] && r < 0; i++)
         r = fs_read(donde[i], txt, 0x100000, &total_b);
     if (r <= 0) return;
@@ -251,40 +258,42 @@ static void pon_sym(u64 a)
     int k = buscar(a), i;
     u64 off;
     if (k < 0) return;
-    vga_puts(sym[k].nom);
+    panico_puts(sym[k].nom);
     off = a - sym[k].a;
     b[0] = '+'; b[1] = '0'; b[2] = 'x';
     for (i = 0; i < 4; i++) b[3 + i] = "0123456789ABCDEF"[(off >> (12 - 4 * i)) & 15];
     b[7] = 0;
-    vga_puts(b);
+    panico_puts(b);
+}
+
+/* al arrancar: los nombres quedan en RAM, para no leer el disco con el sistema roto (0008) */
+void perf_precarga(void)
+{
+    if (ram_api(3 /* RAM_INFO */, 0, 3, 0) < 0x30000000ull || banco("SIMBOLOS")) return;     /* con menos de 768 MB, no */
+    cargar_simbolos();
 }
 
 void perf_panico(u64 rip, u64 rsp)
 {
     static int dentro;
     int i, vistos = 0;
-    if (dentro++ || blk_ocupado())
+    if (dentro++)
         return;
-    if (!buf) {
-        u64 a = ram_alloc_alto(1, "PANICO");
-        if (!a) return;
-        buf = (u64 *)(unsigned long)a;
-        cap = 0x2000000u / 8;
-    }
-    if (!nsym) {
-        vga_puts("\n(BUSCANDO NOMBRES EN KSYMS.TXT...)");
+    if (!nsym) {                            /* no se cargaron al arrancar (poca RAM): leer el disco ahora, si se puede */
+        if (blk_ocupado() || banco("PANICO")) return;
+        panico_puts("\n (BUSCANDO NOMBRES EN KSYMS.TXT...)");
         cargar_simbolos();
     }
-    if (!nsym) { vga_puts(" NO SE PUDO LEER"); return; }
-    vga_puts("\nEN: ");
-    if (buscar(rip) >= 0) pon_sym(rip); else vga_puts("(FUERA DEL KERNEL Y DE /SYS)");
+    if (!nsym) { panico_puts(" NO SE PUDO LEER"); return; }
+    panico_puts("\n DONDE     ");
+    if (buscar(rip) >= 0) pon_sym(rip); else panico_puts("(FUERA DEL KERNEL Y DE /SYS)");
     if (rsp < 0x1000 || rsp >= 0x40000000ull || (rsp & 7))
         return;
-    vga_puts("\nVENIA DE:");
+    panico_puts("\n LLAMADO DESDE");
     for (i = 0; i < 160 && vistos < 6; i++) {      /* las direcciones de retorno que se ven en la pila */
         u64 v = ((const u64 *)(unsigned long)rsp)[i];
         if (v < 0x1000ull || v >= 0x40000000ull || buscar(v) < 0) continue;
-        vga_puts(vistos % 2 ? "   " : "\n  ");
+        panico_puts("\n   ");
         pon_sym(v);
         vistos++;
     }
@@ -306,4 +315,5 @@ int perf_line(int i, int n_top, char *out)
     return 1;
 }
 void perf_panico(u64 rip, u64 rsp) { (void)rip; (void)rsp; }
+void perf_precarga(void) {}
 #endif

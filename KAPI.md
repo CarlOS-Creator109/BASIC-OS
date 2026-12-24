@@ -235,7 +235,7 @@ Es lo que usa CONFIG. El escritorio también entiende `c->launch("!FONDO n")` pa
 
 ## Ajustes de CONFIG: más operaciones de `K->net_state` *(v24, solo 64 bits)*
 
-La 0007 no agrega funciones a la tabla (el kernel de 32 bits no tiene sitio): en 64 bits `ver` vale 24 y `net_state`
+La 0007 no agrega funciones a la tabla (el kernel de 32 bits no tiene sitio): en 64 bits `ver` vale 24 (26 desde la 0008) y `net_state`
 acepta estas operaciones además de 0 y 1. En 32 bits `ver` sigue en 23.
 
 | op | Hace |
@@ -245,6 +245,14 @@ acepta estas operaciones además de 0 y 1. En 32 bits `ver` sigue en 23.
 | 4 | Pone el teclado `v` y lo guarda en el disco (0 bien, -1 no se pudo guardar). Sin imprimir nada. |
 | 5 | El modo de núcleos guardado para el próximo arranque (`SMP_UNO`, `SMP_AYUDANTES`, `SMP_TODO`). |
 | 6 | Guarda el modo `v` (se usa al reiniciar), como `NUCLEOS UNO/AYUDANTES/TODO`. |
+| 7 | *(v25)* La zona horaria: minutos respecto a UTC, con signo (-360 = centro de México). |
+| 8 | *(v25)* Guarda la zona `v` (de -720 a 840; -1 si no vale o no se pudo guardar). |
+| 9 | *(v25)* 1 si el reloj de la placa está en hora local, 0 si está en UTC. |
+| 10 | *(v25)* Guarda eso mismo (`v` = 0 o 1). |
+| 11 | *(v25)* La hora en UTC: segundos desde 1970 (conviértela a `unsigned`). |
+| 12 | *(0008, también en 32 bits)* Color del anillo de la pantalla con el escritorio abierto: `0xRRGGBB`, o `0xFFFFFFFF` para el del tema. Un `POKE 53280` manda sobre él; al salir del escritorio se olvida. |
+
+Para mostrar la hora: lee el reloj de la placa y, si la operación 9 da 0, súmale la 7.
 
 ## Códigos de retorno de `mod_main`
 
@@ -578,3 +586,18 @@ escritorio: `damage(c,x,y,w,h)` (repintar), `close(c)`, `title(c,t)`, `launch(ap
    `map_mmio` + polling.)
 
 Plantilla lista en `DRIVER-EJEMPLO.c`.
+
+## Atributos de archivo (kapi 26, 64 bits)
+
+Solo en discos BOSFS. Comprueba `K->ver >= 26` antes de usarlos; en 32 bits `ver` se queda en 23.
+
+```c
+char v[64];
+K->fsop(FSOP_ATTR_SET, "HD0.1:/CANCION.SID", "FULANO", 6, "ARTISTA");         /* size 0 = quitarlo */
+int n = K->fsop(FSOP_ATTR_GET, "HD0.1:/CANCION.SID", v, sizeof v, "ARTISTA"); /* largo; no pone el 0 final */
+K->fsop(FSOP_ATTR_COPY, "HD0.1:/A", 0, 0, "HD0.1:/B");
+n = K->fsop(FSOP_FIND, "HD0.1:", buf, sizeof buf, "ARTISTA=FUL*");            /* una ruta por renglón */
+```
+
+`-12` = no tiene ese atributo. `-13` = ese disco no guarda atributos (BFS, FAT, CD). `FSOP_ATTR_LIST` y `FSOP_FIND` devuelven los
+bytes escritos; si no cabe, `LIST` devuelve cuánto haría falta y `FIND` se detiene.
